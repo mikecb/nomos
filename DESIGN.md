@@ -1,6 +1,6 @@
 # Nomos — Inventory and Configuration Monitoring Design
 
-Status: draft v0.2 · 2026-12-01
+Status: draft v0.3 · 2026-12-01
 
 ## 1. Summary
 
@@ -280,8 +280,22 @@ address space.
 |---|---|---|
 | Cloud and Kubernetes | AWS, GCP and Azure: asset and configuration APIs, audit trails; cluster APIs | contains, runs on, connects to, can access |
 | Identity and SaaS | Google Workspace, Okta and Entra: users, groups, applications, assignments, change logs | member of, can access, owns, manages |
-| Code and delivery | source hosting, CI, registries, SBOMs, IaC state | built from, deployed as, depends on, declares |
+| Code and delivery | GitHub: repositories, teams, CODEOWNERS, Actions workflows and runs, Packages, artifact attestations, deployments and environments; SBOMs; IaC state | built from, deployed as, depends on, declares, owns |
 | Hosts and network | osquery, through its fleet manager, as the primary source for endpoints and servers; device configuration; whatever scanners and flow tools already run | runs on, connects to, installed on, has custody of |
+
+Two notes on these.
+
+- **osquery is read by its schema, not through a product.** No fleet manager
+  has been chosen. The collector is written against osquery's own table
+  schema and its result-log format (differential and snapshot), which every
+  manager passes through, with a thin adapter per manager for how packs are
+  deployed and how logs arrive. Norms and profiles depend only on the
+  schema, so choosing or changing the manager touches the adapter alone.
+- **GitHub gives the delivery chain exactly.** An artifact attestation names
+  the repository, commit and workflow run that produced a package, so
+  *built from* is read, not inferred. CODEOWNERS and team membership are a
+  declared source of ownership for code, which is where ownership of
+  services usually starts.
 
 This list is a start. Finding what it misses is a standing job for the
 coverage agent (10.1), which proposes further sources.
@@ -605,13 +619,23 @@ possible, which is one reason code and delivery are in the first version.
 
 | Tier | Applies when | Handling |
 |---|---|---|
-| **Auto-apply** | the norm names the action; the action is reversible; a person has enabled that action for that scope; preconditions hold; the run is within its limits | applied, verified, logged, shown in the owner's digest |
-| **Per-finding approval** | an enabled action outside those conditions; anything on an item whose owner has not opted in; anything with a blast radius above the action's stated limit | the owner sees the exact change and its blast radius, and approves that one |
+| **Auto-apply** | the norm names the action; the action is reversible; Nomos's owners have made that action automatic; the item's owner has not excluded it; preconditions hold; the run is within its limits | applied, verified, logged, shown in the owner's digest |
+| **Per-finding approval** | an enabled action that is not automatic, or is outside those conditions; anything with a blast radius above the action's stated limit | the item's owner sees the exact change and its blast radius, and approves that one |
 | **Owners' approval** | setting up or reconfiguring a discovery tool: a query pack, a scan range, an audit log | Nomos's owners approve each; then applied and verified like any action |
 | **Human only** | irreversible actions: deleting data or items, removing a person's last access, anything touching Nomos's own credentials or the estate's identity provider configuration | Nomos prepares; a person carries it out |
 
-Enabling an action for a scope is a norm and follows the norm lifecycle. An
-item's owner can exclude their items from auto-apply at any time.
+**Enabling is by action, and by Nomos's owners.** An action is enabled for
+the whole estate or not at all; there is no enabling it for one scope. That
+is a large step, so it is taken in two: an action is first *enabled*, which
+means it may be applied to a finding when that item's owner approves it, and
+later made *automatic*, as a separate decision by Nomos's owners, once its
+record of approved runs supports it. Either decision can be withdrawn at
+once. An item's owner cannot enable anything, but can exclude their items
+from automatic application at any time.
+
+Later, enabling may be delegated: an agent proposes an action for a scope
+and that scope's owner permits it there. Enabling by scope waits for that
+change and is not in this version.
 
 ### 9.4 Safeguards
 
@@ -619,9 +643,15 @@ item's owner can exclude their items from auto-apply at any time.
   that accepts only structured requests naming an enabled action, an item and
   a finding. No agent, collector or model process holds them. Each action has
   its own least-privilege identity in the target system.
-- **Limits.** Per action and per scope: a rate, a ceiling per run, a change
-  window. An action that would touch more than a set share of a scope at once
+- **Limits.** Per action and per scope: a rate and a ceiling per run. An action that would touch more than a set share of a scope at once
   stops and asks.
+- **Every action is a change.** Before the actuator acts it raises a record
+  in the company's change process, naming the finding, the action, the item,
+  its blast radius and the undo, and it closes that record with the verified
+  result. An automatic action is a pre-authorised standard change, which is
+  what making it automatic means on the change side. Change windows and
+  freezes are read from the change process and obeyed. If the record cannot
+  be raised, the action does not run.
 - **Dry run first**, where the target supports it, with the result recorded.
 - **Verify by observation.** A remediation is not done because the call
   returned. It is done when a collector, not the actuator, sees the item
@@ -683,7 +713,7 @@ The line is the siblings': facts and norms. It is tested by effect.
 |---|---|---|
 | **Auto-apply** | requesting collector runs within approved scope; identity links made by rule; inferred facts and schema mappings that change no finding; grouping and explaining findings; remediation under 9.3's first tier | applied at once, logged, in the owner's digest, reversible |
 | **Proposal** | any new or changed norm, binding or baseline; an identity link no rule makes, or any link that would open or close a finding; an inferred fact that would; a new collector or action; remediation under 9.3's second tier | waits for the owner to accept, amend or reject |
-| **Human only** | adopting a norm set; enabling an action for a scope; granting a waiver; adding a source; setting up a discovery tool or widening where one looks; granting Nomos a credential; changing roles | agents may draft; only a person with authority commits |
+| **Human only** | adopting a norm set; enabling an action or making it automatic; granting a waiver; adding a source; setting up a discovery tool or widening where one looks; granting Nomos a credential; changing roles | agents may draft; only a person with authority commits |
 
 An agent cannot make a finding go away by adjusting what Nomos believes: any
 change to facts, identity or schema that would close a finding is a proposal.
@@ -899,8 +929,12 @@ All four domains are in the first version. This is the order they are built.
 | People | Held for ownership and custody of code, services and devices; accounts and entitlements are separate items; nothing else attached to a person |
 | Deployment | One company, internal |
 
-Assumed, not yet confirmed: Nomos's owners are who may enable an action for
-a scope; the stack matches the siblings' (Python,
+| Enabling actions | By Nomos's owners, per action for the whole estate, in two steps: enabled, then automatic. Enabling by scope, on an agent's proposal and the scope owner's permission, is for later |
+| Change management | Every applied action raises and closes a record in the company's change process and obeys its windows; no record, no action |
+| Code and delivery sources | GitHub, GitHub Actions, GitHub Packages |
+| Host tooling | Written to the osquery schema and result format; the fleet manager is an adapter and is not yet chosen |
+
+Assumed, not yet confirmed: the stack matches the siblings' (Python,
 PostgreSQL, MCP); the human UI is a small web view; the order of building in
 14; fixing at the source is preferred to changing live items; findings are
 never priced inside Nomos.
@@ -923,13 +957,14 @@ never priced inside Nomos.
    deployment. To be confirmed against the current terms.
 5. **Existing Rego rule sets.** Which published sets are worth adapting to
    Nomos's input shape, and under what licences.
-6. **Remediation and change management.** Whether an applied action must also
-   raise a change record in the company's own process, and whether change
-   windows are read from it.
-7. **Fleet manager.** Which osquery manager is in use; it decides how query
-   packs are deployed and how differential results arrive.
-8. **Source hosting and delivery.** The source host, CI and registries in
-   use were not named.
+6. **The change system.** Which system holds the company's change records,
+   and which of its change types an automatic action maps to.
+7. **Fleet manager.** Not chosen. Fleet is the suggestion: open source,
+   actively maintained, a full API, and configuration kept in Git, so the
+   query packs Nomos depends on can themselves be declared and checked.
+8. **Enabling by scope.** When to let agents propose an action for a scope
+   and that scope's owner permit it, and what record of runs should come
+   first.
 9. **Severity.** Whether a norm's severity is set by its owner alone or can
    be informed by Aletheia: a deviation on a control that carries a large
    risk reduction matters more.
