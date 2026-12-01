@@ -1,6 +1,6 @@
 # Nomos — Inventory and Configuration Monitoring Design
 
-Status: draft v0.1 · 2026-12-01
+Status: draft v0.2 · 2026-12-01
 
 ## 1. Summary
 
@@ -195,7 +195,7 @@ type added next year.
 
 Relationships likewise: a small set of general verbs (*runs on*, *part of*,
 *contains*, *depends on*, *connects to*, *can access*, *member of*, *owns*,
-*manages*, *built from*, *deployed as*) with source-specific predicates
+*has custody of*, *manages*, *built from*, *deployed as*) with source-specific predicates
 mapped onto them.
 
 The schema is data in the store and is extended at run time. A source may
@@ -221,7 +221,46 @@ temporal logic and the rule evaluator are Nomos's to write. The alternatives
 considered are in section 16.
 
 The working assumption is the siblings' stack (Python, PostgreSQL, an MCP
-tool interface), to be set out in a STACK.md.
+tool interface), to be set out in a STACK.md. At the size in 5.6 that
+assumption has to be tested before it is relied on, and the narrow interface
+is what allows the answer to be "not one database".
+
+### 5.6 Size
+
+The estate to design for: about 50,000 endpoints, 200,000 servers and 20,000
+employees, across three clouds and three directories. As orders of magnitude,
+and to be replaced by measurement:
+
+| | Count |
+|---|---|
+| Hosts | 2.5 × 10^5 |
+| Software installations (hosts × packages) | 10^8 |
+| Accounts, groups, entitlements and memberships | 10^7 |
+| Cloud and cluster resources | 10^6 to 10^7 |
+| Current facts in all | 10^8 to 10^9 |
+
+A quad per fact per host does not survive this. Four things follow, and they
+are part of the design, not tuning:
+
+- **Shared profiles.** Most hosts are copies. A host's installed software, or
+  its hardening settings, is stored as a content-addressed set, and the host
+  carries the hash. Ten thousand servers from one image share one set. A norm
+  over such a set is evaluated once per distinct set and the result applies
+  to every host that has it, so the cost of a benchmark follows the number of
+  distinct configurations, not the number of machines. A host that drifts
+  from its image gets a new hash, which is itself the signal.
+- **Changes, not snapshots.** Sources that report differences (osquery's
+  differential results, cloud audit trails, directory change logs) are read
+  as differences. A full read is the periodic check, not the feed.
+- **The projection from the start.** Relationships in the current view are
+  kept in a graph projection from the first phase, holding edges and the
+  attributes rules select on, not the bulk of configuration. Path questions
+  are answered there; the quads remain the record.
+- **Current apart from past.** Current facts and history are stored and
+  indexed separately, history partitioned by time. High-churn predicates may
+  be thinned after a period (16).
+
+Short-lived items are handled by not making most of them items at all (6.6).
 
 ## 6. Positive inventory
 
@@ -239,10 +278,13 @@ address space.
 
 | Domain | Sources to start with | Relationships it contributes |
 |---|---|---|
-| Cloud and Kubernetes | provider asset and config APIs, audit trails, cluster API | contains, runs on, connects to, can access |
-| Identity and SaaS | directory, SSO, SaaS admin APIs | member of, can access, owns, manages |
+| Cloud and Kubernetes | AWS, GCP and Azure: asset and configuration APIs, audit trails; cluster APIs | contains, runs on, connects to, can access |
+| Identity and SaaS | Google Workspace, Okta and Entra: users, groups, applications, assignments, change logs | member of, can access, owns, manages |
 | Code and delivery | source hosting, CI, registries, SBOMs, IaC state | built from, deployed as, depends on, declares |
-| Hosts and network | host agents, device configs, flow and scan data | runs on, connects to, installed on |
+| Hosts and network | osquery, through its fleet manager, as the primary source for endpoints and servers; device configuration; whatever scanners and flow tools already run | runs on, connects to, installed on, has custody of |
+
+This list is a start. Finding what it misses is a standing job for the
+coverage agent (10.1), which proposes further sources.
 
 The value is in the joins between domains: the repository a running image
 was built from, the people who can change it, the datastore it can reach.
@@ -260,9 +302,13 @@ worth reporting: something the estate depends on that Nomos cannot see. Leads
 that point outside the company (a vendor's service, a public package) create
 an external item with what is known, and stop there.
 
-Active probing (scanning address space, enumerating a host) changes nothing
-but is not invisible, so the ranges and accounts Nomos may probe are a norm,
-approved by a person, and agents cannot widen them.
+Nomos does not probe the estate itself. It reads from the tools that do:
+scanners, osquery, flow collectors, the providers' own inventories. Where a
+gap can only be closed by such a tool looking somewhere new (a query pack on
+a group of hosts, a scanner pointed at a range, an audit log switched on), an
+agent may propose the set-up and, once Nomos's owners approve it, carry it
+out as an action under section 9. The tool then becomes a source like any
+other. Widening where anything looks is never an agent's own decision.
 
 ### 6.3 Identity
 
@@ -313,8 +359,39 @@ siblings speak in: what Pallas scopes and what Aletheia's risks concern.
 Membership is by declaration or by rule ("everything in this account with
 this label").
 
+**Custody** is kept apart from ownership. A laptop is owned by a team's
+budget and is in one person's hands; a service is owned by a team and has
+someone on call. *Has custody of* names who holds or operates the thing now,
+and is the faster route for a finding that needs a hand on the device.
+
+People are in the inventory for accountability, not as its subject. A person
+is held as an identifier, a name, a team, a manager, and whether they are
+active; what matters is what they own or have custody of: code, services,
+devices. Accounts and entitlements are items in their own right, linked to
+the person they belong to. Nothing else about a person is attached to them:
+not where they are, not what their device does.
+
 An item with no owner on any path, and an item that belongs to no system, are
-findings from the first day.
+findings from the first day. So is anything owned by, or in the custody of,
+someone who has left.
+
+### 6.6 Short-lived items
+
+Whether something short-lived is an item depends on whether it can change.
+
+- **Immutable** things (a pod from a fixed specification, a function
+  instance, a CI runner from an image) have no configuration of their own:
+  theirs is their template's. The template is the item, and its
+  configuration is checked once. Instances are a **log** against it: started,
+  stopped, where, from which version. The log answers "what was running
+  there at that time" without a million items a day.
+- **Mutable** things, however brief, are items. If its configuration can
+  depart from what created it, it has to be kept and checked.
+
+Immutability is a claim, so it is declared per kind and can itself be a
+norm: a kind treated as immutable must be one nothing can write to or log in
+to. An instance observed to differ from its template is promoted to an item
+and is a finding.
 
 ## 7. Normative inventory
 
@@ -328,11 +405,35 @@ findings from the first day.
 | **Prohibition** | nothing matching this may exist | no access key older than 90 days; no item outside an approved region |
 | **Completeness** | everything observed in this scope must be declared | every resource in the production accounts appears in an IaC declaration |
 
-Per-resource policy languages cover the shape rules and nothing else. The
-path rules are why the inventory is a graph, and they need recursion with
-negation: "there is no path such that". The evaluator is therefore
-Datalog-shaped. Shape rules are a restricted, friendlier subset of the same
-thing. The concrete syntax is an open question (14).
+### 7.1.1 Rego
+
+Norms are written in **Rego**. It is declarative, widely known, has real
+tooling for testing rules, and several open rule sets for the benchmarks
+Nomos starts with are already written in it. The same rule can also run
+where Rego already runs, in admission control and CI, so a norm Nomos
+detects against can be one that delivery refuses beforehand.
+
+Rego has three limits that matter here, and the design is arranged around
+them so that rule authors do not meet them:
+
+- **It evaluates a document, not a graph.** No rule is given the estate. Each
+  norm declares its selector and the neighbourhood it needs (the item, its
+  owner, what it runs on, what can reach it), and Nomos assembles a bounded
+  input for each item. That declaration is also what makes evaluation
+  incremental: Nomos knows which facts a norm can see.
+- **It forbids recursion.** A path rule cannot be written as a recursive
+  rule. Path questions are answered by Nomos, against the projection, and
+  offered to rules as built-in functions: what can reach this item along
+  these verbs, whether a path exists that avoids those kinds, what that path
+  is. The rule states the expectation; the traversal is not the author's
+  problem.
+- **Undefined is not unknown.** Rego does not know which of its inputs were
+  stale or outside coverage. Nomos does, and decides the third value itself
+  (7.4).
+
+The cost is that rules lean on Nomos's built-ins and input shape, so a rule
+written for Nomos is Rego but is not portable as it stands, and published
+Rego written for another tool's input needs adapting.
 
 ### 7.2 What a norm carries
 
@@ -356,8 +457,11 @@ reason.
   wherever a binding exists, and reported as *unbound* where none does.
 - **Declarations**: infrastructure-as-code, cluster manifests, a device's
   intended configuration.
-- **Published benchmarks** (CIS and the like), imported as rule sets and
-  adopted, in whole or part, by a person.
+- **Published benchmarks**, imported as rule sets and adopted, in whole or
+  part, by a person. The CIS Benchmarks are the first: the foundations
+  benchmarks for AWS, GCP and Azure, Kubernetes, Google Workspace and
+  Microsoft 365, and the operating-system benchmarks checked through
+  osquery.
 - **Baselines.** An agent notices that 96 of 100 items of a kind share a
   setting and proposes it as a norm, with the four exceptions listed.
 
@@ -375,6 +479,11 @@ the norms that can see it), and three-valued:
 | **Conforms** | the facts needed are present, current, and satisfy the norm |
 | **Deviates** | the facts are present, current, and do not |
 | **Unknown** | a fact the norm needs is missing, stale, or outside coverage |
+
+The third value is decided by Nomos, not by the rule. Each input fact and
+each built-in answer carries whether it was current and covered. A deviation
+that rests only on known facts stands. A pass that consulted anything
+unknown is unknown.
 
 Unknown is the answer that most inventories do not give, and it is where
 they mislead: a rule that finds no public buckets because the collector
@@ -463,6 +572,16 @@ a pull request changing this setting*. It declares:
   read from the graph;
 - how success is verified.
 
+The first actions are the remediations the CIS Benchmarks themselves
+prescribe, for the recommendations whose fix is a single reversible setting:
+a logging switch, a public-access block, a password policy value, a host
+hardening setting. Each benchmark recommendation Nomos adopts as a norm names
+its action where one exists. Recommendations whose fix needs judgement
+(network redesign, removing access someone may be using) get a prepared fix
+for a person.
+
+Setting up a discovery tool (6.2) is also an action, with its own tier (9.3).
+
 There is no general "run this command" action. An agent that wants to do
 something no action covers drafts a proposal for a person, or drafts a new
 action for review.
@@ -488,6 +607,7 @@ possible, which is one reason code and delivery are in the first version.
 |---|---|---|
 | **Auto-apply** | the norm names the action; the action is reversible; a person has enabled that action for that scope; preconditions hold; the run is within its limits | applied, verified, logged, shown in the owner's digest |
 | **Per-finding approval** | an enabled action outside those conditions; anything on an item whose owner has not opted in; anything with a blast radius above the action's stated limit | the owner sees the exact change and its blast radius, and approves that one |
+| **Owners' approval** | setting up or reconfiguring a discovery tool: a query pack, a scan range, an audit log | Nomos's owners approve each; then applied and verified like any action |
 | **Human only** | irreversible actions: deleting data or items, removing a person's last access, anything touching Nomos's own credentials or the estate's identity provider configuration | Nomos prepares; a person carries it out |
 
 Enabling an action for a scope is a norm and follows the norm lifecycle. An
@@ -532,7 +652,8 @@ response to events:
 
 | Role | Triggered by | Produces |
 |---|---|---|
-| **Discovery** | open leads; coverage gaps; schedules; a new account or tenant | collector runs to make, in what scope; proposals for sources Nomos lacks |
+| **Discovery** | open leads; schedules; a new account or tenant | collector runs to make, in what scope |
+| **Coverage** | persistent unknowns; leads that will not resolve; items one source sees and another should; a schedule | what Nomos is not seeing and why; proposed new sources; proposed set-up of the tools that would see it (6.2) |
 | **Interpretation** | unmapped kinds; unstructured configuration; items with no owner | schema mappings; inferred facts with evidence; proposed owners and system membership |
 | **Identity** | records that nearly match; views that look like two things | proposed same-as and not-same-as links |
 | **Norm** | a Pallas expected control with no binding; a benchmark release; a stable pattern in the facts; a disputed finding | draft norms, bindings and baselines, each with its what-if |
@@ -562,7 +683,7 @@ The line is the siblings': facts and norms. It is tested by effect.
 |---|---|---|
 | **Auto-apply** | requesting collector runs within approved scope; identity links made by rule; inferred facts and schema mappings that change no finding; grouping and explaining findings; remediation under 9.3's first tier | applied at once, logged, in the owner's digest, reversible |
 | **Proposal** | any new or changed norm, binding or baseline; an identity link no rule makes, or any link that would open or close a finding; an inferred fact that would; a new collector or action; remediation under 9.3's second tier | waits for the owner to accept, amend or reject |
-| **Human only** | adopting a norm set; enabling an action for a scope; granting a waiver; widening discovery scope; granting Nomos a credential; changing roles | agents may draft; only a person with authority commits |
+| **Human only** | adopting a norm set; enabling an action for a scope; granting a waiver; adding a source; setting up a discovery tool or widening where one looks; granting Nomos a credential; changing roles | agents may draft; only a person with authority commits |
 
 An agent cannot make a finding go away by adjusting what Nomos believes: any
 change to facts, identity or schema that would close a finding is a proposal.
@@ -702,7 +823,7 @@ agents.
 | **Item owner** | Answers findings on what they own; requests waivers; opts in or out of auto-apply |
 | **Norm owner** | Owns a norm and its rationale; approves waivers against it; answers disputes |
 | **Source owner** | Keeps a collector's access and coverage working; answers coverage gaps |
-| **Inventory function** | Owns method: the schema, identification and precedence rules, discovery scope, which actions exist and where they are enabled |
+| **Nomos's owners** (the inventory function) | Own method: the schema, identification and precedence rules, sources and discovery scope, which actions exist and where they are enabled; approve the set-up of discovery tools |
 | **Audit** | Read access to the whole record |
 | **Everyone** | Reads what they are entitled to see |
 
@@ -728,24 +849,29 @@ reached through an agent.
 All four domains are in the first version. This is the order they are built.
 
 1. **Core.** Quad store with both clocks, schema, runs and coverage, the
-   reconciler with rule-based identity, the ledger, the tool interface.
-   Cloud and Kubernetes collectors, which have the best APIs and exact
-   identifiers.
-2. **Norms and findings.** Shape and prohibition rules, three-valued
-   evaluation, finding lifecycle, ownership and routing, waivers, what-if.
-3. **Identity and SaaS; code and delivery.** The cross-domain relationships:
-   who can change what, what is built from what. Declarations as a source;
-   completeness norms.
-4. **Path rules.** The recursive evaluator and the graph projection.
-5. **Agents.** Discovery, Interpretation, Identity and Triage; then Norm.
+   reconciler with rule-based identity, the graph projection, the ledger,
+   the tool interface. AWS, GCP and Azure collectors, and cluster APIs,
+   which have the best interfaces and exact identifiers. A load test at the
+   size in 5.6 before anything is built on top.
+2. **Norms and findings.** Rego evaluation over bounded inputs, three-valued
+   results, finding lifecycle, ownership and routing, waivers, what-if. The
+   CIS foundations benchmarks for the three clouds as the first norm set.
+3. **Identity and SaaS; code and delivery.** Google Workspace, Okta and
+   Entra; source hosting and delivery. The cross-domain relationships: who
+   owns and can change what, what is built from what. Declarations as a
+   source; completeness norms.
+4. **Path rules.** The path built-ins over the projection.
+5. **Agents.** Discovery, Coverage, Interpretation, Identity and Triage;
+   then Norm.
 6. **Feeds.** Catalog to Pallas, bindings from its expected controls, control
    results to Aletheia, OCSF and OSCAL exports.
-7. **Hosts and network.** Host agents by way of an existing fleet tool,
-   device configuration, scanning within approved ranges. Last because
-   identity is hardest here and it needs something installed.
-8. **Remediation.** The actuator, pull-request actions first, then live
-   actions per-finding, then auto-apply. Last on purpose: nothing acts until
-   the findings it would act on have been trusted for a while.
+7. **Hosts and network.** osquery for endpoints and servers, shared
+   profiles, the operating-system benchmarks, custody. After the clouds
+   because identity is hardest here and this is where the volume is.
+8. **Remediation.** The actuator; pull-request actions first, then the CIS
+   single-setting fixes per finding, then auto-apply, then tool set-up. Last
+   on purpose: nothing acts until the findings it would act on have been
+   trusted for a while.
 
 ## 15. Decisions taken
 
@@ -764,46 +890,50 @@ All four domains are in the first version. This is the order they are built.
 | Who writes facts | Deterministic collectors; model-inferred facts are marked and rank last |
 | Who changes the world | A separate actuator running named actions; no agent holds write credentials |
 | Storage | Nomos owns the model in a relational store; graph engines are projections |
+| Rule language | Rego, over bounded inputs Nomos assembles; path questions answered by Nomos as built-ins; the third value decided by Nomos |
+| Size to design for | 50,000 endpoints, 200,000 servers, 20,000 employees; shared profiles, change feeds, and the graph projection from the first phase |
+| First sources | AWS, GCP, Azure; Google Workspace, Okta, Entra; osquery as primary for hosts. The coverage agent proposes more |
+| Probing | Nomos reads from tools that scan and does not scan. Agents may set such tools up with the approval of Nomos's owners |
+| First norms and actions | The CIS Benchmarks, and the reversible single-setting fixes they prescribe |
+| Short-lived items | Immutable: a log against the template, which is the item checked. Mutable: an item |
+| People | Held for ownership and custody of code, services and devices; accounts and entitlements are separate items; nothing else attached to a person |
 | Deployment | One company, internal |
 
-Assumed, not yet confirmed: the stack matches the siblings' (Python,
+Assumed, not yet confirmed: Nomos's owners are who may enable an action for
+a scope; the stack matches the siblings' (Python,
 PostgreSQL, MCP); the human UI is a small web view; the order of building in
 14; fixing at the source is preferred to changing live items; findings are
 never priced inside Nomos.
 
 ## 16. Open questions
 
-1. **Rule language.** Whether to adopt an existing syntax for path rules
-   (a Datalog dialect; SHACL for shapes with SPARQL for paths) or define a
-   small one. The semantics are fixed by 7.4; the surface is not. Existing
-   benchmark content is mostly written per resource and will need
-   translating whatever is chosen.
-2. **Scale.** The number of items and the rate of change decide whether
-   recursive queries in the relational store are enough or the projection is
-   needed from the start. A working guess is 10^5 to 10^6 items and 10^8
-   fact versions a year; to be replaced with a real figure.
+1. **Storage at this size.** Whether one PostgreSQL holds 10^8 to 10^9
+   current facts and their history with acceptable write and as-of read
+   times, or history and bulk profiles go to a columnar or object store
+   behind the same interface. To be settled by the load test in phase 1 and
+   written up in STACK.md.
+2. **The projection.** Which engine holds the current graph for path
+   questions, given that it must be rebuildable and replaceable.
 3. **How much history.** Keeping every version of every fact for ever is the
-   simple rule. Whether high-churn predicates (pod addresses, process lists)
-   are thinned after a period, and what audit needs kept.
-4. **Which sources first.** The actual cloud providers, directory, source
-   host and endpoint tooling in use.
-5. **Active scanning.** Whether Nomos scans at all, or only reads from tools
-   that already do.
-6. **Initial actions.** Which few actions are worth building first, and who
-   in the company may enable one.
-7. **Remediation and change management.** Whether an applied action must also
+   simple rule. Whether high-churn predicates (addresses, process lists) are
+   thinned after a period, how long instance logs are kept, and what audit
+   needs.
+4. **CIS content.** The benchmarks' terms of use, and whether rule sets
+   derived from them may live in this repository or must be fetched by each
+   deployment. To be confirmed against the current terms.
+5. **Existing Rego rule sets.** Which published sets are worth adapting to
+   Nomos's input shape, and under what licences.
+6. **Remediation and change management.** Whether an applied action must also
    raise a change record in the company's own process, and whether change
    windows are read from it.
-8. **Ephemeral items.** Whether short-lived things (pods, CI runners,
-   function instances) are items, or are counted and described at the level
-   of what creates them.
+7. **Fleet manager.** Which osquery manager is in use; it decides how query
+   packs are deployed and how differential results arrive.
+8. **Source hosting and delivery.** The source host, CI and registries in
+   use were not named.
 9. **Severity.** Whether a norm's severity is set by its owner alone or can
    be informed by Aletheia: a deviation on a control that carries a large
    risk reduction matters more.
-10. **People as items.** Holding who can access what is necessary; how much
-    about a person is inventoried, and who may read it, needs a privacy
-    decision.
-11. **Pallas's catalog adapter and Aletheia's intake.** Both feeds need a
+10. **Pallas's catalog adapter and Aletheia's intake.** Both feeds need a
     reader on the other side (11.4).
 
 ## 17. Prior art and what was taken from it
