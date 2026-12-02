@@ -325,6 +325,58 @@ one that deviates, one that conforms and one where a needed fact is unknown,
 and its what-if runs through the same evaluator against current facts
 without writing results.
 
+### 7.6 Rule content and licences
+
+What may go in this repository, which is public, and what is worth adapting.
+Surveyed 2026-12-02 by reading each repository's licence and rules.
+
+**CIS Benchmarks: not read at first hand.** CIS's terms pages could not be
+reached from where this was written, so nothing here quotes them. As
+reported second-hand, the benchmarks are under CC BY-NC-SA 4.0, and CIS's
+terms of use restrict posting its products publicly and making derivative
+works from them. Until someone has read the terms, the repository follows
+the pattern that is safe whatever they say, which is also what the two most
+careful projects surveyed do (MITRE's cis-bench and Aqua's trivy-checks):
+
+| In this repository | Not in this repository |
+|---|---|
+| Nomos's own Rego for a recommendation | CIS's description, rationale, audit or remediation text, copied or paraphrased |
+| The benchmark's name, version and recommendation number, as a reference | The benchmark PDFs, or notes derived from them |
+| A title in Nomos's own words | CIS's recommendation titles |
+| A link to CIS | Any claim of CIS certification or endorsement |
+
+Two consequences. A deployment that wants CIS's own wording beside a
+finding fetches it under its own agreement with CIS and keeps it out of the
+repository. And the norm agent is not given CIS prose to draft from when its
+output is headed for the public rule set: a model's paraphrase of CIS text
+is still a derivative of it.
+
+**Published Rego worth adapting**, for a tool that evaluates live state:
+
+| Set | Licence | Covers | Input it expects | Cost to adapt |
+|---|---|---|---|---|
+| CISA ScubaGear | CC0 | Entra, Exchange, Defender, SharePoint, Teams | a live tenant export | reproduce its export shape; split its large rules; ids are CISA's, not CIS's |
+| CISA ScubaGoggles | CC0 | Google Workspace | a live export | the same |
+| Kubescape regolibrary | Apache-2.0 | Kubernetes, with CIS for upstream, EKS, AKS, GKE | live cluster objects | small; its control descriptions carry CIS-derived prose, which is left behind |
+| Aqua trivy-checks | MIT | AWS, Azure, GCP (366 checks), Kubernetes | Trivy's own normalised state | largest: an adapter from Nomos's facts to Trivy's schema; its CIS mappings are to old versions |
+
+The two CISA sets come first: public domain, already about live state, and
+they cover Google Workspace and Entra, two of the three directories. Not
+used: Elastic cloudbeat (the closest in architecture, one document per
+resource, but its policies are under the Elastic License and are a design
+reference only); Fugue Regula (archived); KICS and Gatekeeper's library
+(written for infrastructure-as-code files and admission requests). No
+published Rego was found for osquery or Okta; Fleet's CIS policies are SQL
+and under its enterprise licence. Those are Nomos's to write.
+
+**Engine facts.** OPA is at 1.23.0 and Rego v1 syntax has been the default
+since 1.0. Metadata annotations carry a `custom` mapping of arbitrary
+values, which is where a norm's declarations go (7.2). Microsoft's regorus
+(MIT) is the in-process alternative: still 0.x, it describes itself as
+mostly compliant with OPA 1.2.0 and without every built-in, and its Python
+bindings are not on PyPI. It stays an option for later, with OPA as the
+reference for what a rule means.
+
 ## 8. Agent runtime
 
 As Aletheia's STACK section 7, and deliberately the same code shape so the

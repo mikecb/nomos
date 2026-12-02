@@ -1126,6 +1126,8 @@ All four domains are in the first version. This is the order they are built.
 | First sources | AWS, GCP, Azure; Google Workspace, Okta, Entra; osquery as primary for hosts. The coverage agent proposes more |
 | Probing | Nomos reads from tools that scan and does not scan. Agents may set such tools up with the approval of Nomos's owners |
 | First norms and actions | The CIS Benchmarks, and the reversible single-setting fixes they prescribe |
+| CIS content in the repository | Nomos's own Rego and a reference by name, version and number. None of CIS's text, pending a first-hand reading of its terms |
+| Rule sets to adapt first | CISA's ScubaGear and ScubaGoggles (public domain), then Kubescape's library, then trivy-checks |
 | Short-lived items | Immutable: a log against the template, which is the item checked. Mutable: an item |
 | People | Held for ownership and custody of code, services and devices; accounts and entitlements are separate items. The one addition: per person and required item, whether it is met and since when |
 | Deployment | One company, internal |
@@ -1147,11 +1149,14 @@ never priced inside Nomos.
    the fallback and the load test that decides.
 2. **The projection.** STACK.md proposes Nomos's own in-memory adjacency
    over a graph database. Also for the load test.
-3. **CIS content.** The benchmarks' terms of use, and whether rule sets
-   derived from them may live in this repository or must be fetched by each
-   deployment. To be confirmed against the current terms.
-4. **Existing Rego rule sets.** Which published sets are worth adapting to
-   Nomos's input shape, and under what licences.
+3. **CIS's terms, read at first hand.** The benchmarks' terms of use could
+   not be reached while this was written. The repository therefore holds
+   only Nomos's own rules, with a benchmark's name, version and number as a
+   reference, and none of CIS's text (STACK 7.6). Someone should read the
+   terms and confirm that this is enough, or that more is allowed.
+4. **Rules to write.** No published Rego exists for osquery or Okta, and
+   the cloud sets that exist need an adapter. STACK 7.6 ranks what is worth
+   adapting.
 5. **Products behind the interfaces.** The osquery manager (Fleet is the
    suggestion), HR and training, and whether change records stay in GitHub. None
    blocks the design; each decides one adapter.
