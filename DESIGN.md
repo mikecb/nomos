@@ -1,6 +1,6 @@
 # Nomos — Inventory and Configuration Monitoring Design
 
-Status: draft v0.4 · 2026-12-02
+Status: draft v0.5 · 2026-12-02
 
 ## 1. Summary
 
@@ -259,8 +259,16 @@ are part of the design, not tuning:
   attributes rules select on, not the bulk of configuration. Path questions
   are answered there; the quads remain the record.
 - **Current apart from past.** Current facts and history are stored and
-  indexed separately, history partitioned by time. High-churn predicates may
-  be thinned after a period (16).
+  indexed separately, history partitioned by time.
+- **History is thinned, by one rule.** Every version of every fact is kept
+  for 13 months: a full audit period and a margin. After that, predicates
+  marked as high-churn in the schema (addresses, process lists, counters)
+  are reduced to their state once a day. Two things are never thinned: any
+  fact a finding or a control result cites, and anything not marked
+  high-churn. So "what did this look like at 14:05 on a day two years ago"
+  has an exact answer for configuration and a daily one for churn, and what
+  was reported to an auditor can always be shown again. Thinning is itself
+  recorded.
 
 Short-lived items are handled by not making most of them items at all (6.6).
 
@@ -373,8 +381,20 @@ contains it or what it is part of, and the path is shown.
 
 A **system** is an item that groups others by *part of*. It is the unit the
 siblings speak in: what Pallas scopes and what Aletheia's risks concern.
-Membership is by declaration or by rule ("everything in this account with
-this label").
+Membership is by rule ("everything in this account with this label"), so it
+follows the estate without anyone maintaining a list.
+
+At this size nobody will declare systems by hand, and no convention is
+followed well enough to derive them. So **agents propose and owners
+confirm**. An agent groups items into a candidate system from the evidence
+that they belong together (a shared account or project, labels, the
+repositories they are built from, who deploys them, what talks to what),
+names a likely owner, and drafts the membership rule. The owner confirms the
+system, its rule and its attributes, or corrects them. Until then the
+candidate is visible as unconfirmed, is not in the catalog feed, and its
+items count as unplaced. A system's identifier never changes once confirmed,
+whatever happens to its name or membership, because two other platforms key
+on it.
 
 **Custody** is kept apart from ownership. A laptop is owned by a team's
 budget and is in one person's hands; a service is owned by a team and has
@@ -440,7 +460,12 @@ production access has accepted the access policy" joins a fact from Pallas
 (who accepted which version) to facts from the directories (who has
 production access), which is the kind of join the graph is for.
 
-The products behind these sources are not yet named (16).
+The products behind these sources are not chosen, so each is read through
+an interface with an adapter per product, as osquery's manager is. For HR
+and training the interface is the narrow shape above and nothing wider:
+person, required item, met or not, since when. An adapter cannot pass
+through more than the interface has room for, which is the point. For
+ticketing and change it is the same interface the actuator writes to (9.4).
 
 ## 7. Normative inventory
 
@@ -486,10 +511,18 @@ Rego written for another tool's input needs adapting.
 
 ### 7.2 What a norm carries
 
-A scope (a selector over the graph, not a list), an owner, a severity, a
+A scope (a selector over the graph, not a list), an owner, a base severity, a
 rationale, where it came from, the date it is effective from, and optionally
 the action that corrects a deviation. A norm may name a grace period, so a
 new item is not a finding in its first minutes.
+
+**Severity** starts with the norm's owner, who sets a base. For display and
+routing Nomos then raises it, by a fixed and visible rule, when the norm is
+bound to a sub-control that rests on an outside obligation (which Pallas's
+feed says) and when the system is critical (which the catalog says). The
+same open port ranks higher on the payments platform than on a test box,
+and the finding shows why. It is an ordering, not a price: what a deviation
+costs is Aletheia's to say, and Nomos does not read Aletheia to rank.
 
 Norms are versioned in the normative graphs with the same two clocks as
 facts. A change to a norm never rewrites history: findings under the old
@@ -506,7 +539,11 @@ reason.
   sub-control is in place for one kind of system: "datastores are encrypted
   with a company-managed key" binds to different norms for a managed
   database, a bucket and a disk. Bindings are norms and are approved once per
-  sub-control and kind; after that every expected control in the feed is
+  sub-control and kind, by the owner of the control in Pallas, who answers
+  for whether those checks really show it is in place. Nomos's part is to
+  refuse a binding whose norms cannot be evaluated. The owner is named in
+  the feed and matched to a person in Nomos through the directory. After
+  that every expected control in the feed is
   checked automatically wherever a binding exists, and reported as *unbound*
   where none does.
 - **Declarations**: infrastructure-as-code, cluster manifests, a device's
@@ -686,9 +723,10 @@ change and is not in this version.
 - **Limits.** Per action and per scope: a rate and a ceiling per run. An action that would touch more than a set share of a scope at once
   stops and asks.
 - **Every action is a change.** Before the actuator acts it raises a record
-  in the company's change process, naming the finding, the action, the item,
-  its blast radius and the undo, and it closes that record with the verified
-  result. An automatic action is a pre-authorised standard change, which is
+  in the company's change process, through a small interface (raise a
+  record, read windows and freezes, close with a result) with an adapter per
+  product, since none is chosen. The record names the finding, the action, the item,
+  its blast radius and the undo, and is closed with the verified result. An automatic action is a pre-authorised standard change, which is
   what making it automatic means on the change side. Change windows and
   freezes are read from the change process and obeyed. If the record cannot
   be raised, the action does not run.
@@ -724,7 +762,7 @@ response to events:
 |---|---|---|
 | **Discovery** | open leads; schedules; a new account or tenant | collector runs to make, in what scope |
 | **Coverage** | persistent unknowns; sub-controls that cannot be bound for want of a source; leads that will not resolve; items one source sees and another should; a schedule | what Nomos is not seeing and why; proposed new sources; proposed set-up of the tools that would see it (6.2) |
-| **Interpretation** | unmapped kinds; unstructured configuration; items with no owner | schema mappings; inferred facts with evidence; proposed owners and system membership |
+| **Interpretation** | unmapped kinds; unstructured configuration; items with no owner or system | schema mappings; inferred facts with evidence; proposed owners; candidate systems with their membership rules |
 | **Identity** | records that nearly match; views that look like two things | proposed same-as and not-same-as links |
 | **Norm** | a Pallas sub-control with no binding for a kind of system it is expected of; a benchmark release; a stable pattern in the facts; a disputed finding | draft norms, bindings and baselines, each with its what-if |
 | **Triage** | new findings | grouping by cause; the likely change behind it; the owner; a plain explanation |
@@ -840,9 +878,16 @@ Three things about how they are published matter to the reader.
 A system that is retired stays in the feed, marked as retired.
 
 Pallas's scoping and derivation wait for this feed, and it is the only thing
-in Nomos they wait for. It needs systems, owners and asserted attributes,
-and none of the rest. Whether a minimal catalog is published early is open
-(16).
+in Nomos they wait for. It needs systems, owners and asserted attributes and
+none of the rest, so the catalog is published in phase 2, as soon as
+confirmed systems exist. It starts thin: mostly owner-asserted attributes,
+many absent, and it fills in as discovery widens.
+
+**Legal entities.** Pallas holds the company's legal entities and decides
+which one operates each system. Nomos does not hold that link. It publishes
+the evidence for it with each system: the cloud organisation, billing
+account and tenants the system's items sit in. Pallas's governance function
+sets the link from that.
 
 ### 11.2 From Pallas: expected controls and acknowledgements
 
@@ -989,9 +1034,11 @@ All four domains are in the first version. This is the order they are built.
    the tool interface. AWS, GCP and Azure collectors, and cluster APIs,
    which have the best interfaces and exact identifiers. A load test at the
    size in 5.6 before anything is built on top.
-2. **Norms and findings.** Rego evaluation over bounded inputs, three-valued
-   results, finding lifecycle, ownership and routing, waivers, what-if. The
-   CIS foundations benchmarks for the three clouds as the first norm set.
+2. **Norms, findings and the catalog.** Rego evaluation over bounded inputs,
+   three-valued results, finding lifecycle, ownership and routing, waivers,
+   what-if. The CIS foundations benchmarks for the three clouds as the first
+   norm set. Candidate systems proposed and confirmed; FEEDS.md and the
+   catalog feed, so that Pallas can begin scoping.
 3. **Identity and SaaS; code and delivery; people and process records.**
    Google Workspace, Okta and Entra; source hosting and delivery; the HR,
    training and ticketing sources of 6.7, which are small and unlock every
@@ -1001,7 +1048,7 @@ All four domains are in the first version. This is the order they are built.
 4. **Path rules.** The path built-ins over the projection.
 5. **Agents.** Discovery, Coverage, Interpretation, Identity and Triage;
    then Norm.
-6. **Feeds.** FEEDS.md; the catalog; bindings from sub-controls to norms;
+6. **Feeds.** Bindings from sub-controls to norms;
    control results per system and sub-control; the acknowledgement reader;
    OCSF and OSCAL exports.
 7. **Hosts and network.** osquery for endpoints and servers, shared
@@ -1023,6 +1070,13 @@ All four domains are in the first version. This is the order they are built.
 | Catalog attributes | Data kinds, jurisdictions, customer-facing, criticality, AI, owner; each with whether it is asserted or inferred; absent is published as absent |
 | Non-technical controls | Checked from records like the rest: HR, training, ticketing and change, meetings and sign-offs, Pallas's acknowledgements |
 | Feed formats | Specified in a FEEDS.md in this repository |
+| Catalog timing | Published in phase 2, thin, so that Pallas need not wait |
+| Defining systems | Agents propose a system, its owner and its membership rule; the owner confirms. Identifiers are permanent |
+| Legal entities | Pallas holds them and the link to each system; Nomos publishes the evidence (cloud organisation, billing account, tenant) |
+| Approving a binding | The control's owner in Pallas; Nomos refuses only what it cannot evaluate |
+| History | Everything for 13 months; then high-churn predicates daily; anything a finding or control result cites, and all else, for ever |
+| Severity | A base from the norm's owner, raised by a fixed rule for outside obligations and critical systems; never a price, and not read from Aletheia |
+| Change, HR and training products | Not chosen; each behind an interface with an adapter per product |
 | Who changes norms | People decide; agents propose, including baselines drawn from observation |
 | Response to findings | Inform and route, and Nomos may remediate within approved classes of action |
 | Data model | Temporal quads: subject, predicate, object, graph, with valid and recorded time and per-fact provenance |
@@ -1056,48 +1110,29 @@ never priced inside Nomos.
 ## 16. Open questions
 
 1. **Storage at this size.** Whether one PostgreSQL holds 10^8 to 10^9
-   current facts and their history with acceptable write and as-of read
-   times, or history and bulk profiles go to a columnar or object store
-   behind the same interface. To be settled by the load test in phase 1 and
-   written up in STACK.md.
+   current facts and 13 months of full history with acceptable write and
+   as-of read times, or history and bulk profiles go to a columnar or object
+   store behind the same interface. To be settled by the load test in phase
+   1 and written up in STACK.md.
 2. **The projection.** Which engine holds the current graph for path
    questions, given that it must be rebuildable and replaceable.
-3. **How much history.** Keeping every version of every fact for ever is the
-   simple rule. Whether high-churn predicates (addresses, process lists) are
-   thinned after a period, how long instance logs are kept, and what audit
-   needs.
-4. **CIS content.** The benchmarks' terms of use, and whether rule sets
+3. **CIS content.** The benchmarks' terms of use, and whether rule sets
    derived from them may live in this repository or must be fetched by each
    deployment. To be confirmed against the current terms.
-5. **Existing Rego rule sets.** Which published sets are worth adapting to
+4. **Existing Rego rule sets.** Which published sets are worth adapting to
    Nomos's input shape, and under what licences.
-6. **The change system.** Which system holds the company's change records,
-   and which of its change types an automatic action maps to.
-7. **Fleet manager.** Not chosen. Fleet is the suggestion: open source,
-   actively maintained, a full API, and configuration kept in Git, so the
-   query packs Nomos depends on can themselves be declared and checked.
-8. **Enabling by scope.** When to let agents propose an action for a scope
+5. **Products behind the interfaces.** The osquery manager (Fleet is the
+   suggestion), the change and ticketing system, HR and training. None
+   blocks the design; each decides one adapter.
+6. **Enabling by scope.** When to let agents propose an action for a scope
    and that scope's owner permit it, and what record of runs should come
    first.
-9. **Severity.** Whether a norm's severity is set by its owner alone or can
-   be informed by Aletheia: a deviation on a control that carries a large
-   risk reduction matters more.
-10. **A catalog early.** Pallas's scoping waits on the catalog feed, which
-    sits in phase 6. Whether a minimal catalog (systems, owners, asserted
-    attributes) is published as soon as systems and ownership exist.
-11. **Who defines a system.** Systems are the key all three platforms share.
-    Whether they are declared by owners, derived by rule, proposed by agents,
-    or imported from a catalog the company already keeps.
-12. **Legal entities.** Pallas holds the company's legal entities and asks
-    whether the link from a system to the entity that operates it is kept
-    there or comes with the catalog.
-13. **Who approves a binding.** A binding lives in Nomos but says when a
-    Pallas sub-control counts as met.
-14. **People and process products.** The HR system, training platform,
-    ticketing system and records store in use, and who owns Nomos's access
-    to each.
-15. **Aletheia's intake.** Its readers and its concept of an expected control
-    are still to be designed there.
+7. **The severity rule.** How far an outside obligation and criticality each
+   raise a base severity, and who sets that.
+8. **Unconfirmed systems.** How long a candidate system may wait for an owner
+   before it is escalated, and to whom when no likely owner can be found.
+9. **Aletheia's intake.** Its readers and its concept of an expected control
+   are still to be designed there.
 
 ## 17. Prior art and what was taken from it
 
