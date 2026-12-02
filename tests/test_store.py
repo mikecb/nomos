@@ -123,6 +123,11 @@ def test_reading_the_past_equals_what_was_read_then(runs):
         for at, then in seen:
             for k in "abc":
                 assert view(store, k, known_at=at) == then[k]
+            # The read of a whole scope agrees with the reads of its items.
+            whole = store.scope_facts(G, "s1", known_at=at)
+            assert {k: {(f.predicate, f.o) for f in fs} for k, fs in whole.items()} == {
+                k: v for k, v in then.items() if v
+            }
     finally:
         store.close()
 
@@ -195,3 +200,14 @@ def test_thinning_keeps_every_midnight_state(store):
     assert kept == {"eu", "us"}
     # Thinning twice does nothing more.
     assert store.thin(before=datetime(2026, 2, 1, tzinfo=UTC))["partitions"] == 0
+
+
+def test_a_scope_is_read_whole_and_alone(store):
+    store.collect(G, ["s1"], [a("db1", "region", "eu"), a("db2", "region", "us")])
+    store.collect(G, ["s2"], [a("db3", "region", "ap", scope="s2")])
+    now = store.scope_facts(G, "s1")
+    assert {k: [(f.predicate, f.o) for f in fs] for k, fs in now.items()} == {
+        "db1": [("region", "eu")],
+        "db2": [("region", "us")],
+    }
+    assert store.scope_facts(G, "nowhere") == {}

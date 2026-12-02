@@ -77,6 +77,13 @@ def main():
     ap.add_argument("--scale", type=float, default=0.01)
     ap.add_argument("--days", type=int, default=365)
     ap.add_argument("--out", default=".nomos/history.json")
+    ap.add_argument(
+        "--vacuum-days", type=int, default=0, help="VACUUM fact_current every N simulated days"
+    )
+    ap.add_argument(
+        "--fillfactor", type=int, default=0, help="fillfactor for fact_current's primary key"
+    )
+    ap.add_argument("--churn-only", action="store_true", help="stop after the year of churn")
     args = ap.parse_args()
 
     estate = Estate(args.scale)
@@ -90,7 +97,14 @@ def main():
     store = Store(DSN, clock)
     store.drop_schema()
     store.init_schema()
+    if args.fillfactor:
+        for part in range(16):
+            store.conn.execute(
+                f"ALTER INDEX fact_current_{part}_pkey SET (fillfactor = {args.fillfactor})"
+            )
     out: dict = {
+        "vacuum_days": args.vacuum_days,
+        "fillfactor": args.fillfactor,
         "scale": args.scale,
         "days": args.days,
         "runs_per_day": RUNS_PER_DAY,
@@ -148,8 +162,13 @@ def main():
             m["assertions"] += st.staged
             m["closed"] += st.closed
             m["seconds"] += dt
+        if args.vacuum_days and day % args.vacuum_days == args.vacuum_days - 1:
+            store.conn.execute("VACUUM fact_current")
         if day % 30 == 29:
             mm = months[f"{at:%Y-%m}"]
+            cur = sizes(store)["fact_current"]
+            mm["fact_current_heap_bytes"] = cur["heap_bytes"]
+            mm["fact_current_index_bytes"] = cur["total_bytes"] - cur["heap_bytes"]
             log(
                 f"day {day + 1}: {mm['closed']} closed this month, "
                 f"{round(mm['assertions'] / mm['seconds'])} assertions/s"
@@ -164,6 +183,10 @@ def main():
     store.conn.execute("ANALYZE")
     out["counts_after_year"] = store.counts()
     out["sizes_after_year"] = sizes(store)
+    if args.churn_only:
+        out["finished"] = datetime.now(UTC).isoformat()
+        Path(args.out).write_text(json.dumps(out, indent=2, default=str))
+        return
     hist = out["sizes_after_year"]["fact_history"]
     n_hist = out["counts_after_year"]["fact_history"]
     out["bytes_per_history_row"] = {
@@ -236,9 +259,14 @@ def main():
     t = time.perf_counter()
     for it in scope_ids:
         store.facts(it, known_at=inst)
+    one_by_one = time.perf_counter() - t
+    t = time.perf_counter()
+    whole = store.scope_facts(G, "acct-0", known_at=inst)
     reads["one_scope_as_of_six_months_ago"] = {
         "items": len(scope_ids),
-        "seconds": round(time.perf_counter() - t, 2),
+        "facts": sum(len(f) for f in whole.values()),
+        "seconds": round(time.perf_counter() - t, 3),
+        "seconds_item_by_item": round(one_by_one, 2),
     }
     out["reads"] = reads
 

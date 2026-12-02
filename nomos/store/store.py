@@ -396,6 +396,54 @@ class Store:
         rows = self.conn.execute(f"{current} UNION ALL {history}", args)
         return sorted(Fact(*r) for r in rows)
 
+    def scope_facts(
+        self,
+        graph: str,
+        scope: str,
+        valid_at: datetime | None = None,
+        known_at: datetime | None = None,
+    ) -> dict[str, list[Fact]]:
+        """The facts about every item of a scope, by item key, in one query.
+
+        The instants mean what they mean in `facts`. An item is taken to
+        belong to the scope it is in now; items with no fact at the instant
+        are left out.
+        """
+        select = (
+            "SELECT i.key, dp.name, f.o_is_item, coalesce(oi.key, dv.v), f.valid_from "
+            "FROM item i JOIN {src} f ON f.s = i.id "
+            "JOIN dict_predicate dp ON dp.id = f.p "
+            "LEFT JOIN item oi ON f.o_is_item AND oi.id = f.o "
+            "LEFT JOIN dict_value dv ON NOT f.o_is_item AND dv.id = f.o "
+            "WHERE i.scope = %(scope)s AND i.g = %(g)s"
+        )
+        args: dict = {"scope": scope, "g": self.graph(graph)}
+        if valid_at is None and known_at is None:
+            q = select.format(src="fact_current")
+        else:
+            known = known_at or self.clock()
+            args |= {"valid": valid_at or known, "known": known}
+            then = " AND f.valid_from <= %(valid)s AND f.recorded_at <= %(known)s"
+            q = (
+                select.format(src="fact_current")
+                + then
+                + " UNION ALL "
+                + select.format(src="fact_history")
+                + then
+                + " AND (%(known)s < f.superseded_at OR %(valid)s < f.valid_to_high)"
+            )
+        out: dict[str, list[Fact]] = {}
+        with self.conn.transaction():
+            # One index probe per item, whatever the planner thinks of a
+            # store that is being filled (STACK 5).
+            for off in ("enable_seqscan", "enable_hashjoin", "enable_mergejoin"):
+                self.conn.execute(f"SET LOCAL {off} = off")
+            for key, *fact in self.conn.execute(q, args):
+                out.setdefault(key, []).append(Fact(*fact))
+        for facts in out.values():
+            facts.sort()
+        return out
+
     def history(self, item: int, predicate: str | None = None) -> list[tuple]:
         """Every version of an item's facts, oldest first:
         (predicate, value or key, valid_from, valid_to_low, valid_to_high).
