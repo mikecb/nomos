@@ -1,0 +1,431 @@
+"""Norms, their evaluation, and the findings that follow (DESIGN 7 and 8).
+
+A norm is a Rego module that declares, in its metadata, which items it
+applies to and which of their facts it reads (STACK 7.2). Nomos assembles
+that much and no more for each item, asks OPA what deviates, and decides the
+third value itself: a deviation resting on known facts stands, and otherwise
+anything the rule was shown but Nomos did not know makes the result unknown.
+
+What is here is the first slice: shape rules over an item's own facts.
+Neighbourhoods (`needs`) and path questions (`paths`) are not built.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from dataclasses import dataclass
+from datetime import timedelta
+from pathlib import Path
+
+from psycopg.types.json import Jsonb
+
+from nomos.store import Store
+
+BATCH = 1000
+STALE_AFTER = timedelta(days=2)
+_UNITS = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}
+
+
+def find_opa() -> str:
+    for candidate in (os.environ.get("NOMOS_OPA"), shutil.which("opa"), ".nomos/bin/opa"):
+        if candidate and Path(candidate).exists():
+            return candidate
+    raise RuntimeError("no opa binary: set NOMOS_OPA or put opa on the PATH")
+
+
+def _interval(text: str) -> timedelta:
+    m = re.fullmatch(r"(\d+)([smhd])", str(text))
+    if not m:
+        raise ValueError(f"not a duration: {text!r}")
+    return timedelta(**{_UNITS[m.group(2)]: int(m.group(1))})
+
+
+@dataclass(frozen=True)
+class Norm:
+    name: str  # the Rego package, without the leading `data.`
+    version: str
+    title: str
+    severity: str
+    persist: timedelta
+    meta: dict
+    module: str
+
+    @property
+    def select(self) -> dict:
+        return self.meta["select"]
+
+    @property
+    def reads(self) -> dict[str, str]:
+        """Every predicate the rule is shown, and whether it is one value or
+        many. What `select.where` tests is shown too."""
+        reads = dict(self.meta.get("reads", {}))
+        for pred in self.select.get("where", {}):
+            reads.setdefault(pred, "one")
+        return reads
+
+
+def load_norms(directory: str | Path, opa: str | None = None) -> list[Norm]:
+    """Read every module under a directory that carries a nomos declaration."""
+    opa = opa or find_opa()
+    p = subprocess.run(
+        [opa, "inspect", "-a", "-f", "json", str(directory)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    norms = []
+    for entry in json.loads(p.stdout).get("annotations", []):
+        ann = entry["annotations"]
+        decl = (ann.get("custom") or {}).get("nomos")
+        if ann.get("scope") != "package" or not decl:
+            continue
+        name = ".".join(part["value"] for part in entry["path"][1:])
+        module = Path(entry["location"]["file"]).read_text()
+        for required in ("select", "reads", "severity"):
+            if required not in decl:
+                raise ValueError(f"{name}: the declaration has no `{required}`")
+        for pred, mode in decl["reads"].items():
+            if mode not in ("one", "many"):
+                raise ValueError(f"{name}: {pred} must be read as `one` or `many`")
+        norms.append(
+            Norm(
+                name=name,
+                version=hashlib.sha256(module.encode()).hexdigest()[:16],
+                title=ann.get("title", name),
+                severity=decl["severity"],
+                persist=_interval(decl.get("persist", "0s")),
+                meta=decl | {"description": ann.get("description", "")},
+                module=module,
+            )
+        )
+    return sorted(norms, key=lambda n: n.name)
+
+
+def adopt(store: Store, norms: list[Norm], by: str) -> dict[str, list[str]]:
+    """Adopt norms as a person's act. A changed module retires its old
+    version; an unchanged one is left alone. Nothing is retired for being
+    absent from `norms`: retiring is said outright."""
+    out: dict[str, list[str]] = {"adopted": [], "changed": [], "unchanged": []}
+    now = store.clock()
+    with store.conn.transaction():
+        for n in norms:
+            row = store.conn.execute(
+                "SELECT version FROM norm WHERE name = %s AND retired_at IS NULL", (n.name,)
+            ).fetchone()
+            if row and row[0] == n.version:
+                out["unchanged"].append(n.name)
+                continue
+            if row:
+                store.conn.execute(
+                    "UPDATE norm SET retired_at = %s WHERE name = %s AND retired_at IS NULL",
+                    (now, n.name),
+                )
+            store.conn.execute(
+                "INSERT INTO norm (name, version, title, severity, persist, meta, module, "
+                "adopted_by, adopted_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                "ON CONFLICT (name, version) DO UPDATE SET retired_at = NULL, "
+                "adopted_by = EXCLUDED.adopted_by, adopted_at = EXCLUDED.adopted_at",
+                (
+                    n.name,
+                    n.version,
+                    n.title,
+                    n.severity,
+                    n.persist,
+                    Jsonb(n.meta),
+                    n.module,
+                    by,
+                    now,
+                ),
+            )
+            out["changed" if row else "adopted"].append(n.name)
+    return out
+
+
+def retire(store: Store, name: str) -> bool:
+    """Retire a norm. Its open findings close at the next evaluation."""
+    cur = store.conn.execute(
+        "UPDATE norm SET retired_at = %s WHERE name = %s AND retired_at IS NULL",
+        (store.clock(), name),
+    )
+    return cur.rowcount == 1
+
+
+def adopted(store: Store) -> list[Norm]:
+    rows = store.conn.execute(
+        "SELECT name, version, title, severity, persist, meta, module FROM norm "
+        "WHERE retired_at IS NULL ORDER BY name"
+    )
+    return [Norm(*r) for r in rows]
+
+
+def _decode(value: str, is_item: bool):
+    if is_item:
+        return value
+    try:
+        return json.loads(value)
+    except ValueError:
+        return value  # written before collectors encoded their values
+
+
+def _ask_opa(opa: str, norm: Norm, inputs: list[dict]) -> list[list[dict]]:
+    """The deviations for each input, in order. One process per batch."""
+    out: list[list[dict]] = []
+    query = f"[ds | some it in input.items; ds := data.{norm.name}.deviation with input as it]"
+    with tempfile.TemporaryDirectory() as tmp:
+        module = Path(tmp) / "norm.rego"
+        module.write_text(norm.module)
+        for i in range(0, len(inputs), BATCH):
+            p = subprocess.run(
+                [opa, "eval", "-f", "json", "-I", "-d", str(module), query],
+                input=json.dumps({"items": inputs[i : i + BATCH]}),
+                capture_output=True,
+                text=True,
+            )
+            if p.returncode:
+                raise RuntimeError(f"{norm.name}: opa failed: {p.stderr.strip() or p.stdout}")
+            out += json.loads(p.stdout)["result"][0]["expressions"][0]["value"]
+    return out
+
+
+def _evaluate_norm(store: Store, opa: str, norm: Norm, coverage, now, counts) -> None:
+    reads = norm.reads
+    sel = norm.select
+    items = store.select_items(sel.get("class"), sel.get("type"))
+    attrs = store.attributes([i[0] for i in items], list(reads))
+    old = {
+        r[0]: r[1:]
+        for r in store.conn.execute(
+            "SELECT item, version, result, input_hash, since FROM evaluation WHERE norm = %s",
+            (norm.name,),
+        )
+    }
+
+    pending = []  # (item id, input, hash, unknown predicates, facts by predicate)
+    selected = set()
+    for id_, key, class_, type_, scope, g in items:
+        seen = coverage.get((g, scope))
+        fresh = seen is not None and now - seen[0] <= STALE_AFTER
+        blind = set(seen[1]) if seen else set()
+        facts = attrs.get(id_, {})
+        shown, unknown = {}, []
+        for pred, mode in reads.items():
+            values = [_decode(v, is_item) for v, is_item, _, _ in facts.get(pred, [])]
+            if mode == "many":
+                shown[pred] = values
+            else:
+                shown[pred] = values[0] if len(values) == 1 else None
+            # Not known: never read, read too long ago, refused, or more than
+            # one value where the rule expects one.
+            if not fresh or pred in blind or (mode == "one" and len(values) > 1):
+                unknown.append(pred)
+        where = sel.get("where", {})
+        if any(p not in unknown and shown[p] != v for p, v in where.items()):
+            continue  # known not to be in the norm's scope
+        selected.add(id_)
+        doc = {
+            "item": {"key": key, "class": class_, "type": type_, "scope": scope, "attrs": shown},
+            "known": {"attrs": {p: p not in unknown for p in reads}},
+        }
+        digest = hashlib.sha256(
+            (norm.version + json.dumps(doc, sort_keys=True)).encode()
+        ).hexdigest()
+        if id_ in old and old[id_][2] == digest:
+            counts["unchanged"] += 1
+            continue
+        pending.append((id_, doc, digest, unknown, facts))
+
+    answers = _ask_opa(opa, norm, [p[1] for p in pending]) if pending else []
+    with store.conn.transaction():
+        for (id_, _doc, digest, unknown, facts), deviations in zip(pending, answers, strict=True):
+            standing = [
+                d for d in deviations if not set(d.get("cites") or reads).intersection(unknown)
+            ]
+            if standing:
+                result = "deviates"
+            elif unknown:
+                result = "unknown"
+            else:
+                result = "conforms"
+            counts[result] += 1
+            before = old.get(id_)
+            if before is None:
+                cause = "first evaluated"
+            elif before[0] != norm.version:
+                cause = "the norm changed"
+            elif before[1] == "unknown":
+                cause = "coverage arrived"
+            else:
+                cause = "a fact changed"
+            kept = before is not None and before[1] == result
+            store.conn.execute(
+                "INSERT INTO evaluation (norm, item, version, result, deviations, unknown, cause, "
+                "input_hash, since, evaluated_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                "ON CONFLICT (norm, item) DO UPDATE SET version = EXCLUDED.version, "
+                "result = EXCLUDED.result, deviations = EXCLUDED.deviations, "
+                "unknown = EXCLUDED.unknown, input_hash = EXCLUDED.input_hash, "
+                "evaluated_at = EXCLUDED.evaluated_at, "
+                "since = CASE WHEN %s THEN evaluation.since ELSE EXCLUDED.since END, "
+                "cause = CASE WHEN %s THEN evaluation.cause ELSE EXCLUDED.cause END",
+                (
+                    norm.name,
+                    id_,
+                    norm.version,
+                    result,
+                    Jsonb(standing),
+                    sorted(unknown),
+                    cause,
+                    digest,
+                    now,
+                    now,
+                    kept,
+                    kept,
+                ),
+            )
+            _settle(store, norm, id_, result, standing, facts, cause, now, counts)
+        # Items the norm no longer selects: gone, or moved out of its scope.
+        for id_ in set(old) - selected:
+            store.conn.execute(
+                "DELETE FROM evaluation WHERE norm = %s AND item = %s", (norm.name, id_)
+            )
+            _resolve(store, norm.name, id_, "the item left the norm's scope", now, counts)
+        # Results that did not change may still have outlasted `persist`.
+        if norm.persist:
+            waiting = store.conn.execute(
+                "SELECT e.item, e.result, e.deviations, e.cause FROM evaluation e "
+                "WHERE e.norm = %s AND e.result <> 'unknown' AND e.since <= %s "
+                "AND (e.result = 'deviates') <> EXISTS (SELECT 1 FROM finding f "
+                "  WHERE f.norm = e.norm AND f.item = e.item AND f.state = 'open')",
+                (norm.name, now - norm.persist),
+            ).fetchall()
+            for id_, result, standing, cause in waiting:
+                facts = store.attributes([id_], list(reads)).get(id_, {})
+                _settle(store, norm, id_, result, standing, facts, cause, now, counts, True)
+
+
+def _settle(store, norm, item, result, standing, facts, cause, now, counts, waited=False) -> None:
+    """Open, update or resolve the finding for one norm and item."""
+    row = store.conn.execute(
+        "SELECT id, norm_version, deviations FROM finding "
+        "WHERE norm = %s AND item = %s AND state = 'open'",
+        (norm.name, item),
+    ).fetchone()
+    if row and row[1] != norm.version:
+        _resolve(store, norm.name, item, "the norm changed", now, counts)
+        row = None
+    if result == "unknown":
+        return  # an open finding stays open: nothing has shown it fixed
+    if norm.persist and not waited:
+        return  # the result must first last as long as the norm asks
+    if result == "conforms":
+        if row:
+            _resolve(store, norm.name, item, "conforms", now, counts)
+        return
+    if row:
+        if row[2] != standing:
+            store.conn.execute(
+                "UPDATE finding SET deviations = %s WHERE id = %s", (Jsonb(standing), row[0])
+            )
+            _cite(store, row[0], item, standing, facts, norm)
+            _event(store, row[0], now, "changed", {"deviations": standing})
+        return
+    fid = store.conn.execute(
+        "INSERT INTO finding (norm, norm_version, item, kind, severity, state, opened_at, "
+        "why_opened, deviations) VALUES (%s, %s, %s, %s, %s, 'open', %s, %s, %s) RETURNING id",
+        (
+            norm.name,
+            norm.version,
+            item,
+            norm.meta.get("kind", "deviating"),
+            norm.severity,
+            now,
+            cause,
+            Jsonb(standing),
+        ),
+    ).fetchone()[0]
+    _cite(store, fid, item, standing, facts, norm)
+    _event(store, fid, now, "opened", {"why": cause, "deviations": standing})
+    counts["opened"] += 1
+
+
+def _cite(store, finding, item, standing, facts, norm) -> None:
+    """Record the facts the standing deviations rest on."""
+    store.conn.execute("DELETE FROM finding_cite WHERE finding = %s", (finding,))
+    cited = {p for d in standing for p in (d.get("cites") or norm.reads)}
+    for pred in sorted(cited):
+        for _value, is_item, o, valid_from in facts.get(pred, []):
+            store.conn.execute(
+                "INSERT INTO finding_cite (finding, s, p, o_is_item, o, valid_from) "
+                "SELECT %s, %s, id, %s, %s, %s FROM dict_predicate WHERE name = %s",
+                (finding, item, is_item, o, valid_from, pred),
+            )
+
+
+def _resolve(store, norm_name, item, why, now, counts) -> None:
+    row = store.conn.execute(
+        "UPDATE finding SET state = 'resolved', resolved_at = %s, why_resolved = %s "
+        "WHERE norm = %s AND item = %s AND state = 'open' RETURNING id",
+        (now, why, norm_name, item),
+    ).fetchone()
+    if row:
+        _event(store, row[0], now, "resolved", {"why": why})
+        counts["resolved"] += 1
+
+
+def _event(store, finding, at, event, detail) -> None:
+    store.conn.execute(
+        "INSERT INTO finding_event (finding, at, event, detail) VALUES (%s, %s, %s, %s)",
+        (finding, at, event, Jsonb(detail)),
+    )
+
+
+def evaluate(store: Store, opa: str | None = None) -> dict[str, int]:
+    """Evaluate every adopted norm against current facts and settle findings."""
+    opa = opa or find_opa()
+    now = store.clock()
+    coverage = store.coverage()
+    counts = dict.fromkeys(
+        ("conforms", "deviates", "unknown", "unchanged", "opened", "resolved"), 0
+    )
+    norms = adopted(store)
+    for norm in norms:
+        _evaluate_norm(store, opa, norm, coverage, now, counts)
+    # Norms no longer adopted take their results and open findings with them.
+    names = [n.name for n in norms]
+    with store.conn.transaction():
+        for name, item in store.conn.execute(
+            "SELECT norm, item FROM finding WHERE state = 'open' AND norm <> ALL(%s)", (names,)
+        ).fetchall():
+            _resolve(store, name, item, "the norm was retired", now, counts)
+        store.conn.execute("DELETE FROM evaluation WHERE norm <> ALL(%s)", (names,))
+    return counts
+
+
+def findings(store: Store, state: str | None = "open") -> list[dict]:
+    q = (
+        "SELECT f.id, f.norm, n.title, i.key, f.severity, f.state, f.opened_at, f.why_opened, "
+        "f.deviations, f.resolved_at, f.why_resolved FROM finding f JOIN item i ON i.id = f.item "
+        "JOIN norm n ON n.name = f.norm AND n.version = f.norm_version"
+    )
+    q += " WHERE f.state = %s" if state else " WHERE %s::text IS NULL"
+    q += (
+        " ORDER BY array_position(ARRAY['critical','high','medium','low'], f.severity), "
+        "f.norm, i.key"
+    )
+    cols = (
+        "id norm title item severity state opened_at why_opened deviations resolved_at why_resolved"
+    ).split()
+    return [dict(zip(cols, r, strict=True)) for r in store.conn.execute(q, (state,))]
+
+
+def results(store: Store) -> list[tuple]:
+    """Every current result: (norm, item key, result, unknown predicates)."""
+    return store.conn.execute(
+        "SELECT e.norm, i.key, e.result, e.unknown FROM evaluation e "
+        "JOIN item i ON i.id = e.item ORDER BY 1, 2"
+    ).fetchall()

@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS item (
     UNIQUE (key, g)
 );
 CREATE INDEX IF NOT EXISTS item_scope ON item (scope, g);
+CREATE INDEX IF NOT EXISTS item_kind ON item (class, type);
 
 CREATE TABLE IF NOT EXISTS run (
     id          bigserial PRIMARY KEY,
@@ -46,8 +47,12 @@ CREATE TABLE IF NOT EXISTS run (
     observed_at timestamptz NOT NULL,
     started_at  timestamptz NOT NULL,
     finished_at timestamptz,
-    complete    boolean
+    complete    boolean,
+    -- Predicates the run could not read (refused, or not attempted). A full
+    -- run closes nothing under them, and a rule that needs one is unknown.
+    uncovered   text[] NOT NULL DEFAULT '{}'
 );
+ALTER TABLE run ADD COLUMN IF NOT EXISTS uncovered text[] NOT NULL DEFAULT '{}';
 
 -- When each scope was last covered by a complete full run. A fact's "last
 -- seen" is derived from this and is not stored per fact, so a run that
@@ -57,8 +62,10 @@ CREATE TABLE IF NOT EXISTS scope_seen (
     scope     text NOT NULL,
     last_seen timestamptz NOT NULL,
     run       bigint NOT NULL REFERENCES run,
+    uncovered text[] NOT NULL DEFAULT '{}',
     PRIMARY KEY (g, scope)
 );
+ALTER TABLE scope_seen ADD COLUMN IF NOT EXISTS uncovered text[] NOT NULL DEFAULT '{}';
 
 -- What is held as true now.
 CREATE TABLE IF NOT EXISTS fact_current (
@@ -146,4 +153,75 @@ CREATE UNLOGGED TABLE IF NOT EXISTS stage (
     p         text NOT NULL,
     o_is_item boolean NOT NULL,
     o         text NOT NULL
+);
+
+-- Norms as adopted (DESIGN 7). A changed module is a new version; the old
+-- row is retired, never rewritten.
+CREATE TABLE IF NOT EXISTS norm (
+    id         bigserial PRIMARY KEY,
+    name       text NOT NULL,          -- the Rego package
+    version    text NOT NULL,          -- hash of the module text
+    title      text NOT NULL,
+    severity   text NOT NULL CHECK (severity IN ('low', 'medium', 'high', 'critical')),
+    persist    interval NOT NULL,
+    meta       jsonb NOT NULL,         -- the module's nomos declaration
+    module     text NOT NULL,
+    adopted_by text NOT NULL,
+    adopted_at timestamptz NOT NULL,
+    retired_at timestamptz,
+    UNIQUE (name, version)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS norm_adopted ON norm (name) WHERE retired_at IS NULL;
+
+-- The latest result of each norm for each item it selects. `since` is when
+-- the result last changed, which is what persistence is measured from.
+CREATE TABLE IF NOT EXISTS evaluation (
+    norm         text NOT NULL,
+    item         bigint NOT NULL REFERENCES item,
+    version      text NOT NULL,
+    result       text NOT NULL CHECK (result IN ('conforms', 'deviates', 'unknown')),
+    deviations   jsonb NOT NULL,
+    unknown      text[] NOT NULL,      -- what the rule was shown that was not known
+    cause        text NOT NULL,        -- why the result last changed
+    input_hash   text NOT NULL,
+    since        timestamptz NOT NULL,
+    evaluated_at timestamptz NOT NULL,
+    PRIMARY KEY (norm, item)
+);
+
+CREATE TABLE IF NOT EXISTS finding (
+    id           bigserial PRIMARY KEY,
+    norm         text NOT NULL,
+    norm_version text NOT NULL,
+    item         bigint NOT NULL REFERENCES item,
+    kind         text NOT NULL,
+    severity     text NOT NULL,
+    state        text NOT NULL CHECK (state IN ('open', 'resolved')),
+    opened_at    timestamptz NOT NULL,
+    why_opened   text NOT NULL,
+    deviations   jsonb NOT NULL,
+    resolved_at  timestamptz,
+    why_resolved text
+);
+-- A finding is its norm and its item: at most one is open at a time.
+CREATE UNIQUE INDEX IF NOT EXISTS finding_open ON finding (norm, item) WHERE state = 'open';
+
+-- The facts a finding rests on. Thinning keeps every version cited here.
+CREATE TABLE IF NOT EXISTS finding_cite (
+    finding    bigint NOT NULL REFERENCES finding,
+    s          bigint NOT NULL,
+    p          int NOT NULL,
+    o_is_item  boolean NOT NULL,
+    o          bigint NOT NULL,
+    valid_from timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS finding_cite_fact ON finding_cite (s, p, valid_from);
+
+-- Everything that happened to a finding, in order. Append-only.
+CREATE TABLE IF NOT EXISTS finding_event (
+    seq     bigserial PRIMARY KEY,
+    finding bigint NOT NULL REFERENCES finding,
+    at      timestamptz NOT NULL,
+    event   text NOT NULL,
+    detail  jsonb NOT NULL DEFAULT '{}'
 );

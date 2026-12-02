@@ -1,6 +1,6 @@
 # Nomos — Inventory and Configuration Monitoring Design
 
-Status: draft v0.10 · 2026-12-02 · see also [STACK.md](STACK.md) and
+Status: draft v0.11 · 2026-12-02 · see also [STACK.md](STACK.md) and
 [FEEDS.md](FEEDS.md)
 
 ## 1. Summary
@@ -735,7 +735,8 @@ change and is not in this version.
   product, since none is chosen. The record names the finding, the action, the item,
   its blast radius and the undo, and is closed with the verified result. An automatic action is a pre-authorised standard change, which is
   what making it automatic means on the change side. Change windows and
-  freezes are read from the change process and obeyed. If the record cannot
+  freezes are read from the change process and obeyed where it has them;
+  at present there are none. If the record cannot
   be raised, the action does not run.
 - **Dry run first**, where the target supports it, with the result recorded.
 - **Verify by observation.** A remediation is not done because the call
@@ -1142,6 +1143,11 @@ PostgreSQL, MCP) and holds at this size; the human UI is a small web view; the o
 14; fixing at the source is preferred to changing live items; findings are
 never priced inside Nomos.
 
+Decided 2026-12-02: the map of the estate may pass through hosted agent
+sessions, so Managed Agents is a permitted backend; there are no change
+windows or freezes at present; and no legal reading of CIS's terms is
+sought while Nomos is open source and non-commercial.
+
 ## 16. Open questions
 
 1. **Storage at this size.** A first load test (STACK 13.4) held 7 × 10^7
@@ -1151,9 +1157,10 @@ never priced inside Nomos.
    none wrong. Still open: 10^9, real churn, and history of relationships.
 2. **The projection.** Nomos's own in-memory arrays were enough in the same
    test by a wide margin, on a synthetic graph shallower than a real one.
-3. **CIS's terms, for counsel.** Now read at first hand (STACK 7.6). The
-   repository holds nothing of CIS's, so it does not turn on them. Two
-   points want a lawyer's reading before Nomos is used in earnest: how the
+3. **CIS's terms.** Read at first hand (STACK 7.6). The repository holds
+   nothing of CIS's, so it does not turn on them. Not being pursued while
+   Nomos is open source and non-commercial; two points would want a
+   lawyer's reading before any commercial use: how the
    benchmarks' Creative Commons licence sits with the terms' bar on
    derivative works, and how far the bar on claiming "a particular level of
    compliance" reaches inside a company. The product-vendor terms could not

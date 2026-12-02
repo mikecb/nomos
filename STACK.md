@@ -1,10 +1,13 @@
 # Nomos — Stack
 
-Status: draft v0.5 · 2026-12-02 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.6 · 2026-12-02 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
-Phase 1 has started: the fact store, the graph projection and the load test
-exist (sections 4, 6 and 13). Everything else is still to build. The choices
+Building has started. The fact store, the graph projection and the load
+test exist (sections 4, 6 and 13), and so does a first slice from a real
+source to a finding: the GitHub collector, norms in Rego, three-valued
+evaluation and the finding lifecycle (section 15). Everything else is still
+to build. The choices
 marked *provisional* have now had two tests, reported in 13.4 to 13.6; they stay
 provisional for what that test could not reach.
 
@@ -301,10 +304,20 @@ deviation contains d if {
 ```
 
 - `select` chooses the items the norm applies to.
+- `reads` names the item's own predicates the rule is shown, each as `one`
+  value or `many`. The rule is shown nothing else of the item, which is
+  what lets Nomos say exactly what a result rested on. A predicate read as
+  `one` that holds several values is not known.
+- `severity` is the owner's base severity; `persist` is how long a result
+  must last before a finding opens or closes.
 - `needs` names the neighbourhood assembled into `input` beside the item.
 - `paths` names path questions, answered from the projection.
 - A module yields a set `deviation`. Empty means no deviation on what it was
-  shown.
+  shown. A deviation may name the predicates it rests on in `cites`; one
+  that does not is taken to rest on everything the rule read.
+
+Values reach a rule as they were observed: a collector writes each value as
+a JSON scalar, so `true`, `2` and `"2"` stay distinct.
 
 The declaration is what the evaluator plans from: a changed fact touches
 only the norms whose `select`, `needs` or `paths` can see it.
@@ -380,9 +393,11 @@ What they say:
 
 The Creative Commons licence would by itself allow non-commercial sharing
 and adaptation with attribution; the terms of use then forbid posting and
-direct derivatives. Which governs a given use is a question for counsel.
-The repository does not depend on the answer, because it holds nothing of
-CIS's:
+direct derivatives. Which governs a given use is a question for counsel,
+and one that Nomos's owner has decided not to put while Nomos is open
+source and non-commercial (2026-12-02). It returns if Nomos is used
+commercially. The repository does not depend on the answer, because it
+holds nothing of CIS's:
 
 | In this repository | Not in this repository |
 |---|---|
@@ -462,8 +477,10 @@ three platforms can share a runner.
   web access. The tools a role holds are fixed in its definition.
 - **Hosted sessions.** With Managed Agents everything a tool returns passes
   through a hosted session. For Nomos that is pieces of the map of the
-  estate. Whether that is acceptable is a question for Nomos's owners before
-  that backend is used; the Claude API backend keeps the loop in the worker.
+  estate. Nomos's owner has decided that is acceptable (2026-12-02), so
+  Managed Agents is a permitted backend. The Claude API backend, which
+  keeps the loop in the worker, remains for a deployment that decides
+  otherwise.
 - **Evaluations.** Scenarios are a small synthetic estate with a known right
   answer, run through the real runner and scored on what the agent leaves in
   the store: which systems it proposed, which links, which norm, whether it
@@ -486,8 +503,9 @@ three platforms can share a runner.
   freezes, close. The first adapter is GitHub, issues for live changes and
   the pull request itself for source changes, since Pallas's design names
   GitHub issues and pull requests as the company's change and review
-  records. GitHub has no native change windows; until another system is
-  named they are a configuration file in a repository, read by the adapter.
+  records. There are no change windows or freezes at present (decided
+  2026-12-02), so the GitHub adapter answers that call with none. The call
+  stays in the interface for a change system that has them.
 - Verification is a job for a collector, queued by the actuator and read
   back from the store.
 
@@ -692,7 +710,8 @@ What these do and do not show:
   exactly on midnight, as every one did in this test. High-churn facts were
   29% of history here, so the saving was 13% of its size. What it saves on
   a real estate depends on which predicates are marked, which is open
-  item 2 again. Its exemption for facts that a finding cites is not built.
+  item 2 again. Its exemption for facts that a finding cites was built
+  with findings (15).
 - **A scope as of a past instant had no set-wise read.** Six seconds for
   five thousand items is the item read in a loop. One was written
   afterwards (13.6).
@@ -755,8 +774,7 @@ scope it is in now; an item that has moved scope is read under the new one.
 ## 14. Open
 
 1. **History beyond this test** (13.5, 13.6). The 1% vacuum threshold
-   under real pacing; history of relationships; items that move scope; the
-   citation exemption in thinning.
+   under real pacing; history of relationships; items that move scope.
 2. **Churn.** No estimate of write rate is worth anything until a real
    source has been read for a month.
 3. **Host similarity.** Decides what profiles save (4.2).
@@ -764,9 +782,10 @@ scope it is in now; an item that has moved scope is read under the new one.
    embedded engine, if call overhead dominates.
 5. **A second projection.** Whether open-ended graph queries are wanted
    enough to justify a graph database beside the adjacency (6).
-6. **Change windows.** Where they live while the change system is GitHub.
-7. **Managed Agents for Nomos.** Whether the estate map may pass through a
-   hosted session (8).
+6. **The evaluator beyond the first slice** (15): neighbourhoods and path
+   questions, incremental evaluation, OPA as a server, results per profile.
+7. **A GitHub App** for the collector, and a listing of an owner's
+   repositories.
 8. **Skipping unchanged scopes.** A re-read that changes nothing still costs
    as much as a load, because every assertion is resolved and compared. A
    collector that sends a hash of a scope's content could let ingest skip
@@ -774,3 +793,44 @@ scope it is in now; an item that has moved scope is read under the new one.
 9. **A bulk path for profiles** (13.4).
 10. **Kubernetes at scale.** One reader per cluster is simple; the number of
    clusters is not known.
+
+## 15. The first slice, 2026-12-02
+
+One source read for real, through to findings. It is narrow on purpose: it
+exists to prove the path and to give the later pieces something true to
+stand on.
+
+| Piece | Where | What it does now |
+|---|---|---|
+| Collector | `nomos/collect/github.py` | One repository per run: its settings, the rules on its default branch (rulesets and the older protection together), its security features, its workflows and the actions they use, who holds which role |
+| Coverage | `run.uncovered`, `scope_seen.uncovered` | A call the API refuses leaves its predicates uncovered. The run closes nothing under them, and a rule that reads one is unknown |
+| Norms | `norms/github/*.rego` | Nine, written here, each with `opa test` cases |
+| Adoption | `nomos adopt --by` | A named person's act. A changed module is a new version and retires the old one |
+| Evaluation | `nomos/rules.py` | Assembles what each norm declared it reads, asks OPA in batches, and decides the third value as 7.3 says. An unchanged input is not re-evaluated |
+| Findings | `finding`, `finding_cite`, `finding_event` | Opened and resolved with a reason, after the norm's `persist`; one open finding per norm and item; the facts it rests on recorded, and kept by thinning |
+
+Run against this repository on 2026-12-02, with the access a Claude Code
+session has: 25 facts in three items; nine results, of which five deviate,
+two conform and two are unknown. The two unknowns are the point of the
+exercise. The session is refused the Actions permissions and the
+vulnerability-alert setting, and Nomos reports those two norms as not
+known instead of passing them.
+
+Short of the design, and known to be:
+
+- **Shape rules only.** `needs` and `paths` are declared in 7.2 and not
+  built. Nothing yet evaluates across a relationship.
+- **Everything is re-read each time.** Every adopted norm looks at every
+  item it selects and skips those whose input is unchanged. The planner
+  that goes from a changed fact to the norms that can see it is not built.
+- **OPA is a process per batch**, not the server of 7.1. Section 13.4's
+  rate was measured that way, so it stands.
+- **Staleness is one number** (two days) and not a property of the source.
+- **No reconciler.** Norms read a source's own graph. There is no view, so
+  nothing yet joins a GitHub user to a person.
+- **No routing, waivers, grouping or severity raising.** A finding has the
+  norm's base severity and no owner.
+- **One repository at a time, through `gh`.** Listing an owner's
+  repositories is refused to this session, so that path is untested.
+- **Persistence is measured from when Nomos saw the result change**, not
+  from when the fact did.

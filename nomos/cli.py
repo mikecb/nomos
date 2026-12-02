@@ -1,4 +1,4 @@
-"""Command line. Only what exists so far: the schema and the load test."""
+"""Command line: the schema, one collector, norms, evaluation and findings."""
 
 from __future__ import annotations
 
@@ -6,14 +6,27 @@ import argparse
 import os
 import sys
 
+from nomos import rules
 from nomos.store import Store
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="nomos")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("init-db", help="create the fact store's tables")
+    sub.add_parser("init-db", help="create the tables")
     sub.add_parser("counts", help="row counts of the main tables")
+    c = sub.add_parser("collect", help="read a source into its graph")
+    c.add_argument("source", choices=["github"])
+    c.add_argument("target", nargs="+", help="for github: owner/repository")
+    a = sub.add_parser("adopt", help="adopt the norms under a directory")
+    a.add_argument("directory")
+    a.add_argument("--by", required=True, help="the person adopting them")
+    r = sub.add_parser("retire", help="retire a norm by its package name")
+    r.add_argument("name")
+    sub.add_parser("evaluate", help="evaluate adopted norms and settle findings")
+    sub.add_parser("results", help="every norm's current result for every item")
+    f = sub.add_parser("findings", help="list findings")
+    f.add_argument("--all", action="store_true", help="resolved ones too")
     args = ap.parse_args(argv)
 
     dsn = os.environ.get("NOMOS_DATABASE_URL")
@@ -26,6 +39,39 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "counts":
         for name, n in store.counts().items():
             print(f"{name:16} {n}")
+    elif args.cmd == "collect":
+        from nomos.collect import github
+
+        for target in args.target:
+            owner, _, name = target.partition("/")
+            stats, reading = github.collect(store, github.gh_fetch, owner, name)
+            print(f"{target}: {stats.staged} facts read, {stats.opened} new, {stats.closed} closed")
+            for path in reading.refused:
+                print(f"  refused: {path}")
+    elif args.cmd == "adopt":
+        for what, names in rules.adopt(store, rules.load_norms(args.directory), args.by).items():
+            for name in names:
+                print(f"{what:10} {name}")
+    elif args.cmd == "retire":
+        if not rules.retire(store, args.name):
+            print(f"no adopted norm named {args.name}", file=sys.stderr)
+            return 1
+    elif args.cmd == "evaluate":
+        for what, n in rules.evaluate(store).items():
+            print(f"{what:10} {n}")
+    elif args.cmd == "results":
+        for norm, item, result, unknown in rules.results(store):
+            note = f"  (not known: {', '.join(unknown)})" if unknown else ""
+            print(f"{result:9} {norm.removeprefix('nomos.norms.'):32} {item}{note}")
+    elif args.cmd == "findings":
+        for f in rules.findings(store, None if args.all else "open"):
+            print(f"#{f['id']} {f['severity']:8} {f['state']:8} {f['item']}")
+            print(f"   {f['title']}")
+            for d in f["deviations"]:
+                print(f"   - {d['reason']}")
+            print(f"   opened {f['opened_at']:%Y-%m-%d %H:%M} because {f['why_opened']}")
+            if f["state"] == "resolved":
+                print(f"   resolved {f['resolved_at']:%Y-%m-%d %H:%M}: {f['why_resolved']}")
     return 0
 
 

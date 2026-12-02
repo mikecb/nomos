@@ -91,7 +91,8 @@ class Store:
 
     def drop_schema(self) -> None:
         self.conn.execute(
-            "DROP TABLE IF EXISTS thinning_log, stage, profile_member, profile, fact_history, "
+            "DROP TABLE IF EXISTS finding_event, finding_cite, finding, evaluation, norm, "
+            "thinning_log, stage, profile_member, profile, fact_history, "
             "fact_current, scope_seen, run, item, dict_value, dict_predicate, "
             "dict_graph CASCADE"
         )
@@ -134,12 +135,15 @@ class Store:
         scopes: list[str],
         kind: str = "full",
         observed_at: datetime | None = None,
+        uncovered: Iterable[str] = (),
     ) -> int:
+        """Start a run. `uncovered` names predicates the source would not
+        show this time: a full run leaves facts under them as they were."""
         now = self.clock()
         row = self.conn.execute(
-            "INSERT INTO run (g, kind, scopes, observed_at, started_at) "
-            "VALUES (%s, %s, %s, %s, %s) RETURNING id",
-            (self.graph(graph), kind, scopes, observed_at or now, now),
+            "INSERT INTO run (g, kind, scopes, observed_at, started_at, uncovered) "
+            "VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
+            (self.graph(graph), kind, scopes, observed_at or now, now, sorted(set(uncovered))),
         ).fetchone()
         # Each run stages into a table of its own, dropped when it finishes:
         # staging never bloats, runs do not contend, and the planner sees the
@@ -181,8 +185,8 @@ class Store:
             # resolved by scalar lookups on unique indexes, and the closing
             # deletes are forced onto index paths.
             cur.execute("SET LOCAL jit = off")
-            g, kind, scopes, observed_at = cur.execute(
-                "SELECT g, kind, scopes, observed_at FROM run WHERE id = %s", (run,)
+            g, kind, scopes, observed_at, uncovered = cur.execute(
+                "SELECT g, kind, scopes, observed_at, uncovered FROM run WHERE id = %s", (run,)
             ).fetchone()
 
             # The rest of this method reads the run's own staging table.
@@ -263,6 +267,13 @@ class Store:
                 )
                 stats.closed = cur.rowcount
             elif complete:
+                # What the run could not read, it cannot say is gone.
+                blind = [
+                    r[0]
+                    for r in cur.execute(
+                        "SELECT id FROM dict_predicate WHERE name = ANY(%s)", (uncovered,)
+                    )
+                ]
                 cur.execute("DROP TABLE IF EXISTS scope_items")
                 cur.execute(
                     "CREATE TEMP TABLE scope_items ON COMMIT DROP AS "
@@ -274,7 +285,7 @@ class Store:
                 cur.execute(
                     "WITH gone AS ("
                     "  DELETE FROM fact_current f USING scope_items i "
-                    "  WHERE f.g = %(g)s AND f.s = i.id "
+                    "  WHERE f.g = %(g)s AND f.s = i.id AND f.p <> ALL(%(blind)s) "
                     "    AND NOT EXISTS (SELECT 1 FROM resolved r WHERE r.s = f.s AND r.p = f.p "
                     "                    AND r.o_is_item = f.o_is_item AND r.o = f.o) "
                     "  RETURNING f.*, i.scope) "
@@ -283,15 +294,21 @@ class Store:
                     "  greatest(gone.valid_from, coalesce(ss.last_seen, gone.valid_from)), "
                     "  %(observed)s, gone.recorded_at, %(now)s, gone.run, %(run)s "
                     "FROM gone LEFT JOIN scope_seen ss ON ss.g = gone.g AND ss.scope = gone.scope",
-                    {"g": g, "scopes": scopes, "observed": observed_at, "now": now, "run": run},
+                    {
+                        "g": g,
+                        "observed": observed_at,
+                        "now": now,
+                        "run": run,
+                        "blind": blind,
+                    },
                 )
                 stats.closed = cur.rowcount
                 cur.execute(
-                    "INSERT INTO scope_seen (g, scope, last_seen, run) "
-                    "SELECT %s, unnest(%s::text[]), %s, %s "
+                    "INSERT INTO scope_seen (g, scope, last_seen, run, uncovered) "
+                    "SELECT %s, unnest(%s::text[]), %s, %s, %s "
                     "ON CONFLICT (g, scope) DO UPDATE SET last_seen = EXCLUDED.last_seen, "
-                    "run = EXCLUDED.run",
-                    (g, scopes, observed_at, run),
+                    "run = EXCLUDED.run, uncovered = EXCLUDED.uncovered",
+                    (g, scopes, observed_at, run, uncovered),
                 )
 
             cur.execute("DROP VIEW stage_now")
@@ -310,8 +327,9 @@ class Store:
         kind: str = "full",
         complete: bool = True,
         observed_at: datetime | None = None,
+        uncovered: Iterable[str] = (),
     ) -> RunStats:
-        run = self.begin_run(graph, scopes, kind, observed_at)
+        run = self.begin_run(graph, scopes, kind, observed_at, uncovered)
         self.stage(run, assertions)
         return self.finish_run(run, complete)
 
@@ -458,6 +476,54 @@ class Store:
             facts.sort()
         return out
 
+    def select_items(self, class_: str | None = None, type_: str | None = None) -> list[tuple]:
+        """Items of a class or type that have any fact now:
+        (id, key, class, type, scope, graph id)."""
+        q = (
+            "SELECT i.id, i.key, i.class, i.type, i.scope, i.g FROM item i "
+            "WHERE EXISTS (SELECT 1 FROM fact_current f WHERE f.s = i.id)"
+        )
+        args: list = []
+        if class_:
+            q += " AND i.class = %s"
+            args.append(class_)
+        if type_:
+            q += " AND i.type = %s"
+            args.append(type_)
+        return self.conn.execute(q + " ORDER BY i.id", args).fetchall()
+
+    def attributes(self, items: list[int], predicates: list[str]) -> dict[int, dict[str, list]]:
+        """The current facts of many items under the named predicates:
+        {item: {predicate: [(value or key, o_is_item, value id, valid_from)]}}."""
+        out: dict[int, dict[str, list]] = {}
+        if not items or not predicates:
+            return out
+        with self.conn.transaction():
+            for setting in ("enable_seqscan = off", "enable_hashjoin = off", "jit = off"):
+                self.conn.execute(f"SET LOCAL {setting}")
+            rows = self.conn.execute(
+                "SELECT f.s, dp.name, coalesce(oi.key, dv.v), f.o_is_item, f.o, f.valid_from "
+                "FROM unnest(%s::bigint[]) AS i(id) JOIN fact_current f ON f.s = i.id "
+                "JOIN dict_predicate dp ON dp.id = f.p AND dp.name = ANY(%s) "
+                "LEFT JOIN item oi ON oi.id = CASE WHEN f.o_is_item THEN f.o END "
+                "LEFT JOIN dict_value dv ON dv.id = CASE WHEN NOT f.o_is_item THEN f.o END "
+                "ORDER BY 1, 2, 3",
+                (items, predicates),
+            )
+            for s, p, *rest in rows:
+                out.setdefault(s, {}).setdefault(p, []).append(tuple(rest))
+        return out
+
+    def coverage(self) -> dict[tuple[int, str], tuple[datetime, list[str]]]:
+        """For each (graph id, scope) ever read whole: when it was last read
+        and which predicates that read could not see."""
+        return {
+            (g, scope): (seen, unc)
+            for g, scope, seen, unc in self.conn.execute(
+                "SELECT g, scope, last_seen, uncovered FROM scope_seen"
+            )
+        }
+
     def history(self, item: int, predicate: str | None = None) -> list[tuple]:
         """Every version of an item's facts, oldest first:
         (predicate, value or key, valid_from, valid_to_low, valid_to_high).
@@ -488,10 +554,8 @@ class Store:
         `before`. A version of a churn-marked predicate is dropped if it both
         began after a UTC midnight and ended before the next, so it was never
         the state at any midnight; everything else is kept. Each partition is rewritten and
-        swapped, not deleted from, and what was done is recorded.
-
-        Not yet honoured, because nothing cites facts yet: versions cited by
-        a finding or a control result must be kept whatever their length.
+        swapped, not deleted from, and what was done is recorded. A version
+        that a finding cites is kept whatever its length.
         """
         self.conn.execute(
             "CREATE TABLE IF NOT EXISTS thinning_log (partition text, upto timestamptz, "
@@ -518,7 +582,9 @@ class Store:
                 cur.execute(
                     f"INSERT INTO {name}_thin SELECT h.* FROM {name} h "
                     "JOIN dict_predicate dp ON dp.id = h.p "
-                    "WHERE NOT (dp.churn AND "
+                    "WHERE EXISTS (SELECT 1 FROM finding_cite c WHERE c.s = h.s AND c.p = h.p "
+                    "  AND c.valid_from = h.valid_from AND c.o = h.o AND c.o_is_item = h.o_is_item) "
+                    "OR NOT (dp.churn AND "
                     "  (h.valid_from AT TIME ZONE 'UTC')::date = "
                     "  (h.valid_to_high AT TIME ZONE 'UTC')::date AND "
                     "  h.valid_from <> date_trunc('day', h.valid_from AT TIME ZONE 'UTC') "

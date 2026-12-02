@@ -1,0 +1,203 @@
+"""The GitHub collector: one repository per run, read through the REST API.
+
+It asserts into the graph `observed/github`, with one scope per repository.
+What the API refuses is not guessed at: the predicates behind a refused call
+are reported as uncovered, so the run closes nothing under them and a rule
+that needs them is unknown (DESIGN 7.4).
+
+The collector is given a `fetch`, not a credential. `gh_fetch` calls the
+`gh` command, which is enough for a person's own repositories; a GitHub App
+(STACK 5) is another `fetch`.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import re
+import subprocess
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+from nomos.collect import lit
+from nomos.store import Assertion, RunStats, Store
+
+GRAPH = "observed/github"
+
+# (status, body). 200 with a body, 204 with None, 404, or 403 for refused.
+Fetch = Callable[[str], tuple[int, object]]
+
+BRANCH = [
+    "default_branch.blocks_force_push",
+    "default_branch.blocks_deletion",
+    "default_branch.requires_pull_request",
+    "default_branch.required_approvals",
+    "default_branch.requires_status_checks",
+]
+SECURITY = ["secret_scanning", "secret_scanning_push_protection", "dependabot_security_updates"]
+ACTIONS = ["actions.enabled", "actions.allowed_actions"]
+ACTIONS_TOKEN = ["actions.default_workflow_permissions", "actions.can_approve_pull_requests"]
+GRANT = ["role", "grants_to", "on"]
+WORKFLOW = ["name", "path", "state", "part_of"]
+WORKFLOW_TEXT = ["uses", "declares_permissions", "on_pull_request_target"]
+
+_USES = re.compile(r"^\s*(?:-\s*)?uses:\s*['\"]?([^'\"\s#]+)", re.M)
+
+
+def gh_fetch(path: str) -> tuple[int, object]:
+    p = subprocess.run(["gh", "api", path], capture_output=True, text=True)
+    if p.returncode == 0:
+        return (200, json.loads(p.stdout)) if p.stdout.strip() else (204, None)
+    m = re.search(r"HTTP (\d{3})", p.stderr)
+    if not m:
+        raise RuntimeError(f"gh api {path}: {p.stderr.strip()}")
+    status = int(m.group(1))
+    if status in (401, 403):
+        return 403, None
+    if status == 404:
+        return 404, None
+    raise RuntimeError(f"gh api {path}: HTTP {status}")
+
+
+@dataclass
+class Reading:
+    scope: str
+    assertions: list[Assertion] = field(default_factory=list)
+    uncovered: set[str] = field(default_factory=set)
+    refused: list[str] = field(default_factory=list)
+
+
+def read_repository(fetch: Fetch, owner: str, name: str) -> Reading:
+    full = f"{owner}/{name}"
+    base = f"repos/{full}"
+    key = f"github:repo:{full}"
+    out = Reading(scope=key)
+
+    def say(subject, cls, typ, pred, value, is_item=False):
+        o = value if is_item else lit(value)
+        out.assertions.append(Assertion("+", subject, cls, typ, key, pred, is_item, o))
+
+    def repo(pred, value, is_item=False):
+        say(key, "Repository", "github_repository", pred, value, is_item)
+
+    def get(path, preds):
+        """A call that may be refused; a refusal leaves `preds` uncovered."""
+        status, body = fetch(path)
+        if status == 403:
+            out.uncovered.update(preds)
+            out.refused.append(path)
+        return status, body
+
+    status, r = fetch(base)
+    if status != 200:
+        raise RuntimeError(f"{full}: cannot read the repository (HTTP {status})")
+
+    repo("name", r["full_name"])
+    repo("part_of", f"github:account:{r['owner']['login']}", is_item=True)
+    for pred in ("visibility", "archived", "fork", "default_branch"):
+        repo(pred, r[pred])
+    repo("delete_branch_on_merge", r.get("delete_branch_on_merge", False))
+    repo("license", (r.get("license") or {}).get("spdx_id"))
+
+    # Only an administrator is shown the security settings.
+    sec = r.get("security_and_analysis")
+    if sec is None:
+        out.uncovered.update(SECURITY)
+        out.refused.append(f"{base} (security_and_analysis)")
+    else:
+        for pred in SECURITY:
+            repo(pred, sec.get(pred, {}).get("status") == "enabled")
+
+    status, _ = get(f"{base}/vulnerability-alerts", ["dependabot_alerts"])
+    if status in (204, 404):
+        repo("dependabot_alerts", status == 204)
+
+    # The default branch: rulesets and the older branch protection together.
+    branch = r["default_branch"]
+    s_rules, rules = get(f"{base}/rules/branches/{branch}", BRANCH)
+    s_prot, prot = get(f"{base}/branches/{branch}/protection", BRANCH)
+    if 403 not in (s_rules, s_prot):
+        kinds = {x["type"]: x.get("parameters") or {} for x in (rules or [])}
+        prot = prot if s_prot == 200 else None
+        reviews = (prot or {}).get("required_pull_request_reviews")
+        approvals = max(
+            kinds.get("pull_request", {}).get("required_approving_review_count", 0),
+            (reviews or {}).get("required_approving_review_count", 0),
+        )
+        allows = lambda k: bool(prot) and prot.get(k, {}).get("enabled", False)  # noqa: E731
+        repo(
+            "default_branch.blocks_force_push",
+            "non_fast_forward" in kinds or (bool(prot) and not allows("allow_force_pushes")),
+        )
+        repo(
+            "default_branch.blocks_deletion",
+            "deletion" in kinds or (bool(prot) and not allows("allow_deletions")),
+        )
+        repo("default_branch.requires_pull_request", "pull_request" in kinds or bool(reviews))
+        repo("default_branch.required_approvals", approvals)
+        repo(
+            "default_branch.requires_status_checks",
+            "required_status_checks" in kinds or bool((prot or {}).get("required_status_checks")),
+        )
+
+    found = False
+    for path in ("CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS"):
+        status, _ = get(f"{base}/contents/{path}", ["has_codeowners"])
+        found = found or status == 200
+    if "has_codeowners" not in out.uncovered:
+        repo("has_codeowners", found)
+
+    status, a = get(f"{base}/actions/permissions", ACTIONS)
+    if status == 200:
+        repo("actions.enabled", a["enabled"])
+        repo("actions.allowed_actions", a.get("allowed_actions"))
+    status, a = get(f"{base}/actions/permissions/workflow", ACTIONS_TOKEN)
+    if status == 200:
+        repo("actions.default_workflow_permissions", a["default_workflow_permissions"])
+        repo("actions.can_approve_pull_requests", a["can_approve_pull_request_reviews"])
+
+    # Who can do what: one Entitlement per person and repository.
+    status, people = get(f"{base}/collaborators?per_page=100", GRANT)
+    if status == 200:
+        for c in people:
+            grant = f"github:grant:{full}:{c['login']}"
+            role = c.get("role_name") or max(
+                (k for k, v in c.get("permissions", {}).items() if v), default="read"
+            )
+            for pred, value, is_item in (
+                ("role", role, False),
+                ("grants_to", f"github:user:{c['login']}", True),
+                ("on", key, True),
+            ):
+                say(grant, "Entitlement", "github_repository_role", pred, value, is_item)
+
+    # Workflows, and what their text shows.
+    status, w = get(f"{base}/actions/workflows?per_page=100", WORKFLOW + WORKFLOW_TEXT)
+    if status == 200:
+        for wf in w["workflows"]:
+            path = wf["path"]
+            if not path.startswith(".github/workflows/"):
+                continue  # generated by GitHub, with no file to read
+            wkey = f"github:workflow:{full}:{path}"
+
+            def flow(pred, value, is_item=False, wkey=wkey):
+                say(wkey, "Workload", "github_workflow", pred, value, is_item)
+
+            flow("name", wf["name"])
+            flow("path", path)
+            flow("state", wf["state"])
+            flow("part_of", key, is_item=True)
+            status, body = get(f"{base}/contents/{path}", WORKFLOW_TEXT)
+            if status == 200:
+                text = base64.b64decode(body["content"]).decode("utf-8", "replace")
+                for used in sorted(set(_USES.findall(text))):
+                    flow("uses", used)
+                flow("declares_permissions", bool(re.search(r"^permissions:", text, re.M)))
+                flow("on_pull_request_target", "pull_request_target" in text)
+    return out
+
+
+def collect(store: Store, fetch: Fetch, owner: str, name: str) -> tuple[RunStats, Reading]:
+    reading = read_repository(fetch, owner, name)
+    stats = store.collect(GRAPH, [reading.scope], reading.assertions, uncovered=reading.uncovered)
+    return stats, reading

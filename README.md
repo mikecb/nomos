@@ -13,7 +13,7 @@ finding. One of three siblings with
 
 ## State
 
-Phase 1 has started. What exists:
+Building has started. What exists:
 
 - `nomos/store`: the fact store. Temporal quads in PostgreSQL with two
   clocks, collector runs (full and differential), leads, shared profiles,
@@ -23,11 +23,17 @@ Phase 1 has started. What exists:
 - `nomos/loadtest`: a synthetic estate at the design size and the
   measurements in STACK 13.
 
-A first run at full design size is written up in STACK 13.4, with the raw
-results in `docs/loadtest/`.
+- `nomos/collect/github.py`: the first collector. One repository per run.
+- `norms/github`: nine norms in Rego, with tests.
+- `nomos/rules.py`: adoption, three-valued evaluation, and findings that
+  open and resolve with a reason.
 
-Not yet: the reconciler and identity, collectors, norms and evaluation,
-findings, feeds, tools, agents, the actuator.
+Runs at full design size are written up in STACK 13, with the raw results
+in `docs/loadtest/`. The slice from GitHub to findings is STACK 15, with
+what it leaves out.
+
+Not yet: the reconciler and identity, the other collectors, rules across
+relationships, routing and waivers, feeds, tools, agents, the actuator.
 
 ## Running it
 
@@ -36,6 +42,19 @@ sudo scripts/dev-db.sh        # a local PostgreSQL with the three databases
 uv sync
 export NOMOS_TEST_DATABASE_URL=postgresql://nomos:nomos@localhost/nomos_test
 uv run pytest -q
+```
+
+From a repository to findings. It needs `opa` on the path (or `NOMOS_OPA`)
+and a `gh` that is signed in:
+
+```bash
+export NOMOS_DATABASE_URL=postgresql://nomos:nomos@localhost/nomos
+uv run nomos init-db
+uv run nomos collect github OWNER/REPOSITORY
+uv run nomos adopt norms --by YOUR-NAME
+uv run nomos evaluate
+uv run nomos results
+uv run nomos findings
 ```
 
 The load test, at one hundredth of full size:
