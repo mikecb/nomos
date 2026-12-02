@@ -91,7 +91,7 @@ class Store:
 
     def drop_schema(self) -> None:
         self.conn.execute(
-            "DROP TABLE IF EXISTS stage, profile_member, profile, fact_history, "
+            "DROP TABLE IF EXISTS thinning_log, stage, profile_member, profile, fact_history, "
             "fact_current, scope_seen, run, item, dict_value, dict_predicate, "
             "dict_graph CASCADE"
         )
@@ -395,6 +395,93 @@ class Store:
         )
         rows = self.conn.execute(f"{current} UNION ALL {history}", args)
         return sorted(Fact(*r) for r in rows)
+
+    def history(self, item: int, predicate: str | None = None) -> list[tuple]:
+        """Every version of an item's facts, oldest first:
+        (predicate, value or key, valid_from, valid_to_low, valid_to_high).
+        A version still current has no end."""
+        cond = " AND dp.name = %(p)s" if predicate else ""
+        q = (
+            "SELECT dp.name, coalesce(oi.key, dv.v), f.valid_from, {low}, {high} "
+            "FROM {src} f JOIN dict_predicate dp ON dp.id = f.p "
+            "LEFT JOIN item oi ON f.o_is_item AND oi.id = f.o "
+            "LEFT JOIN dict_value dv ON NOT f.o_is_item AND dv.id = f.o "
+            "WHERE f.s = %(s)s" + cond
+        )
+        rows = self.conn.execute(
+            q.format(src="fact_history", low="f.valid_to_low", high="f.valid_to_high")
+            + " UNION ALL "
+            + q.format(src="fact_current", low="NULL::timestamptz", high="NULL::timestamptz")
+            + " ORDER BY 3, 1",
+            {"s": item, "p": predicate},
+        )
+        return rows.fetchall()
+
+    # -- thinning ------------------------------------------------------------
+
+    def thin(self, before: datetime) -> dict[str, int]:
+        """Reduce high-churn predicates to their state once a day (DESIGN 5.6).
+
+        Applies to whole monthly partitions of history that end at or before
+        `before`. A version of a churn-marked predicate is dropped if it both
+        began after a UTC midnight and ended before the next, so it was never
+        the state at any midnight; everything else is kept. Each partition is rewritten and
+        swapped, not deleted from, and what was done is recorded.
+
+        Not yet honoured, because nothing cites facts yet: versions cited by
+        a finding or a control result must be kept whatever their length.
+        """
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS thinning_log (partition text, upto timestamptz, "
+            "rows_before bigint, rows_after bigint, at timestamptz)"
+        )
+        parts = self.conn.execute(
+            "SELECT c.relname, pg_get_expr(c.relpartbound, c.oid) FROM pg_inherits i "
+            "JOIN pg_class c ON c.oid = i.inhrelid JOIN pg_class p ON p.oid = i.inhparent "
+            "WHERE p.relname = 'fact_history' ORDER BY 1"
+        ).fetchall()
+        done = self.conn.execute("SELECT partition FROM thinning_log").fetchall()
+        done = {d[0] for d in done}
+        out = {"partitions": 0, "rows_before": 0, "rows_after": 0}
+        for name, bound in parts:
+            # bound reads: FOR VALUES FROM ('...') TO ('...')
+            upper = datetime.fromisoformat(bound.split("TO ('")[1].split("')")[0].replace(" ", "T"))
+            if upper > before or name in done:
+                continue
+            with self.conn.transaction():
+                cur = self.conn.cursor()
+                cur.execute(f"LOCK TABLE {name} IN ACCESS EXCLUSIVE MODE")
+                n_before = cur.execute(f"SELECT count(*) FROM {name}").fetchone()[0]
+                cur.execute(f"CREATE TABLE {name}_thin (LIKE {name} INCLUDING DEFAULTS)")
+                cur.execute(
+                    f"INSERT INTO {name}_thin SELECT h.* FROM {name} h "
+                    "JOIN dict_predicate dp ON dp.id = h.p "
+                    "WHERE NOT (dp.churn AND "
+                    "  (h.valid_from AT TIME ZONE 'UTC')::date = "
+                    "  (h.valid_to_high AT TIME ZONE 'UTC')::date AND "
+                    "  h.valid_from <> date_trunc('day', h.valid_from AT TIME ZONE 'UTC') "
+                    "    AT TIME ZONE 'UTC')"
+                )
+                n_after = cur.rowcount
+                cur.execute(f"ALTER TABLE fact_history DETACH PARTITION {name}")
+                cur.execute(f"DROP TABLE {name}")
+                cur.execute(f"ALTER TABLE {name}_thin RENAME TO {name}")
+                cur.execute(f"ALTER TABLE fact_history ATTACH PARTITION {name} {bound}")
+                cur.execute(
+                    "INSERT INTO thinning_log VALUES (%s, %s, %s, %s, %s)",
+                    (name, upper, n_before, n_after, self.clock()),
+                )
+            out["partitions"] += 1
+            out["rows_before"] += n_before
+            out["rows_after"] += n_after
+        return out
+
+    def mark_churn(self, predicate: str, churn: bool = True) -> None:
+        self.conn.execute(
+            "INSERT INTO dict_predicate (name, churn) VALUES (%s, %s) "
+            "ON CONFLICT (name) DO UPDATE SET churn = EXCLUDED.churn",
+            (predicate, churn),
+        )
 
     def last_seen(self, item: int) -> datetime | None:
         """When the item's scope was last covered by a complete full run."""

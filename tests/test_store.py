@@ -159,3 +159,39 @@ def test_a_reset_clears_staging_left_by_unfinished_runs(store):
 def test_a_run_reports_where_its_time_went(store):
     stats = store.collect(G, ["s1"], [a("db1", "region", "eu")])
     assert stats.timings and all(t >= 0 for t in stats.timings.values())
+
+
+def test_thinning_keeps_every_midnight_state(store):
+    from datetime import UTC, datetime, timedelta
+
+    start = datetime(2026, 1, 10, 0, 0, tzinfo=UTC)
+    store.mark_churn("address")
+    now = [start]
+    store.clock = lambda: now[0]
+
+    def at(hours, facts):
+        now[0] = start + timedelta(hours=hours)
+        store.collect(G, ["s1"], facts, observed_at=now[0])
+
+    # 'address' changes four times a day for three days; 'region' once.
+    for h in range(0, 72, 6):
+        region = "eu" if h < 30 else "us"
+        at(h, [a("db1", "address", f"10.0.0.{h}"), a("db1", "region", region)])
+
+    midnights = [start + timedelta(days=d, minutes=1) for d in range(1, 3)]
+    before = {m: view(store, "db1", known_at=m) for m in midnights}
+    rows_before = store.counts()["fact_history"]
+
+    now[0] = datetime(2026, 6, 1, tzinfo=UTC)
+    res = store.thin(before=datetime(2026, 2, 1, tzinfo=UTC))
+    assert res["rows_before"] == rows_before
+    assert res["rows_after"] < res["rows_before"]
+
+    # Whatever was the state at a midnight is still read back as it was.
+    for m in midnights:
+        assert view(store, "db1", known_at=m) == before[m]
+    # Nothing of a predicate not marked as churn is dropped.
+    kept = {r[1] for r in store.history(store.item_id(G, "db1"), "region")}
+    assert kept == {"eu", "us"}
+    # Thinning twice does nothing more.
+    assert store.thin(before=datetime(2026, 2, 1, tzinfo=UTC))["partitions"] == 0
