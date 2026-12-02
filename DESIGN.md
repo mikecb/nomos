@@ -573,7 +573,7 @@ the norms that can see it), and three-valued:
 | **Unknown** | a fact the norm needs is missing, stale, or outside coverage |
 
 The third value is decided by Nomos, not by the rule. Each input fact and
-each built-in answer carries whether it was current and covered. A deviation
+each path answer carries whether it was current and covered. A deviation
 that rests only on known facts stands. A pass that consulted anything
 unknown is unknown.
 
