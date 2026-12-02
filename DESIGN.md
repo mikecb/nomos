@@ -1,6 +1,7 @@
 # Nomos — Inventory and Configuration Monitoring Design
 
-Status: draft v0.5 · 2026-12-02
+Status: draft v0.6 · 2026-12-02 · see also [STACK.md](STACK.md) and
+[FEEDS.md](FEEDS.md)
 
 ## 1. Summary
 
@@ -223,7 +224,7 @@ temporal logic and the rule evaluator are Nomos's to write. The alternatives
 considered are in section 16.
 
 The working assumption is the siblings' stack (Python, PostgreSQL, an MCP
-tool interface), to be set out in a STACK.md. At the size in 5.6 that
+tool interface), set out in [STACK.md](STACK.md). At the size in 5.6 that
 assumption has to be tested before it is relied on, and the narrow interface
 is what allows the answer to be "not one database".
 
@@ -496,16 +497,16 @@ them so that rule authors do not meet them:
   input for each item. That declaration is also what makes evaluation
   incremental: Nomos knows which facts a norm can see.
 - **It forbids recursion.** A path rule cannot be written as a recursive
-  rule. Path questions are answered by Nomos, against the projection, and
-  offered to rules as built-in functions: what can reach this item along
-  these verbs, whether a path exists that avoids those kinds, what that path
-  is. The rule states the expectation; the traversal is not the author's
-  problem.
+  rule. Path questions are answered by Nomos, against the projection: what
+  can reach this item along these verbs, whether a path exists that avoids
+  those kinds, what that path is. A rule declares the questions it needs,
+  and the answers are in its input when it runs. The rule states the
+  expectation; the traversal is not the author's problem.
 - **Undefined is not unknown.** Rego does not know which of its inputs were
   stale or outside coverage. Nomos does, and decides the third value itself
   (7.4).
 
-The cost is that rules lean on Nomos's built-ins and input shape, so a rule
+The cost is that rules lean on Nomos's declarations and input shape, so a rule
 written for Nomos is Rego but is not portable as it stands, and published
 Rego written for another tool's input needs adapting.
 
@@ -842,8 +843,9 @@ The key the three share is the pair *system* and *sub-control*. The system
 identifier is Nomos's, from the catalog; control identifiers are Pallas's.
 
 Each platform specifies the formats it publishes in a FEEDS.md in its own
-repository, and readers are written against those. Nomos's will cover the
-catalog, control results, findings and inventory changes. Every feed is a
+repository, and readers are written against those. Nomos's is
+[FEEDS.md](FEEDS.md): the catalog, control results, a daily test verdict for
+each, findings and inventory changes. Every feed is a
 full snapshot plus a log of changes since any earlier point, both readable
 as of a past date.
 
@@ -1045,7 +1047,7 @@ All four domains are in the first version. This is the order they are built.
    sub-control that is not about technology. The cross-domain relationships: who
    owns and can change what, what is built from what. Declarations as a
    source; completeness norms.
-4. **Path rules.** The path built-ins over the projection.
+4. **Path rules.** Declared path questions answered from the projection.
 5. **Agents.** Discovery, Coverage, Interpretation, Identity and Triage;
    then Norm.
 6. **Feeds.** Bindings from sub-controls to norms;
@@ -1088,7 +1090,9 @@ All four domains are in the first version. This is the order they are built.
 | Who writes facts | Deterministic collectors; model-inferred facts are marked and rank last |
 | Who changes the world | A separate actuator running named actions; no agent holds write credentials |
 | Storage | Nomos owns the model in a relational store; graph engines are projections |
-| Rule language | Rego, over bounded inputs Nomos assembles; path questions answered by Nomos as built-ins; the third value decided by Nomos |
+| Rule language | Rego, on stock OPA, over bounded inputs Nomos assembles; path questions declared by the rule and answered by Nomos beforehand; the third value decided by Nomos |
+| Graph projection | Nomos's own in-memory adjacency, not a graph database; provisional on the load test |
+| Change records | Through an interface; the first adapter is GitHub issues and pull requests, as Pallas's design names them |
 | Size to design for | 50,000 endpoints, 200,000 servers, 20,000 employees; shared profiles, change feeds, and the graph projection from the first phase |
 | First sources | AWS, GCP, Azure; Google Workspace, Okta, Entra; osquery as primary for hosts. The coverage agent proposes more |
 | Probing | Nomos reads from tools that scan and does not scan. Agents may set such tools up with the approval of Nomos's owners |
@@ -1103,26 +1107,24 @@ All four domains are in the first version. This is the order they are built.
 | Host tooling | Written to the osquery schema and result format; the fleet manager is an adapter and is not yet chosen |
 
 Assumed, not yet confirmed: the stack matches the siblings' (Python,
-PostgreSQL, MCP); the human UI is a small web view; the order of building in
+PostgreSQL, MCP) and holds at this size; the human UI is a small web view; the order of building in
 14; fixing at the source is preferred to changing live items; findings are
 never priced inside Nomos.
 
 ## 16. Open questions
 
 1. **Storage at this size.** Whether one PostgreSQL holds 10^8 to 10^9
-   current facts and 13 months of full history with acceptable write and
-   as-of read times, or history and bulk profiles go to a columnar or object
-   store behind the same interface. To be settled by the load test in phase
-   1 and written up in STACK.md.
-2. **The projection.** Which engine holds the current graph for path
-   questions, given that it must be rebuildable and replaceable.
+   current facts and 13 months of full history. STACK.md gives the layout,
+   the fallback and the load test that decides.
+2. **The projection.** STACK.md proposes Nomos's own in-memory adjacency
+   over a graph database. Also for the load test.
 3. **CIS content.** The benchmarks' terms of use, and whether rule sets
    derived from them may live in this repository or must be fetched by each
    deployment. To be confirmed against the current terms.
 4. **Existing Rego rule sets.** Which published sets are worth adapting to
    Nomos's input shape, and under what licences.
 5. **Products behind the interfaces.** The osquery manager (Fleet is the
-   suggestion), the change and ticketing system, HR and training. None
+   suggestion), HR and training, and whether change records stay in GitHub. None
    blocks the design; each decides one adapter.
 6. **Enabling by scope.** When to let agents propose an action for a scope
    and that scope's owner permit it, and what record of runs should come
