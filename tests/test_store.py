@@ -145,3 +145,17 @@ def test_current_state_is_the_last_complete_snapshot(snapshots):
         assert both == 0
     finally:
         store.close()
+
+
+def test_a_reset_clears_staging_left_by_unfinished_runs(store):
+    run = store.begin_run(G, ["s1"])
+    store.stage(run, [a("db1", "region", "eu")])
+    # The run is never finished; its staging table is left behind.
+    store.drop_schema()
+    store.init_schema()
+    assert store.collect(G, ["s1"], [a("db1", "region", "eu")]).opened == 1
+
+
+def test_a_run_reports_where_its_time_went(store):
+    stats = store.collect(G, ["s1"], [a("db1", "region", "eu")])
+    assert stats.timings and all(t >= 0 for t in stats.timings.values())

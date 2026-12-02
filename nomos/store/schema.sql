@@ -31,9 +31,12 @@ CREATE TABLE IF NOT EXISTS item (
     type       text NOT NULL,
     scope      text NOT NULL,
     first_seen timestamptz NOT NULL,
-    UNIQUE (g, key)
+    -- The selective column leads in both indexes. With the graph first, a
+    -- graph the planner has no statistics for yet looks as if it holds one
+    -- row, and a lookup by key degrades into a scan of the whole graph.
+    UNIQUE (key, g)
 );
-CREATE INDEX IF NOT EXISTS item_scope ON item (g, scope);
+CREATE INDEX IF NOT EXISTS item_scope ON item (scope, g);
 
 CREATE TABLE IF NOT EXISTS run (
     id          bigserial PRIMARY KEY,

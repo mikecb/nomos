@@ -8,8 +8,9 @@ complete adds what it saw and closes nothing.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib import resources
 from typing import NamedTuple
@@ -45,6 +46,27 @@ class RunStats:
     opened: int = 0
     closed: int = 0
     new_items: int = 0
+    timings: dict[str, float] = field(default_factory=dict)
+
+
+class _Timed:
+    """A cursor that records how long each statement took, by its first words."""
+
+    def __init__(self, cur: psycopg.Cursor, into: dict[str, float]):
+        self._cur = cur
+        self._into = into
+
+    def execute(self, query, params=None):
+        t = time.perf_counter()
+        try:
+            return self._cur.execute(query, params)
+        finally:
+            key = " ".join(str(query).split()[:5])
+            self._into[key] = self._into.get(key, 0.0) + time.perf_counter() - t
+
+    @property
+    def rowcount(self) -> int:
+        return self._cur.rowcount
 
 
 def _now() -> datetime:
@@ -73,6 +95,12 @@ class Store:
             "fact_current, scope_seen, run, item, dict_value, dict_predicate, "
             "dict_graph CASCADE"
         )
+        # Staging tables left behind by runs that never finished.
+        left = self.conn.execute(
+            "SELECT relname FROM pg_class WHERE relkind = 'r' AND relname ~ '^stage_[0-9]+$'"
+        ).fetchall()
+        for (name,) in left:
+            self.conn.execute(f"DROP TABLE IF EXISTS {name}")
         self._graphs.clear()
 
     def _ensure_history_partition(self, at: datetime) -> None:
@@ -146,7 +174,13 @@ class Store:
         self._ensure_history_partition(now)
         stats = RunStats(run=run, complete=complete)
         with self.conn.transaction():
-            cur = self.conn.cursor()
+            cur = _Timed(self.conn.cursor(), stats.timings)
+            # A run is always small beside the store, and the store's planner
+            # statistics lag behind a store that is being filled. So nothing
+            # here is left to the planner's judgement of table sizes: ids are
+            # resolved by scalar lookups on unique indexes, and the closing
+            # deletes are forced onto index paths.
+            cur.execute("SET LOCAL jit = off")
             g, kind, scopes, observed_at = cur.execute(
                 "SELECT g, kind, scopes, observed_at FROM run WHERE id = %s", (run,)
             ).fetchone()
@@ -187,19 +221,19 @@ class Store:
             )
             stats.new_items += cur.rowcount
 
-            # Resolve to integers.
+            # Resolve to integers. Each id is a scalar lookup on a unique index.
             cur.execute("DROP TABLE IF EXISTS resolved")
             cur.execute(
                 "CREATE TEMP TABLE resolved ON COMMIT DROP AS "
-                "SELECT DISTINCT st.op, i.id AS s, dp.id AS p, st.o_is_item, "
-                "       CASE WHEN st.o_is_item THEN oi.id ELSE dv.id END AS o "
-                "FROM stage_now st "
-                "JOIN item i ON i.g = %s AND i.key = st.s_key "
-                "JOIN dict_predicate dp ON dp.name = st.p "
-                "LEFT JOIN item oi ON st.o_is_item AND oi.g = %s AND oi.key = st.o "
-                "LEFT JOIN dict_value dv ON NOT st.o_is_item AND dv.v = st.o "
-                "WHERE st.run = %s",
-                (g, g, run),
+                "SELECT DISTINCT st.op, "
+                "  (SELECT id FROM item WHERE g = %(g)s AND key = st.s_key) AS s, "
+                "  (SELECT id FROM dict_predicate WHERE name = st.p) AS p, "
+                "  st.o_is_item, "
+                "  CASE WHEN st.o_is_item "
+                "    THEN (SELECT id FROM item WHERE g = %(g)s AND key = st.o) "
+                "    ELSE (SELECT id FROM dict_value WHERE v = st.o) END AS o "
+                "FROM stage_now st",
+                {"g": g},
             )
             cur.execute("CREATE INDEX ON resolved (s, p, o_is_item, o)")
             cur.execute("ANALYZE resolved")
@@ -214,6 +248,9 @@ class Store:
             stats.opened = cur.rowcount
 
             # Close what is gone.
+            cur.execute("SET LOCAL enable_seqscan = off")
+            cur.execute("SET LOCAL enable_hashjoin = off")
+            cur.execute("SET LOCAL enable_mergejoin = off")
             if kind == "diff":
                 cur.execute(
                     "WITH gone AS ("
@@ -226,11 +263,18 @@ class Store:
                 )
                 stats.closed = cur.rowcount
             elif complete:
+                cur.execute("DROP TABLE IF EXISTS scope_items")
+                cur.execute(
+                    "CREATE TEMP TABLE scope_items ON COMMIT DROP AS "
+                    "SELECT id, scope FROM item WHERE g = %s AND scope = ANY(%s)",
+                    (g, scopes),
+                )
+                cur.execute("CREATE INDEX ON scope_items (id)")
+                cur.execute("ANALYZE scope_items")
                 cur.execute(
                     "WITH gone AS ("
-                    "  DELETE FROM fact_current f USING item i "
-                    "  WHERE f.g = %(g)s AND f.s = i.id AND i.g = %(g)s "
-                    "    AND i.scope = ANY(%(scopes)s) "
+                    "  DELETE FROM fact_current f USING scope_items i "
+                    "  WHERE f.g = %(g)s AND f.s = i.id "
                     "    AND NOT EXISTS (SELECT 1 FROM resolved r WHERE r.s = f.s AND r.p = f.p "
                     "                    AND r.o_is_item = f.o_is_item AND r.o = f.o) "
                     "  RETURNING f.*, i.scope) "
