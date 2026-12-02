@@ -1,0 +1,37 @@
+[project]
+name = "nomos"
+version = "0.1.0"
+description = "Inventory and configuration monitoring: what exists, what should, and the difference"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.0",
+    "psycopg[binary]>=3.2",
+]
+
+[project.scripts]
+nomos = "nomos.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "hypothesis>=6",
+    "ruff>=0.8",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E501"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["nomos"]

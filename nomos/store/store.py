@@ -1,0 +1,382 @@
+"""The fact store: temporal quads in PostgreSQL.
+
+Collectors hand over assertions under a run. A full run says "this is
+everything I can see in these scopes": what it does not mention is closed.
+A diff run says only what was added and removed. A run that does not
+complete adds what it saw and closes nothing.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from importlib import resources
+from typing import NamedTuple
+
+import psycopg
+
+
+class Assertion(NamedTuple):
+    """One statement from a collector, in the source's own terms."""
+
+    op: str  # '+' or '-'
+    s_key: str
+    s_class: str
+    s_type: str
+    s_scope: str
+    p: str
+    o_is_item: bool
+    o: str
+
+
+class Fact(NamedTuple):
+    predicate: str
+    o_is_item: bool
+    o: str  # the value, or the object item's key
+    valid_from: datetime
+
+
+@dataclass
+class RunStats:
+    run: int
+    complete: bool
+    staged: int = 0
+    opened: int = 0
+    closed: int = 0
+    new_items: int = 0
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+class Store:
+    def __init__(self, dsn: str, clock: Callable[[], datetime] = _now):
+        self.dsn = dsn
+        self.clock = clock
+        self.conn = psycopg.connect(dsn, autocommit=True)
+        self._graphs: dict[str, int] = {}
+
+    def close(self) -> None:
+        self.conn.close()
+
+    # -- schema ------------------------------------------------------------
+
+    def init_schema(self) -> None:
+        sql = resources.files("nomos.store").joinpath("schema.sql").read_text()
+        self.conn.execute(sql)
+
+    def drop_schema(self) -> None:
+        self.conn.execute(
+            "DROP TABLE IF EXISTS stage, profile_member, profile, fact_history, "
+            "fact_current, scope_seen, run, item, dict_value, dict_predicate, "
+            "dict_graph CASCADE"
+        )
+        self._graphs.clear()
+
+    def _ensure_history_partition(self, at: datetime) -> None:
+        first = at.astimezone(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        nxt = (
+            first.replace(year=first.year + 1, month=1)
+            if first.month == 12
+            else first.replace(month=first.month + 1)
+        )
+        name = f"fact_history_{first:%Y_%m}"
+        self.conn.execute(
+            f"CREATE TABLE IF NOT EXISTS {name} PARTITION OF fact_history "
+            f"FOR VALUES FROM ('{first.isoformat()}') TO ('{nxt.isoformat()}')"
+        )
+
+    def graph(self, name: str) -> int:
+        if name not in self._graphs:
+            row = self.conn.execute(
+                "INSERT INTO dict_graph (name) VALUES (%s) "
+                "ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING id",
+                (name,),
+            ).fetchone()
+            self._graphs[name] = row[0]
+        return self._graphs[name]
+
+    # -- runs --------------------------------------------------------------
+
+    def begin_run(
+        self,
+        graph: str,
+        scopes: list[str],
+        kind: str = "full",
+        observed_at: datetime | None = None,
+    ) -> int:
+        now = self.clock()
+        row = self.conn.execute(
+            "INSERT INTO run (g, kind, scopes, observed_at, started_at) "
+            "VALUES (%s, %s, %s, %s, %s) RETURNING id",
+            (self.graph(graph), kind, scopes, observed_at or now, now),
+        ).fetchone()
+        # Each run stages into a table of its own, dropped when it finishes:
+        # staging never bloats, runs do not contend, and the planner sees the
+        # run's own statistics.
+        self.conn.execute(f"CREATE UNLOGGED TABLE stage_{row[0]} (LIKE stage INCLUDING DEFAULTS)")
+        return row[0]
+
+    def stage(self, run: int, assertions: Iterable[Assertion]) -> int:
+        n = 0
+        with self.conn.cursor() as cur:
+            with cur.copy(
+                f"COPY stage_{run} (run, op, s_key, s_class, s_type, s_scope, p, o_is_item, o) FROM STDIN"
+            ) as copy:
+                for a in assertions:
+                    copy.write_row((run, *a))
+                    n += 1
+        return n
+
+    def stage_text(self, run: int, block: str) -> None:
+        """Stage pre-formatted COPY text (tab-separated, without the run
+        column). For bulk loads where building rows one by one is the cost."""
+        with self.conn.cursor() as cur:
+            with cur.copy(
+                f"COPY stage_{run} (run, op, s_key, s_class, s_type, s_scope, p, o_is_item, o) FROM STDIN"
+            ) as copy:
+                prefix = f"{run}\t"
+                copy.write(prefix + block.replace("\n", "\n" + prefix))
+
+    def finish_run(self, run: int, complete: bool = True) -> RunStats:
+        """Apply what the run staged, in one transaction."""
+        now = self.clock()
+        self._ensure_history_partition(now)
+        stats = RunStats(run=run, complete=complete)
+        with self.conn.transaction():
+            cur = self.conn.cursor()
+            g, kind, scopes, observed_at = cur.execute(
+                "SELECT g, kind, scopes, observed_at FROM run WHERE id = %s", (run,)
+            ).fetchone()
+
+            # The rest of this method reads the run's own staging table.
+            cur.execute(f"ANALYZE stage_{run}")
+            cur.execute(f"CREATE TEMP VIEW stage_now AS SELECT * FROM stage_{run}")
+            stats.staged = cur.execute("SELECT count(*) FROM stage_now").fetchone()[0]
+
+            # Dictionaries.
+            cur.execute(
+                "INSERT INTO dict_predicate (name) SELECT DISTINCT p FROM stage_now WHERE run = %s "
+                "ON CONFLICT DO NOTHING",
+                (run,),
+            )
+            cur.execute(
+                "INSERT INTO dict_value (v) SELECT DISTINCT o FROM stage_now "
+                "WHERE run = %s AND NOT o_is_item ON CONFLICT DO NOTHING",
+                (run,),
+            )
+            # Subjects, as described by this source.
+            cur.execute(
+                "INSERT INTO item (g, key, class, type, scope, first_seen) "
+                "SELECT DISTINCT ON (s_key) %s, s_key, s_class, s_type, s_scope, %s "
+                "FROM stage_now WHERE run = %s "
+                "ON CONFLICT (g, key) DO UPDATE SET class = EXCLUDED.class, "
+                "type = EXCLUDED.type, scope = EXCLUDED.scope "
+                "WHERE item.class = 'Lead'",
+                (g, observed_at, run),
+            )
+            stats.new_items = cur.rowcount
+            # Objects named but not described: leads.
+            cur.execute(
+                "INSERT INTO item (g, key, class, type, scope, first_seen) "
+                "SELECT DISTINCT %s, o, 'Lead', 'lead', '', %s FROM stage_now "
+                "WHERE run = %s AND o_is_item ON CONFLICT (g, key) DO NOTHING",
+                (g, observed_at, run),
+            )
+            stats.new_items += cur.rowcount
+
+            # Resolve to integers.
+            cur.execute("DROP TABLE IF EXISTS resolved")
+            cur.execute(
+                "CREATE TEMP TABLE resolved ON COMMIT DROP AS "
+                "SELECT DISTINCT st.op, i.id AS s, dp.id AS p, st.o_is_item, "
+                "       CASE WHEN st.o_is_item THEN oi.id ELSE dv.id END AS o "
+                "FROM stage_now st "
+                "JOIN item i ON i.g = %s AND i.key = st.s_key "
+                "JOIN dict_predicate dp ON dp.name = st.p "
+                "LEFT JOIN item oi ON st.o_is_item AND oi.g = %s AND oi.key = st.o "
+                "LEFT JOIN dict_value dv ON NOT st.o_is_item AND dv.v = st.o "
+                "WHERE st.run = %s",
+                (g, g, run),
+            )
+            cur.execute("CREATE INDEX ON resolved (s, p, o_is_item, o)")
+            cur.execute("ANALYZE resolved")
+
+            # Open what is new.
+            cur.execute(
+                "INSERT INTO fact_current (s, p, g, o_is_item, o, valid_from, recorded_at, run) "
+                "SELECT r.s, r.p, %s, r.o_is_item, r.o, %s, %s, %s FROM resolved r "
+                "WHERE r.op = '+' ON CONFLICT DO NOTHING",
+                (g, observed_at, now, run),
+            )
+            stats.opened = cur.rowcount
+
+            # Close what is gone.
+            if kind == "diff":
+                cur.execute(
+                    "WITH gone AS ("
+                    "  DELETE FROM fact_current f USING resolved r "
+                    "  WHERE r.op = '-' AND f.g = %s AND f.s = r.s AND f.p = r.p "
+                    "    AND f.o_is_item = r.o_is_item AND f.o = r.o RETURNING f.*) "
+                    "INSERT INTO fact_history SELECT s, p, g, o_is_item, o, valid_from, "
+                    "  %s, %s, recorded_at, %s, run, %s FROM gone",
+                    (g, observed_at, observed_at, now, run),
+                )
+                stats.closed = cur.rowcount
+            elif complete:
+                cur.execute(
+                    "WITH gone AS ("
+                    "  DELETE FROM fact_current f USING item i "
+                    "  WHERE f.g = %(g)s AND f.s = i.id AND i.g = %(g)s "
+                    "    AND i.scope = ANY(%(scopes)s) "
+                    "    AND NOT EXISTS (SELECT 1 FROM resolved r WHERE r.s = f.s AND r.p = f.p "
+                    "                    AND r.o_is_item = f.o_is_item AND r.o = f.o) "
+                    "  RETURNING f.*, i.scope) "
+                    "INSERT INTO fact_history SELECT gone.s, gone.p, gone.g, gone.o_is_item, "
+                    "  gone.o, gone.valid_from, "
+                    "  greatest(gone.valid_from, coalesce(ss.last_seen, gone.valid_from)), "
+                    "  %(observed)s, gone.recorded_at, %(now)s, gone.run, %(run)s "
+                    "FROM gone LEFT JOIN scope_seen ss ON ss.g = gone.g AND ss.scope = gone.scope",
+                    {"g": g, "scopes": scopes, "observed": observed_at, "now": now, "run": run},
+                )
+                stats.closed = cur.rowcount
+                cur.execute(
+                    "INSERT INTO scope_seen (g, scope, last_seen, run) "
+                    "SELECT %s, unnest(%s::text[]), %s, %s "
+                    "ON CONFLICT (g, scope) DO UPDATE SET last_seen = EXCLUDED.last_seen, "
+                    "run = EXCLUDED.run",
+                    (g, scopes, observed_at, run),
+                )
+
+            cur.execute("DROP VIEW stage_now")
+            cur.execute(f"DROP TABLE stage_{run}")
+            cur.execute(
+                "UPDATE run SET finished_at = %s, complete = %s WHERE id = %s",
+                (now, complete, run),
+            )
+        return stats
+
+    def collect(
+        self,
+        graph: str,
+        scopes: list[str],
+        assertions: Iterable[Assertion],
+        kind: str = "full",
+        complete: bool = True,
+        observed_at: datetime | None = None,
+    ) -> RunStats:
+        run = self.begin_run(graph, scopes, kind, observed_at)
+        self.stage(run, assertions)
+        return self.finish_run(run, complete)
+
+    # -- profiles ----------------------------------------------------------
+
+    def add_profile(self, hash_: str, kind: str, members: Iterable[tuple[str, str]]) -> bool:
+        """Store a content-addressed set once. Returns False if already held."""
+        members = list(members)
+        with self.conn.transaction():
+            cur = self.conn.cursor()
+            cur.execute(
+                "INSERT INTO profile (hash, kind, member_count, first_seen) "
+                "VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING",
+                (hash_, kind, len(members), self.clock()),
+            )
+            if cur.rowcount == 0:
+                return False
+            preds = sorted({p for p, _ in members})
+            vals = sorted({o for _, o in members})
+            cur.execute(
+                "INSERT INTO dict_predicate (name) SELECT unnest(%s::text[]) ON CONFLICT DO NOTHING",
+                (preds,),
+            )
+            cur.execute(
+                "INSERT INTO dict_value (v) SELECT unnest(%s::text[]) ON CONFLICT DO NOTHING",
+                (vals,),
+            )
+            cur.execute(
+                "INSERT INTO profile_member (hash, p, o) "
+                "SELECT %s, dp.id, dv.id FROM unnest(%s::text[], %s::text[]) AS m(p, o) "
+                "JOIN dict_predicate dp ON dp.name = m.p JOIN dict_value dv ON dv.v = m.o "
+                "ON CONFLICT DO NOTHING",
+                (hash_, [p for p, _ in members], [o for _, o in members]),
+            )
+        return True
+
+    # -- reads -------------------------------------------------------------
+
+    def item_id(self, graph: str, key: str) -> int | None:
+        row = self.conn.execute(
+            "SELECT id FROM item WHERE g = %s AND key = %s", (self.graph(graph), key)
+        ).fetchone()
+        return row[0] if row else None
+
+    _SELECT = (
+        "SELECT dp.name, f.o_is_item, coalesce(oi.key, dv.v), f.valid_from "
+        "FROM {src} f JOIN dict_predicate dp ON dp.id = f.p "
+        "LEFT JOIN item oi ON f.o_is_item AND oi.id = f.o "
+        "LEFT JOIN dict_value dv ON NOT f.o_is_item AND dv.id = f.o "
+        "WHERE f.s = %(s)s"
+    )
+
+    def facts(
+        self,
+        item: int,
+        valid_at: datetime | None = None,
+        known_at: datetime | None = None,
+    ) -> list[Fact]:
+        """The facts about an item.
+
+        With no arguments: what is held now. `valid_at` asks what was true at
+        that instant; `known_at` asks what Nomos held at that instant. Given
+        both, it is what Nomos believed at `known_at` about `valid_at`.
+        """
+        if valid_at is None and known_at is None:
+            rows = self.conn.execute(self._SELECT.format(src="fact_current"), {"s": item})
+            return sorted(Fact(*r) for r in rows)
+        known = known_at or self.clock()
+        valid = valid_at or known
+        args = {"s": item, "valid": valid, "known": known}
+        current = (
+            self._SELECT.format(src="fact_current")
+            + " AND f.valid_from <= %(valid)s AND f.recorded_at <= %(known)s"
+        )
+        # A history row was believed open until it was superseded; after that
+        # it is known to have ended somewhere up to valid_to_high.
+        history = (
+            self._SELECT.format(src="fact_history")
+            + " AND f.valid_from <= %(valid)s AND f.recorded_at <= %(known)s"
+            + " AND (%(known)s < f.superseded_at OR %(valid)s < f.valid_to_high)"
+        )
+        rows = self.conn.execute(f"{current} UNION ALL {history}", args)
+        return sorted(Fact(*r) for r in rows)
+
+    def last_seen(self, item: int) -> datetime | None:
+        """When the item's scope was last covered by a complete full run."""
+        row = self.conn.execute(
+            "SELECT ss.last_seen FROM item i JOIN scope_seen ss "
+            "ON ss.g = i.g AND ss.scope = i.scope WHERE i.id = %s",
+            (item,),
+        ).fetchone()
+        return row[0] if row else None
+
+    def leads(self, graph: str) -> list[str]:
+        rows = self.conn.execute(
+            "SELECT key FROM item WHERE g = %s AND class = 'Lead' ORDER BY key",
+            (self.graph(graph),),
+        )
+        return [r[0] for r in rows]
+
+    def counts(self) -> dict[str, int]:
+        out = {}
+        for t in (
+            "item",
+            "fact_current",
+            "fact_history",
+            "dict_value",
+            "profile",
+            "profile_member",
+        ):
+            out[t] = self.conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
+        return out

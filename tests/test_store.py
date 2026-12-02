@@ -1,0 +1,147 @@
+from __future__ import annotations
+
+import psycopg
+import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
+
+from nomos.store import Assertion
+from tests.conftest import make_store
+
+G = "observed/test"
+
+
+def a(key, p, o, scope="s1", is_item=False, op="+"):
+    return Assertion(op, key, "Datastore", "db", scope, p, is_item, o)
+
+
+def view(store, key, **kw):
+    item = store.item_id(G, key)
+    return {(f.predicate, f.o) for f in store.facts(item, **kw)} if item else set()
+
+
+def test_full_run_opens_and_closes(store):
+    store.collect(G, ["s1"], [a("db1", "encrypted", "false"), a("db1", "region", "eu")])
+    assert view(store, "db1") == {("encrypted", "false"), ("region", "eu")}
+
+    stats = store.collect(G, ["s1"], [a("db1", "encrypted", "true"), a("db1", "region", "eu")])
+    assert (stats.opened, stats.closed) == (1, 1)
+    assert view(store, "db1") == {("encrypted", "true"), ("region", "eu")}
+
+
+def test_unchanged_run_writes_no_facts(store):
+    facts = [a("db1", "region", "eu"), a("db2", "region", "us")]
+    store.collect(G, ["s1"], facts)
+    stats = store.collect(G, ["s1"], facts)
+    assert (stats.opened, stats.closed) == (0, 0)
+    assert store.counts()["fact_history"] == 0
+
+
+def test_incomplete_run_closes_nothing(store):
+    store.collect(G, ["s1"], [a("db1", "region", "eu"), a("db2", "region", "us")])
+    stats = store.collect(G, ["s1"], [a("db1", "region", "eu")], complete=False)
+    assert stats.closed == 0
+    assert view(store, "db2") == {("region", "us")}
+
+
+def test_a_run_closes_only_its_own_scopes(store):
+    store.collect(G, ["s1"], [a("db1", "region", "eu", scope="s1")])
+    store.collect(G, ["s2"], [a("db9", "region", "us", scope="s2")])
+    store.collect(G, ["s2"], [])
+    assert view(store, "db1") == {("region", "eu")}
+    assert view(store, "db9") == set()
+
+
+def test_diff_run_adds_and_removes_only_what_it_names(store):
+    store.collect(G, ["s1"], [a("db1", "region", "eu"), a("db1", "tier", "gold")])
+    stats = store.collect(
+        G, ["s1"], [a("db1", "tier", "gold", op="-"), a("db1", "tier", "silver")], kind="diff"
+    )
+    assert (stats.opened, stats.closed) == (1, 1)
+    assert view(store, "db1") == {("region", "eu"), ("tier", "silver")}
+
+
+def test_closed_fact_keeps_both_bounds(store):
+    r1 = store.collect(G, ["s1"], [a("db1", "region", "eu")])
+    r2 = store.collect(G, ["s1"], [a("db1", "region", "eu")])
+    r3 = store.collect(G, ["s1"], [])
+    low, high = store.conn.execute(
+        "SELECT valid_to_low, valid_to_high FROM fact_history"
+    ).fetchone()
+    seen = {
+        r: store.conn.execute("SELECT observed_at FROM run WHERE id = %s", (r,)).fetchone()[0]
+        for r in (r1.run, r2.run, r3.run)
+    }
+    assert low == seen[r2.run]  # the last sighting
+    assert high == seen[r3.run]  # the first run that did not see it
+
+
+def test_relationship_to_something_unseen_is_a_lead(store):
+    store.collect(G, ["s1"], [a("db1", "runs_on", "host7", is_item=True)])
+    assert store.leads(G) == ["host7"]
+    store.collect(G, ["s2"], [Assertion("+", "host7", "Host", "vm", "s2", "os", False, "linux")])
+    assert store.leads(G) == []
+    assert view(store, "db1") == {("runs_on", "host7")}
+
+
+def test_history_is_append_only(store):
+    store.collect(G, ["s1"], [a("db1", "region", "eu")])
+    store.collect(G, ["s1"], [])
+    with pytest.raises(psycopg.errors.RaiseException):
+        store.conn.execute("DELETE FROM fact_history")
+    with pytest.raises(psycopg.errors.RaiseException):
+        store.conn.execute("UPDATE fact_history SET o = 0")
+
+
+def test_profile_is_stored_once(store):
+    members = [("package", "openssl 3.0.2"), ("package", "bash 5.1")]
+    assert store.add_profile("h1", "software", members) is True
+    assert store.add_profile("h1", "software", members) is False
+    assert store.counts()["profile_member"] == 2
+
+
+# -- properties (STACK 12) --------------------------------------------------
+
+KEYS = st.sampled_from(["a", "b", "c"])
+PREDS = st.sampled_from(["p", "q"])
+VALS = st.sampled_from(["1", "2", "3"])
+SNAPSHOT = st.sets(st.tuples(KEYS, PREDS, VALS), max_size=8)
+RUN = st.tuples(SNAPSHOT, st.booleans())  # what the source shows; whether the run completes
+
+
+@settings(max_examples=40, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@given(st.lists(RUN, min_size=1, max_size=6))
+def test_reading_the_past_equals_what_was_read_then(runs):
+    """A read as of a past instant equals what a read at that instant returned."""
+    store = make_store()
+    try:
+        seen = []
+        for snapshot, complete in runs:
+            store.collect(G, ["s1"], [a(k, p, v) for k, p, v in snapshot], complete=complete)
+            at = store.clock()
+            seen.append((at, {k: view(store, k) for k in "abc"}))
+        for at, then in seen:
+            for k in "abc":
+                assert view(store, k, known_at=at) == then[k]
+    finally:
+        store.close()
+
+
+@settings(max_examples=40, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@given(st.lists(SNAPSHOT, min_size=1, max_size=6))
+def test_current_state_is_the_last_complete_snapshot(snapshots):
+    store = make_store()
+    try:
+        for snapshot in snapshots:
+            store.collect(G, ["s1"], [a(k, p, v) for k, p, v in snapshot])
+        last = snapshots[-1]
+        for k in "abc":
+            assert view(store, k) == {(p, v) for kk, p, v in last if kk == k}
+        # Every fact ever opened is either current or in history, never both.
+        both = store.conn.execute(
+            "SELECT count(*) FROM fact_current c JOIN fact_history h "
+            "USING (s, p, g, o_is_item, o) WHERE h.valid_from = c.valid_from"
+        ).fetchone()[0]
+        assert both == 0
+    finally:
+        store.close()
