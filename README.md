@@ -47,3 +47,11 @@ uv run python -m nomos.loadtest.run --scale 0.01 --variant alike
 
 `--variant different` gives every host its own configuration; `--opa PATH`
 adds the rule-engine benchmark.
+
+## Notice
+
+Nomos's rules may refer to recommendations in the CIS Benchmarks™ by
+benchmark name, version and number. CIS Benchmarks is a trademark of the
+Center for Internet Security, Inc. This repository contains no CIS content.
+Nomos is an independent project and has not been authorized, sponsored or
+otherwise approved by CIS.

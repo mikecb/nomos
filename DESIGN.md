@@ -1126,7 +1126,7 @@ All four domains are in the first version. This is the order they are built.
 | First sources | AWS, GCP, Azure; Google Workspace, Okta, Entra; osquery as primary for hosts. The coverage agent proposes more |
 | Probing | Nomos reads from tools that scan and does not scan. Agents may set such tools up with the approval of Nomos's owners |
 | First norms and actions | The CIS Benchmarks, and the reversible single-setting fixes they prescribe |
-| CIS content in the repository | Nomos's own Rego and a reference by name, version and number. None of CIS's text, pending a first-hand reading of its terms |
+| CIS content in the repository | Nomos's own Rego and a reference by name, version and number. None of CIS's text or titles, no rule set named with a CIS mark, and no compliance percentage against a benchmark, per CIS's terms as read (STACK 7.6) |
 | Rule sets to adapt first | CISA's ScubaGear and ScubaGoggles (public domain), then Kubescape's library, then trivy-checks |
 | Short-lived items | Immutable: a log against the template, which is the item checked. Mutable: an item |
 | People | Held for ownership and custody of code, services and devices; accounts and entitlements are separate items. The one addition: per person and required item, whether it is met and since when |
@@ -1149,11 +1149,13 @@ never priced inside Nomos.
    reads under two milliseconds. Still open: 10^9, and a year of history.
 2. **The projection.** Nomos's own in-memory arrays were enough in the same
    test by a wide margin, on a synthetic graph shallower than a real one.
-3. **CIS's terms, read at first hand.** The benchmarks' terms of use could
-   not be reached while this was written. The repository therefore holds
-   only Nomos's own rules, with a benchmark's name, version and number as a
-   reference, and none of CIS's text (STACK 7.6). Someone should read the
-   terms and confirm that this is enough, or that more is allowed.
+3. **CIS's terms, for counsel.** Now read at first hand (STACK 7.6). The
+   repository holds nothing of CIS's, so it does not turn on them. Two
+   points want a lawyer's reading before Nomos is used in earnest: how the
+   benchmarks' Creative Commons licence sits with the terms' bar on
+   derivative works, and how far the bar on claiming "a particular level of
+   compliance" reaches inside a company. The product-vendor terms could not
+   be read.
 4. **Rules to write.** No published Rego exists for osquery or Okta, and
    the cloud sets that exist need an adapter. STACK 7.6 ranks what is worth
    adapting.

@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.2 · 2026-12-02 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.3 · 2026-12-02 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Phase 1 has started: the fact store, the graph projection and the load test
@@ -342,26 +342,75 @@ without writing results.
 What may go in this repository, which is public, and what is worth adapting.
 Surveyed 2026-12-02 by reading each repository's licence and rules.
 
-**CIS Benchmarks: not read at first hand.** CIS's terms pages could not be
-reached from where this was written, so nothing here quotes them. As
-reported second-hand, the benchmarks are under CC BY-NC-SA 4.0, and CIS's
-terms of use restrict posting its products publicly and making derivative
-works from them. Until someone has read the terms, the repository follows
-the pattern that is safe whatever they say, which is also what the two most
-careful projects surveyed do (MITRE's cis-bench and Aqua's trivy-checks):
+**CIS Benchmarks.** Read at first hand on 2026-12-02: CIS's terms of use
+for non-members, its logos, trademark and intellectual property policy, the
+WorkBench terms, and the end-user organisation membership terms. The
+product-vendor membership terms could not be read; the link to them on
+CIS's own index was broken. This is a reading, not legal advice.
+
+What they say:
+
+- **The licence.** The benchmark PDFs are offered "in accordance with the
+  Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International
+  Public License".
+- **The terms on top of it.** A non-member may not "post any Non-Member CIS
+  Product on any website", may not "create any derivative work based
+  directly on an Non-Member CIS Product or any component thereof", and may
+  not "represent or claim a particular level of compliance or consistency
+  with any Non-Member CIS Product".
+- **The trademark policy.** "Absent express written permission of CIS, no
+  entity shall be permitted to make available for public access or
+  download, any CIS IP, products or services." Nobody may use a name for
+  its products "that incorporates, or is confusingly similar to, any CIS
+  mark"; its examples of what is not acceptable are "CIS Scanning" and
+  "SecureSuite Compliance". Marks carry their symbol, as in "CIS
+  Benchmarks™". A non-commercial informational publication carries a
+  disclaimer that it "is an independent publication and has not been
+  authorized, sponsored or otherwise approved by CIS".
+- **Members.** An end-user member may "edit/modify CIS Benchmarks, solely
+  for internal use", may not label the result a "CIS Benchmark", may not
+  distribute it or post it on any website, and is limited to "internal use
+  ... for the purpose of securing Customer's own system/network(s) and
+  data". The "CIS Benchmarks Certified" mark is for product-vendor members
+  whose products CIS has tested.
+- **AI.** None of the five pages mentions artificial intelligence, machine
+  learning or language models.
+
+The Creative Commons licence would by itself allow non-commercial sharing
+and adaptation with attribution; the terms of use then forbid posting and
+direct derivatives. Which governs a given use is a question for counsel.
+The repository does not depend on the answer, because it holds nothing of
+CIS's:
 
 | In this repository | Not in this repository |
 |---|---|
 | Nomos's own Rego for a recommendation | CIS's description, rationale, audit or remediation text, copied or paraphrased |
-| The benchmark's name, version and recommendation number, as a reference | The benchmark PDFs, or notes derived from them |
+| The benchmark's name, version and recommendation number, as a reference in a rule's metadata | The benchmark PDFs, or notes derived from them |
 | A title in Nomos's own words | CIS's recommendation titles |
-| A link to CIS | Any claim of CIS certification or endorsement |
+| "CIS Benchmarks™" with its symbol, a link to CIS, and the disclaimer | Any rule set, package or feature named with a CIS mark; any claim of certification or endorsement |
 
-Two consequences. A deployment that wants CIS's own wording beside a
-finding fetches it under its own agreement with CIS and keeps it out of the
-repository. And the norm agent is not given CIS prose to draft from when its
-output is headed for the public rule set: a model's paraphrase of CIS text
-is still a derivative of it.
+Four consequences beyond the repository:
+
+- **Names.** Rule sets are named for what they check ("cloud-foundations",
+  "host-hardening") and carry the benchmark as a reference. Nothing is
+  called a CIS rule set, a CIS scan or a CIS score.
+- **No compliance level.** Nomos reports each norm's result and never a
+  figure such as "87% compliant with" a benchmark, in the product or in a
+  feed. That is the clause most easily broken by accident, and a roll-up of
+  findings by benchmark is exactly such a figure.
+- **CIS's wording stays inside.** A company that is a member may keep an
+  edited benchmark for its own use. In Nomos that is deployment
+  configuration, fetched under the company's own agreement, never
+  committed, and never labelled a CIS Benchmark.
+- **Agents.** The norm agent is not given CIS prose when its output is
+  headed for the public rule set: a paraphrase of CIS's text is the
+  derivative the terms forbid, whoever or whatever wrote it. For rules that
+  stay inside a member company it may read the benchmark, as a person
+  there may.
+
+Other open projects ship more than this (several carry CIS's titles and
+remediation text). Whether they hold agreements with CIS is not known, and
+their practice is not relied on here.
 
 **Published Rego worth adapting**, for a tool that evaluates live state:
 
