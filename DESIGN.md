@@ -1,6 +1,6 @@
 # Nomos — Inventory and Configuration Monitoring Design
 
-Status: draft v0.3 · 2026-12-01
+Status: draft v0.4 · 2026-12-02
 
 ## 1. Summary
 
@@ -31,8 +31,9 @@ ought to have, Nomos says what exists and whether it conforms, and
 Goals
 
 1. **Know what exists.** A current inventory of items across cloud and
-   Kubernetes, identity and SaaS, code and delivery, and hosts and network,
-   each with its sources and its owner.
+   Kubernetes, identity and SaaS, code and delivery, hosts and network, and
+   the records of people and process that controls rest on, each with its
+   sources and its owner.
 2. **Follow relationships.** Discovery proceeds along edges (this workload
    runs on that cluster, reads that database, is built from that repository,
    is owned by that team), and the edges are stored and queryable as
@@ -53,7 +54,7 @@ Goals
 Non-goals (for now)
 
 - Deciding what the company is obliged to do. That is Pallas's job. Nomos
-  holds technical expectations and checks them.
+  holds expectations that can be checked against a record, and checks them.
 - Quantifying risk. That is Aletheia's job. A finding has a severity given by
   its norm, not a price.
 - Being a provisioning tool. Nomos corrects deviations from a stated norm; it
@@ -108,6 +109,7 @@ Non-goals (for now)
 | **Identity link** | A recorded judgement that two source records are the same item, or are not. |
 | **View** | The reconciled current picture of an item, derived from all sources by precedence. |
 | **Norm** | An expectation: a declared item or fact, a shape rule, a path rule, or a prohibition. |
+| **Binding** | Which norms, taken together, show that one Pallas sub-control is in place for one kind of system. |
 | **Baseline** | A proposed norm derived from what has been observed to be usual. |
 | **Finding** | One disagreement between a norm and the view, for one item or set of items. |
 | **Waiver** | An approved, time-limited acceptance of one finding. |
@@ -281,6 +283,7 @@ address space.
 | Cloud and Kubernetes | AWS, GCP and Azure: asset and configuration APIs, audit trails; cluster APIs | contains, runs on, connects to, can access |
 | Identity and SaaS | Google Workspace, Okta and Entra: users, groups, applications, assignments, change logs | member of, can access, owns, manages |
 | Code and delivery | GitHub: repositories, teams, CODEOWNERS, Actions workflows and runs, Packages, artifact attestations, deployments and environments; SBOMs; IaC state | built from, deployed as, depends on, declares, owns |
+| People and process records | the HR system, the training platform, ticketing and change, records of meetings and sign-offs, Pallas's acknowledgement feed | meets, held for, approved by |
 | Hosts and network | osquery, through its fleet manager, as the primary source for endpoints and servers; device configuration; whatever scanners and flow tools already run | runs on, connects to, installed on, has custody of |
 
 Two notes on these.
@@ -383,7 +386,8 @@ is held as an identifier, a name, a team, a manager, and whether they are
 active; what matters is what they own or have custody of: code, services,
 devices. Accounts and entitlements are items in their own right, linked to
 the person they belong to. Nothing else about a person is attached to them:
-not where they are, not what their device does.
+not where they are, not what their device does. There is one narrow
+exception, for controls that are about people (6.7).
 
 An item with no owner on any path, and an item that belongs to no system, are
 findings from the first day. So is anything owned by, or in the custody of,
@@ -406,6 +410,37 @@ Immutability is a claim, so it is declared per kind and can itself be a
 norm: a kind treated as immutable must be one nothing can write to or log in
 to. An instance observed to differ from its template is promoted to an item
 and is a finding.
+
+### 6.7 Records of people and process
+
+Many controls are not about technology: that a person was screened before
+joining, completed a training, accepted a policy; that an access review was
+held and signed off; that a change was approved by someone other than its
+author. Pallas treats none of these as merely attested. Each is a fact in
+some system of record, and Nomos reads it as it reads any source, so that a
+sub-control about people is checked by machine like one about encryption.
+
+Two kinds of fact come from these sources, and they are held differently.
+
+- **About a person**, the exception to 6.5, kept as narrow as the check
+  needs: for each required item (a named training, a screening, an
+  acknowledgement of a document version), whether it is met and since when.
+  Nothing else: no scores, no content, no attempts, no history beyond the
+  current answer and its date. The collector drops the rest before anything
+  is written, as it drops secrets. Who may read these facts is bounded like
+  everything else: the person, their manager, and whoever owns the control.
+- **About a control**, which is not personal data in the same sense: that a
+  review of this system's access was held on a date, by whom, with what
+  outcome, and where the record lives. These are items of their own (a
+  review, a change record, a sign-off), related to the system or control
+  they were *held for*.
+
+Pallas's acknowledgement feed is one of these sources. "Everyone with
+production access has accepted the access policy" joins a fact from Pallas
+(who accepted which version) to facts from the directories (who has
+production access), which is the kind of join the graph is for.
+
+The products behind these sources are not yet named (16).
 
 ## 7. Normative inventory
 
@@ -464,11 +499,16 @@ reason.
 ### 7.3 Where norms come from
 
 - **People**, writing them or asking their agent to.
-- **Pallas.** An expected control for a system is not checkable as it stands.
-  A **binding** says which norms, taken together, show that a common control
-  is in place for a kind of system. Bindings are norms and are approved once;
-  after that each new expected control from the feed is checked automatically
-  wherever a binding exists, and reported as *unbound* where none does.
+- **Pallas.** Pallas keeps controls at two levels: a broad *common control*
+  that frameworks map to, and under it *sub-controls*, each one specific
+  thing that can be checked. What it expects of a system is a set of
+  sub-controls. A **binding** says which norms, taken together, show that one
+  sub-control is in place for one kind of system: "datastores are encrypted
+  with a company-managed key" binds to different norms for a managed
+  database, a bucket and a disk. Bindings are norms and are approved once per
+  sub-control and kind; after that every expected control in the feed is
+  checked automatically wherever a binding exists, and reported as *unbound*
+  where none does.
 - **Declarations**: infrastructure-as-code, cluster manifests, a device's
   intended configuration.
 - **Published benchmarks**, imported as rule sets and adopted, in whole or
@@ -683,10 +723,10 @@ response to events:
 | Role | Triggered by | Produces |
 |---|---|---|
 | **Discovery** | open leads; schedules; a new account or tenant | collector runs to make, in what scope |
-| **Coverage** | persistent unknowns; leads that will not resolve; items one source sees and another should; a schedule | what Nomos is not seeing and why; proposed new sources; proposed set-up of the tools that would see it (6.2) |
+| **Coverage** | persistent unknowns; sub-controls that cannot be bound for want of a source; leads that will not resolve; items one source sees and another should; a schedule | what Nomos is not seeing and why; proposed new sources; proposed set-up of the tools that would see it (6.2) |
 | **Interpretation** | unmapped kinds; unstructured configuration; items with no owner | schema mappings; inferred facts with evidence; proposed owners and system membership |
 | **Identity** | records that nearly match; views that look like two things | proposed same-as and not-same-as links |
-| **Norm** | a Pallas expected control with no binding; a benchmark release; a stable pattern in the facts; a disputed finding | draft norms, bindings and baselines, each with its what-if |
+| **Norm** | a Pallas sub-control with no binding for a kind of system it is expected of; a benchmark release; a stable pattern in the facts; a disputed finding | draft norms, bindings and baselines, each with its what-if |
 | **Triage** | new findings | grouping by cause; the likely change behind it; the owner; a plain explanation |
 | **Remediation** | a finding with no action taken | the action to apply and its parameters, or a prepared fix for a person |
 | **Collector author** | a source with no collector; a collector that has started failing | a collector, as code for review |
@@ -747,64 +787,130 @@ adapter on the reading side consumes it. Nomos is complete without them: its
 own norms, its own findings, its own owners.
 
 ```
-            expected controls (per system)
+            expected controls (per system and sub-control)
+            acknowledgements
    Pallas ────────────────────────────────► Nomos
-     ▲                                        │
-     │   catalog: systems, attributes, owners │
-     └────────────────────────────────────────┤
-                                              │ control results, findings,
-                                              ▼ inventory changes
-                                          Aletheia
+     ▲  │                                     │
+     │  │  catalog: systems, attributes,      │
+     ├──┼──────────── owners ─────────────────┤
+     │  │                                     │
+     │  │  control results                    │ control results, findings,
+     └──┼─────────────────────────────────────┤ inventory changes
+        │ expected controls                   ▼
+        └───────────────────────────────► Aletheia
 ```
+
+The key the three share is the pair *system* and *sub-control*. The system
+identifier is Nomos's, from the catalog; control identifiers are Pallas's.
+
+Each platform specifies the formats it publishes in a FEEDS.md in its own
+repository, and readers are written against those. Nomos's will cover the
+catalog, control results, findings and inventory changes. Every feed is a
+full snapshot plus a log of changes since any earlier point, both readable
+as of a past date.
 
 ### 11.1 To Pallas: the catalog
 
-Pallas assumes an outside catalog as its master list of systems and leaves
-"which catalog" open. Nomos publishes one: systems, their owners, and the
-attributes that decide applicability (kinds of data handled, hosting and
-serving jurisdictions, customer-facing, contains an AI system), each derived
-from facts with their provenance. Pallas wants an attribute confirmed by the
-system's owner the first time; in Nomos that is an owner's assertion, which
-is a source like any other and outranks inference.
+Pallas keeps no inventory and reads its list of systems from a catalog. Nomos
+publishes it: systems, their owners, and the attributes that decide
+applicability:
 
-### 11.2 From Pallas: expected controls
+- the kinds of data handled (personal, cardholder, health, financial
+  reporting);
+- the jurisdictions it serves and is hosted in;
+- whether it is customer-facing;
+- its criticality;
+- whether it contains or is an AI system;
+- the accountable owner.
 
-Nomos reads the expected-controls feed as a source of norms (7.3). Per system
-and common control it then knows one of: *conforms*, *deviates*, *unknown*,
-*excepted* (by Pallas), or *unbound* (no norm checks this control). Unbound
-is worth as much to Pallas as the rest: it is the list of expectations nobody
-is checking by machine.
+Three things about how they are published matter to the reader.
 
-### 11.3 To Aletheia and back to Pallas: results
+- **Each attribute carries its provenance**, and in particular whether the
+  system's owner has asserted it or Nomos inferred it from facts. Pallas
+  marks a scoping result that rests on an inferred attribute as provisional.
+  Some attributes can be observed (where it is hosted, whether it is
+  reachable from outside). Criticality cannot: it is the owner's assertion
+  or it is absent.
+- **Absent is not "no".** An attribute Nomos does not have is published as
+  absent, and Pallas leaves the system unscoped for the rules that need it.
+- **Corrections happen here.** A wrong attribute is fixed by the owner
+  asserting the right value in Nomos, which is a source like any other and
+  outranks inference. Pallas holds no competing copy.
 
-Nomos publishes, as a snapshot and a change log readable as of any date:
+A system that is retired stays in the feed, marked as retired.
 
-- **control results**, per system and common control: each evaluation is a
-  test with a pass or a fail and its date. Aletheia holds a control's
-  reliability as a belief updated by test results; these are observed
-  evidence in its terms, applied without judgement. Unknown is sent as
-  unknown and is not a pass.
+Pallas's scoping and derivation wait for this feed, and it is the only thing
+in Nomos they wait for. It needs systems, owners and asserted attributes,
+and none of the rest. Whether a minimal catalog is published early is open
+(16).
+
+### 11.2 From Pallas: expected controls and acknowledgements
+
+Nomos reads the expected-controls feed as a source of norms (7.3). Each
+record is one sub-control expected of one system, with the exception that
+covers it if there is one. For each, Nomos arrives at:
+
+| Result | Meaning |
+|---|---|
+| **Conforms** | every norm in the binding conforms on current facts |
+| **Deviates** | at least one does not |
+| **Unknown** | none deviates, and at least one could not be evaluated |
+| **Unbound** | no binding exists for this sub-control on this kind of system |
+
+A deviation covered by a Pallas exception is published as a deviation with
+the exception named. Rolling sub-controls up to a common control is Pallas's
+to do.
+
+Unbound is worth as much to Pallas as the rest: it is the list of
+expectations nobody is checking by machine. A sub-control stays unbound for
+one of two reasons, and Nomos says which. Either it is too vague to bind,
+which goes back to its owner in Pallas to be rewritten, or it needs a source
+Nomos does not read, which is a coverage gap here and the coverage agent's
+to pursue.
+
+The acknowledgement feed is read as a source of facts about people (6.7).
+
+### 11.3 To Pallas and Aletheia: results
+
+Nomos publishes:
+
+- **control results**, per system and sub-control, with what was observed,
+  when, and by which source. Pallas reads them to show whether what it
+  expects is met, to find its own gaps, and to cite in audit packages as
+  evidence that a control operated; they never change what Pallas expects.
+  Aletheia reads them as tests: each evaluation is a pass or a fail with its
+  date, which updates its belief in a control's reliability as observed
+  evidence. Unknown is sent as unknown and is not a pass.
 - **findings**, as signals for Aletheia's discovery and update agents;
 - **inventory changes** of the kind risk discovery looks for: a new external
   dependency, a new vendor tenant, a system that has started holding a new
   kind of data.
 
-The same results answer Pallas's open question about evidence of operation:
-an audit package can cite Nomos for what was observed, when, by what.
-
 Findings are also exported in OCSF, and control results as OSCAL assessment
 results, for tools outside the family.
 
-### 11.4 What this asks of the siblings
+### 11.4 What Pallas asked for
 
-- Pallas: a catalog adapter that reads Nomos's feed; optionally a reader for
-  control results.
-- Aletheia: a way to match Nomos's systems and controls to its scopes, risks
-  and controls, alongside the adapter Pallas's design already calls for.
+Pallas's design (its 8.5) asks four things of this one. All four are taken:
 
-Both are designed there. Nomos's organisation model is its own: people and
-teams as inventoried items. Matching it to Aletheia's scope tree is
-configuration on Aletheia's adapter.
+| Asked | Where |
+|---|---|
+| Bind and report per sub-control, not per common control | 7.3, 11.2, 11.3 |
+| Publish a system's criticality, asserted by its owner | 11.1 |
+| Read HR, training, ticketing and change, and records of meetings and sign-offs; per person, only whether a required item is met and since when | 6.7 |
+| Read the acknowledgement feed as a source | 6.7, 11.2 |
+
+### 11.5 What this asks of the siblings
+
+- Pallas: the catalog adapter and the reader for control results, both
+  already in its design.
+- Aletheia: a concept of an expected control, readers for Pallas's feed and
+  Nomos's, and a way to match systems and sub-controls to its scopes, risks
+  and controls.
+
+Nomos's organisation model is its own: people and teams as inventoried
+items. Neither sibling reads it. A system's owner travels with the catalog,
+and any further matching is configuration on the reader's adapter.
 
 ## 12. Record and architecture
 
@@ -886,15 +992,18 @@ All four domains are in the first version. This is the order they are built.
 2. **Norms and findings.** Rego evaluation over bounded inputs, three-valued
    results, finding lifecycle, ownership and routing, waivers, what-if. The
    CIS foundations benchmarks for the three clouds as the first norm set.
-3. **Identity and SaaS; code and delivery.** Google Workspace, Okta and
-   Entra; source hosting and delivery. The cross-domain relationships: who
+3. **Identity and SaaS; code and delivery; people and process records.**
+   Google Workspace, Okta and Entra; source hosting and delivery; the HR,
+   training and ticketing sources of 6.7, which are small and unlock every
+   sub-control that is not about technology. The cross-domain relationships: who
    owns and can change what, what is built from what. Declarations as a
    source; completeness norms.
 4. **Path rules.** The path built-ins over the projection.
 5. **Agents.** Discovery, Coverage, Interpretation, Identity and Triage;
    then Norm.
-6. **Feeds.** Catalog to Pallas, bindings from its expected controls, control
-   results to Aletheia, OCSF and OSCAL exports.
+6. **Feeds.** FEEDS.md; the catalog; bindings from sub-controls to norms;
+   control results per system and sub-control; the acknowledgement reader;
+   OCSF and OSCAL exports.
 7. **Hosts and network.** osquery for endpoints and servers, shared
    profiles, the operating-system benchmarks, custody. After the clouds
    because identity is hardest here and this is where the volume is.
@@ -908,7 +1017,12 @@ All four domains are in the first version. This is the order they are built.
 | Question | Decision |
 |---|---|
 | Scope of inventory | Cloud and Kubernetes; identity and SaaS; code and delivery; hosts and network. Domain-agnostic model |
-| Relationship to siblings | Nomos is the catalog Pallas reads, takes Pallas's expected controls as a source of norms, and publishes control results and findings Aletheia takes as evidence. Published feeds only; works alone |
+| Relationship to siblings | Nomos is the catalog Pallas reads, takes Pallas's expected controls as a source of norms, and publishes control results and findings that Pallas cites and Aletheia takes as evidence. Published feeds only; works alone |
+| Shared key | System and sub-control: Nomos's system identifier, Pallas's control identifiers |
+| Unit of control checking | Pallas's sub-control, bound to norms once per sub-control and kind of system; roll-up to common controls is Pallas's |
+| Catalog attributes | Data kinds, jurisdictions, customer-facing, criticality, AI, owner; each with whether it is asserted or inferred; absent is published as absent |
+| Non-technical controls | Checked from records like the rest: HR, training, ticketing and change, meetings and sign-offs, Pallas's acknowledgements |
+| Feed formats | Specified in a FEEDS.md in this repository |
 | Who changes norms | People decide; agents propose, including baselines drawn from observation |
 | Response to findings | Inform and route, and Nomos may remediate within approved classes of action |
 | Data model | Temporal quads: subject, predicate, object, graph, with valid and recorded time and per-fact provenance |
@@ -926,7 +1040,7 @@ All four domains are in the first version. This is the order they are built.
 | Probing | Nomos reads from tools that scan and does not scan. Agents may set such tools up with the approval of Nomos's owners |
 | First norms and actions | The CIS Benchmarks, and the reversible single-setting fixes they prescribe |
 | Short-lived items | Immutable: a log against the template, which is the item checked. Mutable: an item |
-| People | Held for ownership and custody of code, services and devices; accounts and entitlements are separate items; nothing else attached to a person |
+| People | Held for ownership and custody of code, services and devices; accounts and entitlements are separate items. The one addition: per person and required item, whether it is met and since when |
 | Deployment | One company, internal |
 
 | Enabling actions | By Nomos's owners, per action for the whole estate, in two steps: enabled, then automatic. Enabling by scope, on an agent's proposal and the scope owner's permission, is for later |
@@ -968,8 +1082,22 @@ never priced inside Nomos.
 9. **Severity.** Whether a norm's severity is set by its owner alone or can
    be informed by Aletheia: a deviation on a control that carries a large
    risk reduction matters more.
-10. **Pallas's catalog adapter and Aletheia's intake.** Both feeds need a
-    reader on the other side (11.4).
+10. **A catalog early.** Pallas's scoping waits on the catalog feed, which
+    sits in phase 6. Whether a minimal catalog (systems, owners, asserted
+    attributes) is published as soon as systems and ownership exist.
+11. **Who defines a system.** Systems are the key all three platforms share.
+    Whether they are declared by owners, derived by rule, proposed by agents,
+    or imported from a catalog the company already keeps.
+12. **Legal entities.** Pallas holds the company's legal entities and asks
+    whether the link from a system to the entity that operates it is kept
+    there or comes with the catalog.
+13. **Who approves a binding.** A binding lives in Nomos but says when a
+    Pallas sub-control counts as met.
+14. **People and process products.** The HR system, training platform,
+    ticketing system and records store in use, and who owns Nomos's access
+    to each.
+15. **Aletheia's intake.** Its readers and its concept of an expected control
+    are still to be designed there.
 
 ## 17. Prior art and what was taken from it
 
