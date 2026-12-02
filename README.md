@@ -48,6 +48,12 @@ uv run python -m nomos.loadtest.run --scale 0.01 --variant alike
 `--variant different` gives every host its own configuration; `--opa PATH`
 adds the rule-engine benchmark.
 
+The history test replays simulated change and checks reads of the past:
+
+```bash
+uv run python -m nomos.loadtest.history --scale 0.01 --days 60
+```
+
 ## Notice
 
 Nomos's rules may refer to recommendations in the CIS Benchmarks™ by

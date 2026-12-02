@@ -1146,7 +1146,9 @@ never priced inside Nomos.
 
 1. **Storage at this size.** A first load test (STACK 13.4) held 7 × 10^7
    facts in one PostgreSQL on a small machine, with a flat ingest rate and
-   reads under two milliseconds. Still open: 10^9, and a year of history.
+   reads under two milliseconds. A second (STACK 13.5) replayed a simulated
+   year of change: 8 GB of history, reads of the past in milliseconds and
+   none wrong. Still open: 10^9, real churn, and history of relationships.
 2. **The projection.** Nomos's own in-memory arrays were enough in the same
    test by a wide margin, on a synthetic graph shallower than a real one.
 3. **CIS's terms, for counsel.** Now read at first hand (STACK 7.6). The

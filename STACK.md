@@ -1,11 +1,11 @@
 # Nomos — Stack
 
-Status: draft v0.3 · 2026-12-02 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.4 · 2026-12-02 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Phase 1 has started: the fact store, the graph projection and the load test
 exist (sections 4, 6 and 13). Everything else is still to build. The choices
-marked *provisional* have now had a first test, reported in 13.4; they stay
+marked *provisional* have now had two tests, reported in 13.4 and 13.5; they stay
 provisional for what that test could not reach.
 
 ## 1. Decisions
@@ -173,7 +173,9 @@ hundred gigabytes, which one large PostgreSQL holds. What is not known:
 If the test fails on history, the fallback is already shaped by the
 partitioning: closed monthly partitions are written out as Parquet to the
 object store and read through an analytical engine, behind the same as-of
-interface. If it fails on current facts, the store is split by graph family,
+interface. The history test (13.5) did not need it: a simulated year added
+8 GB and left reads of the past in milliseconds. That holds for the churn
+the test assumed and no further. If it fails on current facts, the store is split by graph family,
 since observed graphs are written by collectors and read by the reconciler
 and almost nothing else. Neither changes the design.
 
@@ -612,9 +614,8 @@ What these do and do not show:
   This is not a test at 10^9. Scaled in proportion that would be about 140
   GB and under four hours for a first load by one writer, which is
   arithmetic and not a measurement.
-- **History is untested.** The run closed 8,237 facts. Reads as of a past
-  instant against thirteen months of real churn are the open half of 4.4,
-  and nothing here speaks to them.
+- **History** was not tested by this run, which closed 8,237 facts. It was
+  tested next: see 13.5.
 - **The projection** as plain arrays is enough at this size by a wide
   margin. The synthetic graph is shallow, though: most starts reach little,
   and the largest reach was about 5,000 items. Long chains and
@@ -636,10 +637,77 @@ What the test changed in the design: last-seen derived and not stored
 (4.1); a staging table per run, and no reliance on the planner (5); and the
 order of columns in the item indexes.
 
+### 13.5 History, 2026-12-02
+
+`python -m nomos.loadtest.history`. The full-size estate is loaded, then a
+simulated year of change is replayed as 2,920 differential runs, eight a
+day, on the same machine. A sample of every change is kept in a journal
+outside the store, and reads of the past are checked against it.
+
+The churn is an assumption, not a measurement:
+
+- 100,000 cloud resources a day each have one attribute changed, about
+  0.13% of all facts a day;
+- 5,000 resources have an attribute marked high-churn changed in every run.
+
+Only attributes of cloud resources change. Relationships, hosts, people and
+profiles stay as loaded, and nothing is created or removed.
+
+| | Result |
+|---|---|
+| Change replayed | 101.5 million assertions; 50.7 million facts closed |
+| Ingest of change | 24,800 assertions a second in the first month, 20,300 in the last; a day's change in about 14 seconds |
+| History after the year | 50.7 million rows, 8.1 GB: 117 bytes a row, 159 with indexes |
+| Current facts after the year | Same 74.4 million rows; 15.8 GB, up from 10.6 |
+| Reads of the past checked against the journal | 6,000; none wrong |
+| Read one item, now | median 1.4 ms, 99th percentile 2.3 ms |
+| Read one item, as of a day, a month, six and eleven months ago | medians 1.2 to 2.6 ms; 99th percentiles 1.7 to 5.0 ms |
+| Read one high-churn item, as of the same instants | medians 1.7 to 9.3 ms; 99th percentiles 4 to 51 ms, slowest for a day ago |
+| Every version of one high-churn fact (2,921 versions) | median 19 ms, 99th percentile 52 ms |
+| One scope of 5,001 items as of six months ago | 6.4 seconds, read one item at a time |
+| Thinning the seven months before 1 July | 31 seconds; 25.2 million rows to 19.7 million; history 8.1 GB to 7.0 GB |
+| State at 300 sampled midnights, before and after thinning | Identical |
+| Read one high-churn item as of eleven months ago, after thinning | 99th percentile 4.8 ms, from 24.5 ms |
+
+What these do and do not show:
+
+- **One PostgreSQL holds the year.** At this churn, thirteen months of full
+  history is under 9 GB beside 10 to 16 GB of current facts, and a read as
+  of any past instant costs about what a read of the present does. The
+  Parquet fallback in 4.4 is not needed here.
+- **It is the churn that was chosen.** History grows in proportion to
+  change. Ten times this churn would be about 80 GB a year, which is
+  arithmetic; whether reads hold there is not known. Open item 2 stands.
+- **Ingest of change slowed by about a fifth** over the year and then held
+  level from the sixth month. It is also a third of the bulk rate
+  throughout, because each run is small (35,000 assertions) and pays a
+  fixed cost. Neither matters at this volume. The cause of the slowing was
+  not isolated.
+- **Current facts grew by half with no more rows.** Most of the growth is
+  in indexes (4.3 GB to 7.9 GB). The test compresses a year of updates into
+  eighty minutes, so autovacuum had far less time than it would have; that
+  is the likely cause, and it was not confirmed. It needs a look before it
+  is dismissed.
+- **Thinning is correct here and saves little.** It removed six of every
+  eight versions a day of the high-churn facts and left every midnight
+  state as it was. It keeps two a day and not one when a change lands
+  exactly on midnight, as every one did in this test. High-churn facts were
+  29% of history here, so the saving was 13% of its size. What it saves on
+  a real estate depends on which predicates are marked, which is open
+  item 2 again. Its exemption for facts that a finding cites is not built.
+- **A scope as of a past instant has no set-wise read.** Six seconds for
+  five thousand items is the item read in a loop. An audit of a large
+  scope needs one query, not five thousand.
+- **Not covered:** history of relationships, and so the projection as of a
+  past instant; items appearing and disappearing; recorded time differing
+  from valid time (late or corrected observations); readers during writes;
+  10^9 facts.
+
 ## 14. Open
 
-1. **History at volume.** The next load test: a year of simulated churn,
-   then reads as of past instants, and thinning. It decides 4.4.
+1. **History beyond this test** (13.5). The growth of current facts under
+   update; a set-wise read of a scope as of a past instant; history of
+   relationships; the citation exemption in thinning.
 2. **Churn.** No estimate of write rate is worth anything until a real
    source has been read for a month.
 3. **Host similarity.** Decides what profiles save (4.2).
