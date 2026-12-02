@@ -79,6 +79,12 @@ BEGIN
         EXECUTE format(
             'CREATE TABLE IF NOT EXISTS fact_current_%s PARTITION OF fact_current
              FOR VALUES WITH (MODULUS 16, REMAINDER %s)', i, i);
+        -- A change deletes one row and inserts its neighbour. Unless the dead
+        -- entry is cleared first the insert splits a full index page, and the
+        -- default threshold (a fifth of the table dead) is months of change
+        -- away (STACK 13.6).
+        EXECUTE format(
+            'ALTER TABLE fact_current_%s SET (autovacuum_vacuum_scale_factor = 0.01)', i);
     END LOOP;
 END $$;
 

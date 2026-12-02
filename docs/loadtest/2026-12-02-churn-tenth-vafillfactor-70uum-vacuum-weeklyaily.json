@@ -1,0 +1,228 @@
+{
+  "vacuum_days": 1,
+  "fillfactor": 0,
+  "scale": 0.1,
+  "days": 365,
+  "runs_per_day": 8,
+  "ordinary_changes_per_day": 10000,
+  "hot_items": 500,
+  "hot_changes_per_day": 4000,
+  "started": "2026-12-02T11:26:44.916630+00:00",
+  "base_load": {
+    "runs": 106,
+    "staged": 7437100,
+    "opened": 7431824,
+    "closed": 0,
+    "generate_s": 2.3,
+    "stage_s": 33.6,
+    "apply_s": 193.5,
+    "assertions_per_s": 32758,
+    "wall_s": 229.4
+  },
+  "counts_base": {
+    "item": 556068,
+    "fact_current": 7431824,
+    "fact_history": 0,
+    "dict_value": 1084870,
+    "profile": 0,
+    "profile_member": 0
+  },
+  "sizes_base": {
+    "dict_graph": {
+      "total_bytes": 81920,
+      "heap_bytes": 8192
+    },
+    "dict_predicate": {
+      "total_bytes": 81920,
+      "heap_bytes": 8192
+    },
+    "dict_value": {
+      "total_bytes": 151642112,
+      "heap_bytes": 66961408
+    },
+    "fact_current": {
+      "total_bytes": 1061052416,
+      "heap_bytes": 627712000
+    },
+    "fact_history": {
+      "total_bytes": 8192,
+      "heap_bytes": 0
+    },
+    "item": {
+      "total_bytes": 95117312,
+      "heap_bytes": 48668672
+    },
+    "profile": {
+      "total_bytes": 16384,
+      "heap_bytes": 0
+    },
+    "profile_member": {
+      "total_bytes": 16384,
+      "heap_bytes": 0
+    },
+    "run": {
+      "total_bytes": 73728,
+      "heap_bytes": 16384
+    },
+    "scope_seen": {
+      "total_bytes": 65536,
+      "heap_bytes": 8192
+    },
+    "stage": {
+      "total_bytes": 16384,
+      "heap_bytes": 0
+    }
+  },
+  "churn_by_month": {
+    "2026-01": {
+      "assertions": 862016,
+      "closed": 431008,
+      "seconds": 61.1,
+      "fact_current_heap_bytes": 628957184,
+      "fact_current_index_bytes": 433364992,
+      "assertions_per_s": 14097
+    },
+    "2026-02": {
+      "assertions": 778446,
+      "closed": 389223,
+      "seconds": 63.0,
+      "fact_current_heap_bytes": null,
+      "assertions_per_s": 12347
+    },
+    "2026-03": {
+      "assertions": 861834,
+      "closed": 430917,
+      "seconds": 51.8,
+      "fact_current_heap_bytes": 628981760,
+      "fact_current_index_bytes": 433364992,
+      "assertions_per_s": 16647
+    },
+    "2026-04": {
+      "assertions": 833864,
+      "closed": 416932,
+      "seconds": 47.4,
+      "fact_current_heap_bytes": 628981760,
+      "fact_current_index_bytes": 433364992,
+      "assertions_per_s": 17594
+    },
+    "2026-05": {
+      "assertions": 861850,
+      "closed": 430925,
+      "seconds": 42.9,
+      "fact_current_heap_bytes": 629022720,
+      "fact_current_index_bytes": 433364992,
+      "assertions_per_s": 20082
+    },
+    "2026-06": {
+      "assertions": 834000,
+      "closed": 417000,
+      "seconds": 32.4,
+      "fact_current_heap_bytes": 629997568,
+      "fact_current_index_bytes": 437395456,
+      "assertions_per_s": 25763
+    },
+    "2026-07": {
+      "assertions": 861924,
+      "closed": 430962,
+      "seconds": 30.9,
+      "fact_current_heap_bytes": 629997568,
+      "fact_current_index_bytes": 437395456,
+      "assertions_per_s": 27932
+    },
+    "2026-08": {
+      "assertions": 861920,
+      "closed": 430960,
+      "seconds": 26.6,
+      "fact_current_heap_bytes": 629997568,
+      "fact_current_index_bytes": 437395456,
+      "assertions_per_s": 32408
+    },
+    "2026-09": {
+      "assertions": 834004,
+      "closed": 417002,
+      "seconds": 23.4,
+      "fact_current_heap_bytes": 629997568,
+      "fact_current_index_bytes": 437395456,
+      "assertions_per_s": 35596
+    },
+    "2026-10": {
+      "assertions": 861930,
+      "closed": 430965,
+      "seconds": 23.1,
+      "fact_current_heap_bytes": 629997568,
+      "fact_current_index_bytes": 437395456,
+      "assertions_per_s": 37273
+    },
+    "2026-11": {
+      "assertions": 833936,
+      "closed": 416968,
+      "seconds": 22.0,
+      "fact_current_heap_bytes": 629997568,
+      "fact_current_index_bytes": 437395456,
+      "assertions_per_s": 37882
+    },
+    "2026-12": {
+      "assertions": 861702,
+      "closed": 430851,
+      "seconds": 22.8,
+      "fact_current_heap_bytes": 629997568,
+      "fact_current_index_bytes": 437395456,
+      "assertions_per_s": 37827
+    }
+  },
+  "counts_after_year": {
+    "item": 556068,
+    "fact_current": 7431824,
+    "fact_history": 5073713,
+    "dict_value": 1383215,
+    "profile": 0,
+    "profile_member": 0
+  },
+  "sizes_after_year": {
+    "dict_graph": {
+      "total_bytes": 81920,
+      "heap_bytes": 8192
+    },
+    "dict_predicate": {
+      "total_bytes": 81920,
+      "heap_bytes": 8192
+    },
+    "dict_value": {
+      "total_bytes": 186712064,
+      "heap_bytes": 81616896
+    },
+    "fact_current": {
+      "total_bytes": 1067393024,
+      "heap_bytes": 629997568
+    },
+    "fact_history": {
+      "total_bytes": 809426944,
+      "heap_bytes": 593829888
+    },
+    "item": {
+      "total_bytes": 95117312,
+      "heap_bytes": 48668672
+    },
+    "profile": {
+      "total_bytes": 16384,
+      "heap_bytes": 0
+    },
+    "profile_member": {
+      "total_bytes": 16384,
+      "heap_bytes": 0
+    },
+    "run": {
+      "total_bytes": 491520,
+      "heap_bytes": 360448
+    },
+    "scope_seen": {
+      "total_bytes": 65536,
+      "heap_bytes": 8192
+    },
+    "stage": {
+      "total_bytes": 16384,
+      "heap_bytes": 0
+    }
+  },
+  "finished": "2026-12-02T11:44:23.757752+00:00"
+}

@@ -1,11 +1,11 @@
 # Nomos — Stack
 
-Status: draft v0.4 · 2026-12-02 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.5 · 2026-12-02 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Phase 1 has started: the fact store, the graph projection and the load test
 exist (sections 4, 6 and 13). Everything else is still to build. The choices
-marked *provisional* have now had two tests, reported in 13.4 and 13.5; they stay
+marked *provisional* have now had two tests, reported in 13.4 to 13.6; they stay
 provisional for what that test could not reach.
 
 ## 1. Decisions
@@ -684,10 +684,8 @@ What these do and do not show:
   fixed cost. Neither matters at this volume. The cause of the slowing was
   not isolated.
 - **Current facts grew by half with no more rows.** Most of the growth is
-  in indexes (4.3 GB to 7.9 GB). The test compresses a year of updates into
-  eighty minutes, so autovacuum had far less time than it would have; that
-  is the likely cause, and it was not confirmed. It needs a look before it
-  is dismissed.
+  in indexes (4.3 GB to 7.9 GB). The cause was found afterwards and is in
+  13.6; it was not the speed of the replay.
 - **Thinning is correct here and saves little.** It removed six of every
   eight versions a day of the high-churn facts and left every midnight
   state as it was. It keeps two a day and not one when a change lands
@@ -695,19 +693,70 @@ What these do and do not show:
   29% of history here, so the saving was 13% of its size. What it saves on
   a real estate depends on which predicates are marked, which is open
   item 2 again. Its exemption for facts that a finding cites is not built.
-- **A scope as of a past instant has no set-wise read.** Six seconds for
-  five thousand items is the item read in a loop. An audit of a large
-  scope needs one query, not five thousand.
+- **A scope as of a past instant had no set-wise read.** Six seconds for
+  five thousand items is the item read in a loop. One was written
+  afterwards (13.6).
 - **Not covered:** history of relationships, and so the projection as of a
   past instant; items appearing and disappearing; recorded time differing
   from valid time (late or corrected observations); readers during writes;
   10^9 facts.
 
+### 13.6 Two things followed up, 2026-12-02
+
+**Why current facts grew.** After the bulk load the pages of the primary
+key were 90% full; after the year they were 52% full. A change removes one
+row and inserts its neighbour in the index. The removed entry stays until a
+vacuum clears it, so the insert finds a full page and splits it. Rebuilding
+one partition's index took it from 419 MB back to 219 MB. The default
+autovacuum threshold is a fifth of a table dead, which at this churn is
+about five months of change, so a slower replay would have grown the same
+way.
+
+Four replays of the year at one tenth of full size, current facts at the
+start and at the end:
+
+| | Table | Indexes |
+|---|---|---|
+| At load | 599 MB | 413 MB |
+| As it was | 755 MB | 780 MB |
+| Vacuum every simulated day | 601 MB | 417 MB |
+| Vacuum every simulated week | 607 MB | 417 MB |
+| Index pages left 30% empty at load, no vacuum | 781 MB | 608 MB, from 517 |
+
+Left alone, the growth slows through the year but had not stopped by its
+end. A weekly vacuum holds current facts within about 1% of their loaded
+size. Leaving room in the pages only starts larger and grows more slowly.
+
+The schema now sets the threshold for current facts to 1% dead, which at
+this churn is about a week. That setting itself has not been tested: the
+replays called vacuum directly, because a year replayed in ten minutes
+gives autovacuum's own timer no chance to act. The four ran at once, so
+their ingest rates mean nothing and are not reported.
+
+**A scope read in one query.** `Store.scope_facts` returns every fact of
+every item of a scope, now or as of a past instant. On the full-size store
+after the year, for 40 scopes of 5,001 items and 65,000 facts each:
+
+| | Median | Slowest |
+|---|---|---|
+| Now | 0.26 s | 0.32 s |
+| As of a day ago | 0.32 s | 0.40 s |
+| As of six months ago | 0.29 s | 0.38 s |
+| As of eleven months ago | 0.29 s | 0.34 s |
+
+Against 6.4 seconds item by item. It agreed with the item reads for all
+5,001 items of one scope as of six months ago, and a property test holds
+the two together. The first version took 1.4 seconds: the planner scanned
+every item to find the scope's, compiled the plan, and looked every object
+up in both the item and the value tables. All three are now taken out of
+its hands, as section 5 says they should be. An item is taken to be in the
+scope it is in now; an item that has moved scope is read under the new one.
+
 ## 14. Open
 
-1. **History beyond this test** (13.5). The growth of current facts under
-   update; a set-wise read of a scope as of a past instant; history of
-   relationships; the citation exemption in thinning.
+1. **History beyond this test** (13.5, 13.6). The 1% vacuum threshold
+   under real pacing; history of relationships; items that move scope; the
+   citation exemption in thinning.
 2. **Churn.** No estimate of write rate is worth anything until a real
    source has been read for a month.
 3. **Host similarity.** Decides what profiles save (4.2).

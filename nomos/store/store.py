@@ -409,15 +409,22 @@ class Store:
         belong to the scope it is in now; items with no fact at the instant
         are left out.
         """
-        select = (
-            "SELECT i.key, dp.name, f.o_is_item, coalesce(oi.key, dv.v), f.valid_from "
-            "FROM item i JOIN {src} f ON f.s = i.id "
-            "JOIN dict_predicate dp ON dp.id = f.p "
-            "LEFT JOIN item oi ON f.o_is_item AND oi.id = f.o "
-            "LEFT JOIN dict_value dv ON NOT f.o_is_item AND dv.id = f.o "
-            "WHERE i.scope = %(scope)s AND i.g = %(g)s"
+        g = self.graph(graph)
+        items = dict(
+            self.conn.execute(
+                "SELECT id, key FROM item WHERE scope = %s AND g = %s", (scope, g)
+            ).fetchall()
         )
-        args: dict = {"scope": scope, "g": self.graph(graph)}
+        # The object is looked up in one table or the other, never both.
+        select = (
+            "SELECT f.s, dp.name, f.o_is_item, coalesce(oi.key, dv.v), f.valid_from "
+            "FROM unnest(%(ids)s::bigint[]) AS i(id) JOIN {src} f ON f.s = i.id "
+            "JOIN dict_predicate dp ON dp.id = f.p "
+            "LEFT JOIN item oi ON oi.id = CASE WHEN f.o_is_item THEN f.o END "
+            "LEFT JOIN dict_value dv ON dv.id = CASE WHEN NOT f.o_is_item THEN f.o END "
+            "WHERE true"
+        )
+        args: dict = {"ids": list(items)}
         if valid_at is None and known_at is None:
             q = select.format(src="fact_current")
         else:
@@ -435,11 +442,18 @@ class Store:
         out: dict[str, list[Fact]] = {}
         with self.conn.transaction():
             # One index probe per item, whatever the planner thinks of a
-            # store that is being filled (STACK 5).
-            for off in ("enable_seqscan", "enable_hashjoin", "enable_mergejoin"):
-                self.conn.execute(f"SET LOCAL {off} = off")
-            for key, *fact in self.conn.execute(q, args):
-                out.setdefault(key, []).append(Fact(*fact))
+            # store that is being filled (STACK 5). Compiling the plan costs
+            # more than running it.
+            for setting in (
+                "enable_seqscan = off",
+                "enable_hashjoin = off",
+                "enable_mergejoin = off",
+                "max_parallel_workers_per_gather = 0",
+                "jit = off",
+            ):
+                self.conn.execute(f"SET LOCAL {setting}")
+            for s, *fact in self.conn.execute(q, args):
+                out.setdefault(items[s], []).append(Fact(*fact))
         for facts in out.values():
             facts.sort()
         return out
