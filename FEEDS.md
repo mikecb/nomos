@@ -1,6 +1,6 @@
 # Nomos — Feeds
 
-Status: draft v0.4 · 2026-12-02 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.5 · 2026-12-02 · companion to [DESIGN.md](DESIGN.md) and
 [STACK.md](STACK.md)
 
 This file specifies what Nomos publishes, so that readers can be written
@@ -104,7 +104,9 @@ The nine rules of the convention, as they hold here.
 Four things follow from Nomos's own design and add to these.
 
 - **One cursor for all feeds.** Every line in every feed takes its cursor
-  from one sequence, Nomos's ledger. Readers may rely on this. A cursor from
+  from one sequence, Nomos's ledger. Readers may rely on this. The
+  convention leaves it to each publisher whether to guarantee one order
+  across its feeds and asks that its FEEDS.md say so; Nomos does. A cursor from
   one feed can be compared with a cursor from another to tell which change
   came first, and can be given to another feed's changes endpoint. The
   trailer of a snapshot of one feed names a point at which a snapshot of
@@ -126,9 +128,19 @@ Four things follow from Nomos's own design and add to these.
 | Finding | `fnd_…` | Nomos | For the life of the finding; a recurrence after closing is a new finding that names the old |
 | Norm, binding | `nrm_…`, `bnd_…`, each with a version number | Nomos | The id for ever; the version rises on each change |
 | Item | `itm_…` | Nomos | Until an identity link is undone, which is published as a change |
-| Person | the subject identifier and verified email from the company directory | the directory | As the directory says |
+| Person | `per_` and an opaque suffix, with the person's verified email beside it | Nomos | For ever, through a change of name, email or directory |
 
 The key the three platforms share is the pair of system and sub-control.
+
+**People.** No one directory identifies a person. Google Workspace, Okta
+and Entra each hold an account for the same person, and Nomos links the
+three to one person by its identity rules (DESIGN 6.3), as it links any
+records of one thing. The `per_` identifier is that person's, and is
+published wherever a feed names an owner or approver, with their verified
+primary email. A sibling that keeps its own organisation model matches on
+the email the first time and may keep the `per_` identifier after that; the
+identifier is what survives a change of email. Where Pallas's feeds name a
+person, Nomos matches the other way, by email, to its own person.
 
 ### 2.5 People
 
@@ -151,7 +163,7 @@ confirmed are not published.
    "status": "active",
    "confirmed_at": "2026-11-20T15:02:11Z",
    "retired_at": null,
-   "owner": {"subject": "00u1a2b3c4", "email": "owner@example.com",
+   "owner": {"person": "per_01JD4T9W2M", "email": "owner@example.com",
              "basis": "asserted", "since": "2026-11-20T15:02:11Z"},
    "attributes": {
      "data_kinds": {"value": ["personal", "cardholder"], "basis": "asserted",
@@ -193,7 +205,7 @@ Attributes:
 | `hosted_in` | Set of ISO 3166-1 alpha-2 codes |
 | `serves` | Set of ISO 3166-1 alpha-2 codes |
 | `customer_facing` | Boolean |
-| `criticality` | One of `tier_1`, `tier_2`, `tier_3`; `tier_1` is the most critical |
+| `criticality` | One of `tier_1`, `tier_2`, `tier_3`; `tier_1` is the most critical. What each tier means is defined by Pallas's governance function, not here: Nomos publishes the tier an owner chose against those definitions |
 | `contains_ai` | Boolean. Whether the system contains or is an AI system, and nothing more: its role and class under the EU AI Act are legal judgements, held in Pallas |
 
 Basis:
@@ -430,15 +442,17 @@ in Pallas's own graph, with a run and coverage like any other (STACK 5).
 **Acknowledgements.** Pallas describes this feed as who is required to have
 accepted what, and whether they have. That is already the narrow shape
 DESIGN 6.7 allows, and Nomos keeps no more of it: per person and required
-document, whether the current version is accepted and since when. The
-person is identified as in 2.4.
+document, whether the current version is accepted and since when. Pallas
+names the person from its own organisation model; Nomos matches them to its
+own person by verified email (2.4).
 
 ## 9. Open
 
-1. **Matching people.** Directory subject and verified email are published
-   for owners. With three directories, which one is the subject of record.
-   Until that is decided, verified email is the only identifier a reader
-   should match on.
-2. **What each tier means.** Three tiers are fixed; the definition of each
-   (what makes a system tier 1) is for Pallas's governance function, since
-   scoping rules test it.
+1. **Where tier definitions are read from.** Pallas's governance function
+   defines the three tiers. Nomos has to show those definitions to an owner
+   at the moment they assert one. Until a Pallas feed carries them they are
+   configuration in Nomos, copied by hand, which can drift.
+2. **Email as the join.** Matching people between siblings rests on verified
+   primary email the first time. A person with different primary addresses
+   in different directories needs the identity rules to have linked them
+   first.

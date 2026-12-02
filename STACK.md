@@ -381,7 +381,8 @@ three platforms can share a runner.
 - The MCP server, web view and feeds are OAuth resource servers behind the
   company identity provider, validated as in Aletheia: discovery from the
   issuer, asymmetric signatures, audience, expiry.
-- A principal is matched to a person item through the directory. What they
+- A principal is matched to a person item through whichever directory
+  account signed them in, all of which are linked to the one person. What they
   may read follows ownership and custody paths in the graph, plus what those
   items depend on, and is decided in the authority module, never in a tool.
 - Facts about a person (DESIGN 6.7) are readable by that person, their

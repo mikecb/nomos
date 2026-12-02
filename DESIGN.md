@@ -1,6 +1,6 @@
 # Nomos — Inventory and Configuration Monitoring Design
 
-Status: draft v0.9 · 2026-12-02 · see also [STACK.md](STACK.md) and
+Status: draft v0.10 · 2026-12-02 · see also [STACK.md](STACK.md) and
 [FEEDS.md](FEEDS.md)
 
 ## 1. Summary
@@ -402,8 +402,13 @@ budget and is in one person's hands; a service is owned by a team and has
 someone on call. *Has custody of* names who holds or operates the thing now,
 and is the faster route for a finding that needs a hand on the device.
 
-People are in the inventory for accountability, not as its subject. A person
-is held as an identifier, a name, a team, a manager, and whether they are
+People are in the inventory for accountability, not as its subject. No one
+directory is the record of who a person is: Google Workspace, Okta and Entra
+each hold an account, and Nomos links them to one person by the identity
+rules of 6.3, as it links any records of one thing. The person has Nomos's
+own permanent identifier, which survives a change of name, email or
+directory, and is what the feeds publish. A person
+is held as that identifier, a name, a verified email, a team, a manager, and whether they are
 active; what matters is what they own or have custody of: code, services,
 devices. Accounts and entitlements are items in their own right, linked to
 the person they belong to. Nothing else about a person is attached to them:
@@ -544,7 +549,7 @@ reason.
   sub-control and kind, by the owner of the control in Pallas, who answers
   for whether those checks really show it is in place. Nomos's part is to
   refuse a binding whose norms cannot be evaluated. The owner is named in
-  the feed and matched to a person in Nomos through the directory. After
+  the feed and matched to a person in Nomos by verified email. After
   that every expected control in the feed is
   checked automatically wherever a binding exists, and reported as *unbound*
   where none does.
@@ -865,7 +870,9 @@ applicability:
   reporting);
 - the jurisdictions it serves and is hosted in;
 - whether it is customer-facing;
-- its criticality, as one of three tiers;
+- its criticality, as one of three tiers. What each tier means is defined
+  by Pallas's governance function, since laws turn on it; Nomos shows those
+  definitions to an owner asserting a tier and stores only the tier;
 - whether it contains or is an AI system (its role under the EU AI Act is a
   legal judgement and stays in Pallas);
 - the accountable owner.
@@ -1090,7 +1097,8 @@ All four domains are in the first version. This is the order they are built.
 | Feed formats | The siblings' shared convention for the carrier; Nomos's records specified in [FEEDS.md](FEEDS.md) |
 | Counting control tests | Aletheia derives its own count from control results; Nomos publishes none, and suggests a week as the unit |
 | Cursors | One order across all of Nomos's feeds, which readers may rely on |
-| Criticality | Three tiers, owner-asserted |
+| Criticality | Three tiers, owner-asserted, against definitions set by Pallas's governance function |
+| Identifying a person | Nomos's own permanent person identifier, with the three directories' accounts linked to it; siblings match on verified email |
 | Partly bound sub-controls | A distinct result, partial; never a pass; ranked between unknown and conforms |
 | AI attributes | Nomos publishes only whether a system contains an AI system; its EU AI Act role is Pallas's |
 | Catalog timing | Published in phase 2, thin, so that Pallas need not wait |
@@ -1154,10 +1162,7 @@ never priced inside Nomos.
    raise a base severity, and who sets that.
 8. **Unconfirmed systems.** How long a candidate system may wait for an owner
    before it is escalated, and to whom when no likely owner can be found.
-9. **Subject of record.** With Google Workspace, Okta and Entra all in use,
-   which directory identifies a person. Until decided, feeds match people
-   on verified email.
-10. **Aletheia's intake.** Its readers and its concept of an expected control
+9. **Aletheia's intake.** Its readers and its concept of an expected control
    are still to be designed there.
 
 ## 17. Prior art and what was taken from it
