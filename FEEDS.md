@@ -1,6 +1,6 @@
 # Nomos — Feeds
 
-Status: draft v0.1 · 2026-12-02 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.2 · 2026-12-02 · companion to [DESIGN.md](DESIGN.md) and
 [STACK.md](STACK.md)
 
 This file specifies what Nomos publishes, so that readers can be written
@@ -17,7 +17,7 @@ draft: it can change freely until the first reader is written.
 |---|---|---|
 | `catalog` | system | Pallas, Aletheia |
 | `control-results` | system and sub-control | Pallas, Aletheia |
-| `control-tests` | system, sub-control and day | Aletheia |
+| `control-tests` | system, sub-control and week | Aletheia |
 | `findings` | finding | Aletheia; other tools through the OCSF export |
 | `inventory-changes` | event | Aletheia, Pallas |
 
@@ -127,7 +127,7 @@ confirmed are not published.
      "serves": {"value": null, "basis": "absent"},
      "customer_facing": {"value": true, "basis": "inferred",
                          "sources": ["aws"], "since": "2026-11-28T06:40:00Z"},
-     "criticality": {"value": "critical", "basis": "asserted",
+     "criticality": {"value": "tier_1", "basis": "asserted",
                      "by": "owner@example.com", "since": "2026-11-20T15:02:11Z"},
      "contains_ai": {"value": false, "basis": "asserted",
                      "by": "owner@example.com", "since": "2026-11-20T15:02:11Z"}
@@ -159,8 +159,8 @@ Attributes:
 | `hosted_in` | Set of ISO 3166-1 alpha-2 codes |
 | `serves` | Set of ISO 3166-1 alpha-2 codes |
 | `customer_facing` | Boolean |
-| `criticality` | One of `critical`, `high`, `medium`, `low` |
-| `contains_ai` | Boolean |
+| `criticality` | One of `tier_1`, `tier_2`, `tier_3`; `tier_1` is the most critical |
+| `contains_ai` | Boolean. Whether the system contains or is an AI system, and nothing more: its role and class under the EU AI Act are legal judgements, held in Pallas |
 
 Basis:
 
@@ -217,11 +217,16 @@ It is the current answer; the history is the change log.
 | `conforms` | Every norm in every applicable binding conforms on current, covered facts |
 | `deviates` | At least one does not |
 | `unknown` | None deviates, and at least one could not be evaluated. Never a pass |
-| `unbound` | The system contains a class the sub-control is relevant to and no binding exists for it, or no binding exists at all |
+| `partial` | Every binding that exists conforms, and the system contains a class the sub-control is relevant to for which no binding exists. Never a pass |
+| `unbound` | No binding exists for any class in the system |
 
-Where some classes are bound and others are not, the result is taken from
-the bound ones if any of them deviates, and is otherwise `unbound`: a
-control checked on half of a system is not known to be met.
+They are tested in that order of precedence: a deviation anywhere is
+`deviates` whatever else is missing; then `unknown`; then `partial`.
+`partial` is separate from `unbound` so that a control checked on a
+system's databases and not yet on its disks can be told from one nobody
+checks at all, and separate from `unknown` so that "no check written" is
+not confused with "could not see". The `bindings` list shows which classes
+are covered, and `unbound_classes` names the ones that are not.
 
 A sub-control about people publishes counts in `coverage` and no finding
 that names a person.
@@ -233,33 +238,43 @@ times a day or not for a year. Neither is a count of tests. Aletheia updates
 a control's reliability from tests passed and failed, and needs a rate that
 does not depend on how often Nomos happens to evaluate.
 
-So Nomos publishes one verdict per system, sub-control and day (UTC):
+So Nomos publishes one verdict per system, sub-control and week. A week is
+an ISO 8601 week in UTC, Monday to Sunday.
+
+A week and not a day because consecutive days are barely independent: a
+control that held on Tuesday will nearly always hold on Wednesday, and
+counting both as evidence would make Aletheia surer of a control than
+anything observed justifies. A week is still an approximation of an
+independent test, and a deliberately slow one.
 
 ```json
 {"feed": "control-tests", "v": 1, "seq": 77120, "op": "upsert",
- "recorded_at": "2026-12-03T00:10:00Z", "effective_at": "2026-12-02T00:00:00Z",
+ "recorded_at": "2026-12-07T00:10:00Z", "effective_at": "2026-11-30T00:00:00Z",
  "key": {"system": "sys_01JE6Z3K8Q", "sub_control": "CC-ENC-01.2",
-         "day": "2026-12-02"},
+         "week": "2026-W49"},
  "record": {"verdict": "fail", "deviating_seconds": 50489,
-            "unknown_seconds": 0, "excepted": true}}
+            "unknown_seconds": 0, "partial_seconds": 0, "excepted": true}}
 ```
 
-| `verdict` | Condition |
-|---|---|
-| `pass` | conformed for the whole day |
-| `fail` | deviated at any time in the day |
-| `unknown` | neither: unknown or unbound for some of the day and never deviating |
+| `verdict` | Condition | As a test |
+|---|---|---|
+| `pass` | conformed for the whole week | a test passed |
+| `fail` | deviated at any time in the week | a test failed |
+| `partial` | never deviated; `partial` for some of the week | not a test of the whole control; the reader decides whether to count it at all |
+| `unknown` | never deviated; unknown or unbound for some of the week | not a test; updates nothing |
 
-`deviating_seconds` lets a reader that wants a finer measure have one.
-`excepted` says a Pallas exception covered the day; it is still a fail. An
-`unknown` day is not a test and should update nothing.
+The seconds let a reader that wants a finer measure have one. `excepted`
+says a Pallas exception covered the week or part of it; it is still a fail.
 
-A day is published once it has ended. If a later correction changes it (an
-identity link undone, a source's late data), the record is published again
-with the same key, and a reader replays as it would any correction.
+A week is published once it has ended. A sub-control that became expected
+part-way through a week gets its first verdict for the first full week. If
+a later correction changes a week (an identity link undone, a source's late
+data), the record is published again with the same key, and a reader
+replays as it would any correction.
 
-One test a day is a choice, and the reader's to weigh: successive days are
-not independent observations of a control.
+A weekly verdict is slow to show that a control has broken. That is what
+`control-results` and `findings` are for: they change at once, and Aletheia
+reads them as signals. The verdict is only the unit for counting.
 
 ## 6. `findings`
 
@@ -278,7 +293,7 @@ One record per finding, at every change of state.
             "title": "Datastores are encrypted with a company-managed key",
             "origin": "cis"},
    "severity": {"base": "high", "effective": "critical",
-                "raised_for": ["outside_obligation", "critical_system"]},
+                "raised_for": ["outside_obligation", "tier_1_system"]},
    "system": "sys_01JE6Z3K8Q",
    "items": [{"item": "itm_5TQ0", "class": "Datastore", "type": "aws_rds_instance"}],
    "sub_controls": ["CC-ENC-01.2"],
@@ -381,18 +396,15 @@ same manner as section 2 if Pallas chooses it.
 
 ## 10. Open
 
-1. **Criticality scale.** Four levels are proposed here. Pallas scopes on
-   criticality and should agree the set.
-2. **AI attributes.** Nomos publishes whether a system contains an AI
-   system. Its role under the EU AI Act is a legal judgement and is assumed
-   to be Pallas's to hold, like legal entities.
-3. **One test a day.** Whether a daily verdict is the right unit for
-   Aletheia, or it would sooner derive its own from `deviating_seconds`.
-4. **Partly bound.** Section 4 reports a system as `unbound` when some of
-   its classes have no binding and none of the bound ones deviates. Pallas
-   may prefer a distinct result.
-5. **Matching people.** Directory subject and verified email are published
+1. **Matching people.** Directory subject and verified email are published
    for owners. With three directories, which one is the subject of record.
-6. **Push.** Readers poll. Whether a reader should be told that a feed has
+   Until that is decided, verified email is the only identifier a reader
+   should match on.
+2. **What each tier means.** Three tiers are fixed; the definition of each
+   (what makes a system tier 1) is for Pallas's governance function, since
+   scoping rules test it.
+3. **Pallas's results table.** `partial` is a sixth result for Pallas to
+   show, and its roll-up to a common control needs a place for it.
+4. **Push.** Readers poll. Whether a reader should be told that a feed has
    moved, without Nomos calling anyone, for instance by a notification the
    reader subscribes to.

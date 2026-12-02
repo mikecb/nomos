@@ -1,6 +1,6 @@
 # Nomos — Inventory and Configuration Monitoring Design
 
-Status: draft v0.6 · 2026-12-02 · see also [STACK.md](STACK.md) and
+Status: draft v0.7 · 2026-12-02 · see also [STACK.md](STACK.md) and
 [FEEDS.md](FEEDS.md)
 
 ## 1. Summary
@@ -520,7 +520,8 @@ new item is not a finding in its first minutes.
 **Severity** starts with the norm's owner, who sets a base. For display and
 routing Nomos then raises it, by a fixed and visible rule, when the norm is
 bound to a sub-control that rests on an outside obligation (which Pallas's
-feed says) and when the system is critical (which the catalog says). The
+feed says) and when the system is in the first criticality tier (which the catalog
+says). The
 same open port ranks higher on the payments platform than on a test box,
 and the finding shows why. It is an ordering, not a price: what a deviation
 costs is Aletheia's to say, and Nomos does not read Aletheia to rank.
@@ -844,8 +845,8 @@ identifier is Nomos's, from the catalog; control identifiers are Pallas's.
 
 Each platform specifies the formats it publishes in a FEEDS.md in its own
 repository, and readers are written against those. Nomos's is
-[FEEDS.md](FEEDS.md): the catalog, control results, a daily test verdict for
-each, findings and inventory changes. Every feed is a
+[FEEDS.md](FEEDS.md): the catalog, control results, a weekly test verdict
+for each, findings and inventory changes. Every feed is a
 full snapshot plus a log of changes since any earlier point, both readable
 as of a past date.
 
@@ -859,8 +860,9 @@ applicability:
   reporting);
 - the jurisdictions it serves and is hosted in;
 - whether it is customer-facing;
-- its criticality;
-- whether it contains or is an AI system;
+- its criticality, as one of three tiers;
+- whether it contains or is an AI system (its role under the EU AI Act is a
+  legal judgement and stays in Pallas);
 - the accountable owner.
 
 Three things about how they are published matter to the reader.
@@ -902,7 +904,12 @@ covers it if there is one. For each, Nomos arrives at:
 | **Conforms** | every norm in the binding conforms on current facts |
 | **Deviates** | at least one does not |
 | **Unknown** | none deviates, and at least one could not be evaluated |
-| **Unbound** | no binding exists for this sub-control on this kind of system |
+| **Partial** | every binding that exists conforms, and the system contains a kind of item the sub-control is relevant to with no binding yet |
+| **Unbound** | no binding exists for this sub-control on any kind of item in the system |
+
+Partial is its own result so that a control checked on a system's databases
+and not yet on its disks is neither reported as met nor lumped with one
+nobody checks. Like unknown, it is never a pass.
 
 A deviation covered by a Pallas exception is published as a deviation with
 the exception named. Rolling sub-controls up to a common control is Pallas's
@@ -925,9 +932,12 @@ Nomos publishes:
   when, and by which source. Pallas reads them to show whether what it
   expects is met, to find its own gaps, and to cite in audit packages as
   evidence that a control operated; they never change what Pallas expects.
-  Aletheia reads them as tests: each evaluation is a pass or a fail with its
-  date, which updates its belief in a control's reliability as observed
-  evidence. Unknown is sent as unknown and is not a pass.
+  Aletheia reads them as tests, at a fixed rate of one verdict per system
+  and sub-control per week: pass if it conformed all week, fail if it
+  deviated at any point. Weekly and not daily, because consecutive days are
+  not independent observations and counting them as such would overstate
+  what is known about a control's reliability. Unknown and partial weeks
+  are sent as such and are not passes.
 - **findings**, as signals for Aletheia's discovery and update agents;
 - **inventory changes** of the kind risk discovery looks for: a new external
   dependency, a new vendor tenant, a system that has started holding a new
@@ -1071,7 +1081,11 @@ All four domains are in the first version. This is the order they are built.
 | Unit of control checking | Pallas's sub-control, bound to norms once per sub-control and kind of system; roll-up to common controls is Pallas's |
 | Catalog attributes | Data kinds, jurisdictions, customer-facing, criticality, AI, owner; each with whether it is asserted or inferred; absent is published as absent |
 | Non-technical controls | Checked from records like the rest: HR, training, ticketing and change, meetings and sign-offs, Pallas's acknowledgements |
-| Feed formats | Specified in a FEEDS.md in this repository |
+| Feed formats | Specified in [FEEDS.md](FEEDS.md) |
+| Unit of a control test | One verdict per system, sub-control and week |
+| Criticality | Three tiers, owner-asserted |
+| Partly bound sub-controls | A distinct result, partial; never a pass |
+| AI attributes | Nomos publishes only whether a system contains an AI system; its EU AI Act role is Pallas's |
 | Catalog timing | Published in phase 2, thin, so that Pallas need not wait |
 | Defining systems | Agents propose a system, its owner and its membership rule; the owner confirms. Identifiers are permanent |
 | Legal entities | Pallas holds them and the link to each system; Nomos publishes the evidence (cloud organisation, billing account, tenant) |
@@ -1133,7 +1147,10 @@ never priced inside Nomos.
    raise a base severity, and who sets that.
 8. **Unconfirmed systems.** How long a candidate system may wait for an owner
    before it is escalated, and to whom when no likely owner can be found.
-9. **Aletheia's intake.** Its readers and its concept of an expected control
+9. **Subject of record.** With Google Workspace, Okta and Entra all in use,
+   which directory identifies a person. Until decided, feeds match people
+   on verified email.
+10. **Aletheia's intake.** Its readers and its concept of an expected control
    are still to be designed there.
 
 ## 17. Prior art and what was taken from it
