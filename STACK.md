@@ -51,7 +51,7 @@ nomos/
   evaluate/      input assembly, OPA calls, the third value, incremental plan
   findings/      lifecycle, grouping, routing, waivers, severity rule
   systems/       candidate systems, confirmation, membership rules, attributes
-  bindings/      sub-control bindings, control results, daily tests
+  bindings/      sub-control bindings, control results
   actions/       action definitions (shared with the actuator; no credentials)
   actuator/      the runner, limits, verification, change adapter
   feeds/         snapshot and change log publishing, OCSF and OSCAL exports
@@ -149,7 +149,7 @@ nothing. The load test is run both ways.
 | `ledger` | One append-only table, as in Aletheia: type, versioned JSON payload, principal, agent, `recorded_at`, `effective_at` |
 | `finding`, `control_result`, `system` | Projections of the ledger and the facts, rebuildable by replay |
 | `job` | The queue |
-| `feed_log` | Each published line with its cursor, which is the ledger sequence number of the change behind it, so that an old cursor always returns the same lines (FEEDS.md) |
+| `feed_log` | Each published line with its cursor, which is the ledger sequence number of the change behind it: one order across every feed, and an old cursor always returns the same lines (FEEDS.md) |
 | `sibling_cache` | What was read from Pallas's feeds, as read, marked with the cursor it came from. Never edited; dropped and re-read if in doubt |
 | documents | Object store, keyed by hash. Postgres holds the hash and metadata only |
 
@@ -425,6 +425,7 @@ Properties the design rests on, tested as properties over generated estates:
 - no principal reads or changes anything outside its authority, for every
   tool;
 - asking a feed again from any old cursor returns the same lines;
+- cursors are strictly ordered across all feeds together, not only within one;
 - the actuator refuses any request that names an action not enabled, an item
   excluded by its owner, or parameters not drawn from facts;
 - every feed's change log, applied to an earlier snapshot, gives the later

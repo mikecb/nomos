@@ -1,6 +1,6 @@
 # Nomos — Feeds
 
-Status: draft v0.3 · 2026-12-02 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.4 · 2026-12-02 · companion to [DESIGN.md](DESIGN.md) and
 [STACK.md](STACK.md)
 
 This file specifies what Nomos publishes, so that readers can be written
@@ -11,7 +11,7 @@ file wins.
 The three siblings publish feeds in one shape, set out in Pallas's
 [FEED-CONVENTION.md](https://github.com/mikecb/pallas/blob/main/FEED-CONVENTION.md).
 Section 2 is that convention as Nomos implements it. What the records
-contain (sections 3 to 7) is Nomos's to define.
+contain (sections 3 to 6) is Nomos's to define.
 
 Nothing here is built, and no reader exists yet. The format is version 1 in
 draft: it can change freely until the first reader is written. The catalog,
@@ -23,15 +23,12 @@ in Nomos's second phase, is the first feed built.
 |---|---|---|
 | `catalog` | system | Pallas |
 | `control-results` | system and sub-control | Pallas, Aletheia |
-| `control-tests` | system, sub-control and week | Aletheia |
 | `findings` | finding | Aletheia |
 | `inventory-changes` | event | Aletheia |
 
 Nomos calls nobody. A reader pulls, on its own schedule.
 
-`control-tests` is not in the convention's list of feeds. It is the same
-results as `control-results`, counted at a fixed rate for a reader that
-counts tests (section 5).
+These are the feeds the convention lists for Nomos, and no others.
 
 ## 2. Conventions
 
@@ -64,12 +61,12 @@ Every line, in a snapshot or in changes:
 |---|---|
 | `feed` | Feed name |
 | `v` | Schema version. On every line |
-| `cursor` | The position of this change in Nomos's record. Opaque and ordered: a reader stores it and hands it back, and does no arithmetic on it. In Nomos it is the ledger sequence number of the change that produced the line |
+| `cursor` | The position of this change in Nomos's record. Opaque and ordered: a reader stores it and hands it back, and does no arithmetic on it. One order runs through all of Nomos's feeds (2.3) |
 | `op` | `upsert`: the record replaces any earlier one with the same key. `retire`: the thing has ended; its last record is repeated, marked as ended |
 | `recorded_at` | When Nomos held this as current |
 | `effective_at` | When it became true, where that differs |
 | `key` | What identifies the record within the feed |
-| `record` | The feed's own fields (sections 3 to 7) |
+| `record` | The feed's own fields (sections 3 to 6) |
 
 ### 2.3 The rules
 
@@ -104,8 +101,16 @@ The nine rules of the convention, as they hold here.
    identity provider, presenting a bearer token, granted one feed at a time.
 9. **No writes.**
 
-Three things follow from Nomos's own design and add to these.
+Four things follow from Nomos's own design and add to these.
 
+- **One cursor for all feeds.** Every line in every feed takes its cursor
+  from one sequence, Nomos's ledger. Readers may rely on this. A cursor from
+  one feed can be compared with a cursor from another to tell which change
+  came first, and can be given to another feed's changes endpoint. The
+  trailer of a snapshot of one feed names a point at which a snapshot of
+  any other feed can be lined up with it. This is a commitment about how
+  Nomos is built: however its storage is divided later, one order across
+  feeds is kept.
 - **Complete.** The changes after a cursor, applied to the snapshot at that
   cursor, give the later snapshot. This is tested (STACK 12).
 - **Idempotent.** Applying a line twice changes nothing.
@@ -251,63 +256,48 @@ It is the current answer; the history is the change log.
 | `partial` | Every binding that exists conforms, and the system contains a class the sub-control is relevant to for which no binding exists. Never a pass |
 | `unbound` | No binding exists for any class in the system |
 
-They are tested in that order of precedence: a deviation anywhere is
-`deviates` whatever else is missing; then `unknown`; then `partial`.
+For one system and sub-control they are tested in this order: a deviation
+anywhere is `deviates` whatever else is missing; then `unknown`; then
+`partial`.
 `partial` is separate from `unbound` so that a control checked on a
 system's databases and not yet on its disks can be told from one nobody
 checks at all, and separate from `unknown` so that "no check written" is
 not confused with "could not see". The `bindings` list shows which classes
 are covered, and `unbound_classes` names the ones that are not.
 
+**Rolling up.** Nomos publishes per sub-control and rolls nothing up. A
+reader that combines results, as Pallas does for a common control, takes
+the worst, in this order:
+
+```
+deviates  <  unbound  <  unknown  <  partial  <  conforms
+ worst                                             best
+```
+
+Partial ranks above unknown because what is checked does pass, and below
+conforms because it is not a pass. Unbound ranks below unknown because
+nothing is checked at all.
+
+**Counting tests.** A reader that counts tests passed and failed, as
+Aletheia does for a control's reliability, derives its own count from the
+changes of this feed; Nomos publishes no count. Each line gives a result
+and the instant it began (`since`), so the time spent in each result over
+any period follows exactly. Three cautions for whoever writes that reader:
+
+- How often this feed changes says nothing about how often a control was
+  tested. Nomos evaluates continuously; a control that never changes
+  produces no lines and has still been checked throughout.
+- Successive days are not independent observations. A week is the unit
+  suggested: one test per system, sub-control and week, passed if the
+  result was `conforms` throughout and failed if it was `deviates` at any
+  point.
+- A period that was `unknown`, `partial` or `unbound` for any part, and
+  never `deviates`, is not a pass and is best counted as no test.
+
 A sub-control about people publishes counts in `coverage` and no finding
 that names a person.
 
-## 5. `control-tests`
-
-`control-results` changes whenever the answer changes, which may be many
-times a day or not for a year. Neither is a count of tests. Aletheia updates
-a control's reliability from tests passed and failed, and needs a rate that
-does not depend on how often Nomos happens to evaluate.
-
-So Nomos publishes one verdict per system, sub-control and week. A week is
-an ISO 8601 week in UTC, Monday to Sunday.
-
-A week and not a day because consecutive days are barely independent: a
-control that held on Tuesday will nearly always hold on Wednesday, and
-counting both as evidence would make Aletheia surer of a control than
-anything observed justifies. A week is still an approximation of an
-independent test, and a deliberately slow one.
-
-```json
-{"feed": "control-tests", "v": 1, "cursor": "77120", "op": "upsert",
- "recorded_at": "2026-12-07T00:10:00Z", "effective_at": "2026-11-30T00:00:00Z",
- "key": {"system": "sys_01JE6Z3K8Q", "sub_control": "CC-ENC-01.2",
-         "week": "2026-W49"},
- "record": {"verdict": "fail", "deviating_seconds": 50489,
-            "unknown_seconds": 0, "partial_seconds": 0, "excepted": true}}
-```
-
-| `verdict` | Condition | As a test |
-|---|---|---|
-| `pass` | conformed for the whole week | a test passed |
-| `fail` | deviated at any time in the week | a test failed |
-| `partial` | never deviated; `partial` for some of the week | not a test of the whole control; the reader decides whether to count it at all |
-| `unknown` | never deviated; unknown or unbound for some of the week | not a test; updates nothing |
-
-The seconds let a reader that wants a finer measure have one. `excepted`
-says a Pallas exception covered the week or part of it; it is still a fail.
-
-A week is published once it has ended. A sub-control that became expected
-part-way through a week gets its first verdict for the first full week. If
-a later correction changes a week (an identity link undone, a source's late
-data), the record is published again with the same key, and a reader
-replays as it would any correction.
-
-A weekly verdict is slow to show that a control has broken. That is what
-`control-results` and `findings` are for: they change at once, and Aletheia
-reads them as signals. The verdict is only the unit for counting.
-
-## 6. `findings`
+## 5. `findings`
 
 One record per finding, at every change of state.
 
@@ -364,7 +354,7 @@ for tools outside the family. The export is a separate representation and
 is not a feed in the sense of section 2. The field
 mapping is written with the exporter, against the OCSF version current then.
 
-## 7. `inventory-changes`
+## 6. `inventory-changes`
 
 Events of the kind a risk engine's discovery looks for. An event does not
 change once published, so this feed is mostly its changes endpoint. Its
@@ -399,7 +389,7 @@ from the differences it sees in `catalog`.
 
 The set is open; readers ignore types they do not know.
 
-## 8. OSCAL
+## 7. OSCAL
 
 Control results are also exported as OSCAL assessment results, as of any
 date: one result per export, with an
@@ -408,7 +398,7 @@ sub-control's identifier as the target. This is for tools outside the
 family and for audit packages; the siblings read the feeds above. Like the
 OCSF export it is a separate representation, outside the convention.
 
-## 9. What Nomos reads
+## 8. What Nomos reads
 
 Nomos reads two feeds from Pallas, in the same shape: expected controls and
 acknowledgements. Pallas specifies them in its own FEEDS.md, to be written
@@ -443,7 +433,7 @@ DESIGN 6.7 allows, and Nomos keeps no more of it: per person and required
 document, whether the current version is accepted and since when. The
 person is identified as in 2.4.
 
-## 10. Open
+## 9. Open
 
 1. **Matching people.** Directory subject and verified email are published
    for owners. With three directories, which one is the subject of record.
@@ -452,13 +442,3 @@ person is identified as in 2.4.
 2. **What each tier means.** Three tiers are fixed; the definition of each
    (what makes a system tier 1) is for Pallas's governance function, since
    scoping rules test it.
-3. **Pallas's results table.** `partial` is a sixth result for Pallas to
-   show, and its roll-up to a common control needs a place for it.
-4. **`control-tests` in the convention.** The convention's table of feeds
-   does not list it. Either it is added there, or Aletheia derives its own
-   count from `control-results` and this feed is dropped.
-5. **Cursor per feed or one for all.** Here each line's cursor is the ledger
-   sequence number, so cursors are comparable across Nomos's feeds. Whether
-   readers may rely on that, for instance to read `catalog` and
-   `control-results` at one consistent point, or must treat each feed's
-   cursors as its own.

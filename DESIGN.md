@@ -1,6 +1,6 @@
 # Nomos — Inventory and Configuration Monitoring Design
 
-Status: draft v0.8 · 2026-12-02 · see also [STACK.md](STACK.md) and
+Status: draft v0.9 · 2026-12-02 · see also [STACK.md](STACK.md) and
 [FEEDS.md](FEEDS.md)
 
 ## 1. Summary
@@ -850,8 +850,8 @@ the changes after a cursor. A reader keeps what it read as a cache of
 someone else's record and never edits it. Each platform specifies its own
 records in a FEEDS.md in its own repository, and readers are written against
 those. Nomos's is
-[FEEDS.md](FEEDS.md): the catalog, control results, a weekly test verdict
-for each, findings and inventory changes. Every feed is a
+[FEEDS.md](FEEDS.md): the catalog, control results, findings and inventory
+changes. One cursor orders all four, so a reader can line them up. Every feed is a
 full snapshot plus a log of changes since any earlier point, both readable
 as of a past date.
 
@@ -914,7 +914,9 @@ covers it if there is one. For each, Nomos arrives at:
 
 Partial is its own result so that a control checked on a system's databases
 and not yet on its disks is neither reported as met nor lumped with one
-nobody checks. Like unknown, it is never a pass.
+nobody checks. Like unknown, it is never a pass. Where results are
+combined, the worst is taken, in the order deviates, unbound, unknown,
+partial, conforms.
 
 A deviation covered by a Pallas exception is published as a deviation with
 the exception named. Rolling sub-controls up to a common control is Pallas's
@@ -937,12 +939,11 @@ Nomos publishes:
   when, and by which source. Pallas reads them to show whether what it
   expects is met, to find its own gaps, and to cite in audit packages as
   evidence that a control operated; they never change what Pallas expects.
-  Aletheia reads them as tests, at a fixed rate of one verdict per system
-  and sub-control per week: pass if it conformed all week, fail if it
-  deviated at any point. Weekly and not daily, because consecutive days are
-  not independent observations and counting them as such would overstate
-  what is known about a control's reliability. Unknown and partial weeks
-  are sent as such and are not passes.
+  Aletheia reads them as tests of a control's reliability. Nomos publishes
+  each result and when it began, and no count: how many tests that makes is
+  the reader's to derive. FEEDS.md suggests a week as the unit, since
+  successive days are not independent, and says that unknown and partial
+  periods are not passes.
 - **findings**, as signals for Aletheia's discovery and update agents;
 - **inventory changes** of the kind risk discovery looks for: a new external
   dependency, a new vendor tenant, a system that has started holding a new
@@ -1087,9 +1088,10 @@ All four domains are in the first version. This is the order they are built.
 | Catalog attributes | Data kinds, jurisdictions, customer-facing, criticality, AI, owner; each with whether it is asserted or inferred; absent is published as absent |
 | Non-technical controls | Checked from records like the rest: HR, training, ticketing and change, meetings and sign-offs, Pallas's acknowledgements |
 | Feed formats | The siblings' shared convention for the carrier; Nomos's records specified in [FEEDS.md](FEEDS.md) |
-| Unit of a control test | One verdict per system, sub-control and week |
+| Counting control tests | Aletheia derives its own count from control results; Nomos publishes none, and suggests a week as the unit |
+| Cursors | One order across all of Nomos's feeds, which readers may rely on |
 | Criticality | Three tiers, owner-asserted |
-| Partly bound sub-controls | A distinct result, partial; never a pass |
+| Partly bound sub-controls | A distinct result, partial; never a pass; ranked between unknown and conforms |
 | AI attributes | Nomos publishes only whether a system contains an AI system; its EU AI Act role is Pallas's |
 | Catalog timing | Published in phase 2, thin, so that Pallas need not wait |
 | Defining systems | Agents propose a system, its owner and its membership rule; the owner confirms. Identifiers are permanent |
