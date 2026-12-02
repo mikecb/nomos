@@ -589,22 +589,22 @@ order of columns in the item indexes.
 
 ## 14. Open
 
-0. **History at volume.** The next load test: a year of simulated churn,
+1. **History at volume.** The next load test: a year of simulated churn,
    then reads as of past instants, and thinning. It decides 4.4.
-1. **Churn.** No estimate of write rate is worth anything until a real
+2. **Churn.** No estimate of write rate is worth anything until a real
    source has been read for a month.
-2. **Host similarity.** Decides what profiles save (4.2).
-3. **In-process Rego.** Whether to replace the `opa` process with an
+3. **Host similarity.** Decides what profiles save (4.2).
+4. **In-process Rego.** Whether to replace the `opa` process with an
    embedded engine, if call overhead dominates.
-4. **A second projection.** Whether open-ended graph queries are wanted
+5. **A second projection.** Whether open-ended graph queries are wanted
    enough to justify a graph database beside the adjacency (6).
-5. **Change windows.** Where they live while the change system is GitHub.
-6. **Managed Agents for Nomos.** Whether the estate map may pass through a
+6. **Change windows.** Where they live while the change system is GitHub.
+7. **Managed Agents for Nomos.** Whether the estate map may pass through a
    hosted session (8).
-7. **Skipping unchanged scopes.** A re-read that changes nothing still costs
+8. **Skipping unchanged scopes.** A re-read that changes nothing still costs
    as much as a load, because every assertion is resolved and compared. A
    collector that sends a hash of a scope's content could let ingest skip
    the scope outright.
-8. **A bulk path for profiles** (13.4).
-9. **Kubernetes at scale.** One reader per cluster is simple; the number of
+9. **A bulk path for profiles** (13.4).
+10. **Kubernetes at scale.** One reader per cluster is simple; the number of
    clusters is not known.
