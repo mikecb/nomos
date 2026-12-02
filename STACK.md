@@ -24,7 +24,7 @@ test can overturn.
 | Agent runtime | Pluggable, as Aletheia's: Claude Code for testing; Claude API and Claude Managed Agents for production |
 | Authentication | Company SSO through OpenID Connect |
 | Human UI | Small server-rendered web view |
-| Feeds | JSON Lines over HTTPS, snapshot and change log; see FEEDS.md |
+| Feeds | Read-only HTTPS, JSON Lines, a snapshot and changes by cursor, as the siblings' shared convention has it; see FEEDS.md |
 
 ## 2. Shape of the system
 
@@ -149,7 +149,8 @@ nothing. The load test is run both ways.
 | `ledger` | One append-only table, as in Aletheia: type, versioned JSON payload, principal, agent, `recorded_at`, `effective_at` |
 | `finding`, `control_result`, `system` | Projections of the ledger and the facts, rebuildable by replay |
 | `job` | The queue |
-| `feed_log` | One sequence per feed; what was published and when (FEEDS.md) |
+| `feed_log` | Each published line with its cursor, which is the ledger sequence number of the change behind it, so that an old cursor always returns the same lines (FEEDS.md) |
+| `sibling_cache` | What was read from Pallas's feeds, as read, marked with the cursor it came from. Never edited; dropped and re-read if in doubt |
 | documents | Object store, keyed by hash. Postgres holds the hash and metadata only |
 
 ### 4.4 Whether one database is enough
@@ -203,7 +204,7 @@ Sources, and how each is read:
 | Entra | Microsoft Graph | audit and sign-in-free directory logs |
 | GitHub | REST and GraphQL through a GitHub App; attestations; CODEOWNERS | webhooks, audit log |
 | osquery | scheduled snapshot results | differential results, from wherever the manager ships them |
-| Pallas | expected-controls and acknowledgement snapshots | their change logs |
+| Pallas | the snapshot endpoint of each of its two feeds | the changes endpoint, by cursor |
 | HR, training | the narrow interface of DESIGN 6.7 | the same, polled |
 
 The providers' own inventory services are used first because they are one
@@ -423,6 +424,7 @@ Properties the design rests on, tested as properties over generated estates:
   nothing;
 - no principal reads or changes anything outside its authority, for every
   tool;
+- asking a feed again from any old cursor returns the same lines;
 - the actuator refuses any request that names an action not enabled, an item
   excluded by its owner, or parameters not drawn from facts;
 - every feed's change log, applied to an earlier snapshot, gives the later

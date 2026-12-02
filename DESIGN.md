@@ -1,6 +1,6 @@
 # Nomos — Inventory and Configuration Monitoring Design
 
-Status: draft v0.7 · 2026-12-02 · see also [STACK.md](STACK.md) and
+Status: draft v0.8 · 2026-12-02 · see also [STACK.md](STACK.md) and
 [FEEDS.md](FEEDS.md)
 
 ## 1. Summary
@@ -843,8 +843,13 @@ own norms, its own findings, its own owners.
 The key the three share is the pair *system* and *sub-control*. The system
 identifier is Nomos's, from the catalog; control identifiers are Pallas's.
 
-Each platform specifies the formats it publishes in a FEEDS.md in its own
-repository, and readers are written against those. Nomos's is
+All three publish in one shape, set out in Pallas's
+[FEED-CONVENTION.md](https://github.com/mikecb/pallas/blob/main/FEED-CONVENTION.md):
+two read-only HTTP endpoints per feed returning JSON Lines, a snapshot and
+the changes after a cursor. A reader keeps what it read as a cache of
+someone else's record and never edits it. Each platform specifies its own
+records in a FEEDS.md in its own repository, and readers are written against
+those. Nomos's is
 [FEEDS.md](FEEDS.md): the catalog, control results, a weekly test verdict
 for each, findings and inventory changes. Every feed is a
 full snapshot plus a log of changes since any earlier point, both readable
@@ -1081,7 +1086,7 @@ All four domains are in the first version. This is the order they are built.
 | Unit of control checking | Pallas's sub-control, bound to norms once per sub-control and kind of system; roll-up to common controls is Pallas's |
 | Catalog attributes | Data kinds, jurisdictions, customer-facing, criticality, AI, owner; each with whether it is asserted or inferred; absent is published as absent |
 | Non-technical controls | Checked from records like the rest: HR, training, ticketing and change, meetings and sign-offs, Pallas's acknowledgements |
-| Feed formats | Specified in [FEEDS.md](FEEDS.md) |
+| Feed formats | The siblings' shared convention for the carrier; Nomos's records specified in [FEEDS.md](FEEDS.md) |
 | Unit of a control test | One verdict per system, sub-control and week |
 | Criticality | Three tiers, owner-asserted |
 | Partly bound sub-controls | A distinct result, partial; never a pass |
