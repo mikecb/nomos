@@ -1144,11 +1144,11 @@ never priced inside Nomos.
 
 ## 16. Open questions
 
-1. **Storage at this size.** Whether one PostgreSQL holds 10^8 to 10^9
-   current facts and 13 months of full history. STACK.md gives the layout,
-   the fallback and the load test that decides.
-2. **The projection.** STACK.md proposes Nomos's own in-memory adjacency
-   over a graph database. Also for the load test.
+1. **Storage at this size.** A first load test (STACK 13.4) held 7 × 10^7
+   facts in one PostgreSQL on a small machine, with a flat ingest rate and
+   reads under two milliseconds. Still open: 10^9, and a year of history.
+2. **The projection.** Nomos's own in-memory arrays were enough in the same
+   test by a wide margin, on a synthetic graph shallower than a real one.
 3. **CIS's terms, read at first hand.** The benchmarks' terms of use could
    not be reached while this was written. The repository therefore holds
    only Nomos's own rules, with a benchmark's name, version and number as a

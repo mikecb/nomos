@@ -1,0 +1,221 @@
+{
+  "scale": 0.1,
+  "variant": "alike",
+  "started": "2026-12-02T08:47:36.633366+00:00",
+  "estate": {
+    "servers": 20000,
+    "endpoints": 5000,
+    "people": 2000,
+    "cloud_resources": 500000,
+    "images": 250,
+    "scopes": 106
+  },
+  "postgres": {
+    "server_version": "16.15 (Ubuntu 16.15-0ubuntu0.24.04.1)",
+    "shared_buffers": "3GB",
+    "work_mem": "256MB",
+    "max_wal_size": "8GB",
+    "synchronous_commit": "on"
+  },
+  "bulk_load": {
+    "runs": 106,
+    "staged": 7437100,
+    "opened": 7431824,
+    "closed": 0,
+    "generate_s": 2.0,
+    "stage_s": 4.7,
+    "apply_s": 97.2,
+    "assertions_per_s": 73008,
+    "wall_s": 103.8
+  },
+  "profiles": {
+    "wall_s": 2.3
+  },
+  "counts_after_load": {
+    "item": 556068,
+    "fact_current": 7431824,
+    "fact_history": 0,
+    "dict_value": 1085551,
+    "profile": 750,
+    "profile_member": 121250
+  },
+  "sizes_after_load": {
+    "dict_graph": {
+      "total_bytes": 81920,
+      "heap_bytes": 8192
+    },
+    "dict_predicate": {
+      "total_bytes": 81920,
+      "heap_bytes": 8192
+    },
+    "dict_value": {
+      "total_bytes": 151732224,
+      "heap_bytes": 66994176
+    },
+    "fact_current": {
+      "total_bytes": 1061052416,
+      "heap_bytes": 627712000
+    },
+    "fact_history": {
+      "total_bytes": 8192,
+      "heap_bytes": 0
+    },
+    "item": {
+      "total_bytes": 95117312,
+      "heap_bytes": 48668672
+    },
+    "profile": {
+      "total_bytes": 163840,
+      "heap_bytes": 65536
+    },
+    "profile_member": {
+      "total_bytes": 19218432,
+      "heap_bytes": 8282112
+    },
+    "run": {
+      "total_bytes": 73728,
+      "heap_bytes": 16384
+    },
+    "scope_seen": {
+      "total_bytes": 65536,
+      "heap_bytes": 8192
+    },
+    "stage": {
+      "total_bytes": 16384,
+      "heap_bytes": 0
+    }
+  },
+  "bytes_per_current_fact": {
+    "heap": 84.5,
+    "with_indexes": 142.8
+  },
+  "reread_unchanged": {
+    "runs": 20,
+    "staged": 1460018,
+    "opened": 0,
+    "closed": 0,
+    "generate_s": 0.4,
+    "stage_s": 0.8,
+    "apply_s": 16.5,
+    "assertions_per_s": 84089
+  },
+  "reread_churn": {
+    "runs": 20,
+    "staged": 1454051,
+    "opened": 2292,
+    "closed": 8259,
+    "generate_s": 0.4,
+    "stage_s": 0.8,
+    "apply_s": 16.4,
+    "assertions_per_s": 84650
+  },
+  "diff_run": {
+    "assertions": 5000,
+    "opened": 5000,
+    "wall_s": 0.1
+  },
+  "counts_after_churn": {
+    "item": 556068,
+    "fact_current": 7430857,
+    "fact_history": 8259,
+    "dict_value": 1091187,
+    "profile": 750,
+    "profile_member": 121250
+  },
+  "sizes_after_churn": {
+    "dict_graph": {
+      "total_bytes": 81920,
+      "heap_bytes": 8192
+    },
+    "dict_predicate": {
+      "total_bytes": 81920,
+      "heap_bytes": 8192
+    },
+    "dict_value": {
+      "total_bytes": 152346624,
+      "heap_bytes": 67256320
+    },
+    "fact_current": {
+      "total_bytes": 1061666816,
+      "heap_bytes": 628326400
+    },
+    "fact_history": {
+      "total_bytes": 1204224,
+      "heap_bytes": 966656
+    },
+    "item": {
+      "total_bytes": 95117312,
+      "heap_bytes": 48668672
+    },
+    "profile": {
+      "total_bytes": 163840,
+      "heap_bytes": 65536
+    },
+    "profile_member": {
+      "total_bytes": 19218432,
+      "heap_bytes": 8282112
+    },
+    "run": {
+      "total_bytes": 81920,
+      "heap_bytes": 24576
+    },
+    "scope_seen": {
+      "total_bytes": 65536,
+      "heap_bytes": 8192
+    },
+    "stage": {
+      "total_bytes": 16384,
+      "heap_bytes": 0
+    }
+  },
+  "read_item_now": {
+    "p50_ms": 0.32,
+    "p99_ms": 0.48,
+    "max_ms": 1.43,
+    "n": 2000
+  },
+  "read_item_as_of": {
+    "p50_ms": 0.61,
+    "p99_ms": 0.89,
+    "max_ms": 4.07,
+    "n": 2000
+  },
+  "projection": {
+    "build_s": 1.2,
+    "edges": 2205888,
+    "nodes": 1029907,
+    "bytes": 69419840,
+    "reach_out": {
+      "p50_ms": 0.09,
+      "p99_ms": 0.69,
+      "max_ms": 5.29,
+      "n": 300,
+      "median_reached": 1,
+      "max_reached": 3705
+    },
+    "reach_in": {
+      "p50_ms": 0.04,
+      "p99_ms": 0.85,
+      "max_ms": 1.01,
+      "n": 300,
+      "median_reached": 0,
+      "max_reached": 4995
+    }
+  },
+  "opa": {
+    "opa": "Version: 1.23.0",
+    "batch_100": {
+      "median_ms": 1.2,
+      "items_per_s": 82324
+    },
+    "batch_1000": {
+      "median_ms": 8.1,
+      "items_per_s": 124149
+    },
+    "batch_10000": {
+      "median_ms": 78.8,
+      "items_per_s": 126875
+    }
+  },
+  "finished": "2026-12-02T08:50:07.243392+00:00"
+}

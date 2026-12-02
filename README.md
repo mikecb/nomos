@@ -23,6 +23,9 @@ Phase 1 has started. What exists:
 - `nomos/loadtest`: a synthetic estate at the design size and the
   measurements in STACK 13.
 
+A first run at full design size is written up in STACK 13.4, with the raw
+results in `docs/loadtest/`.
+
 Not yet: the reconciler and identity, collectors, norms and evaluation,
 findings, feeds, tools, agents, the actuator.
 

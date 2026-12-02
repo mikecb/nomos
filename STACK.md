@@ -1,11 +1,12 @@
 # Nomos — Stack
 
-Status: draft v0.1 · 2026-12-02 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.2 · 2026-12-02 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
-Nothing here is built. Every figure is an estimate to be replaced by the load
-test in section 13, and the choices marked *provisional* are the ones that
-test can overturn.
+Phase 1 has started: the fact store, the graph projection and the load test
+exist (sections 4, 6 and 13). Everything else is still to build. The choices
+marked *provisional* have now had a first test, reported in 13.4; they stay
+provisional for what that test could not reach.
 
 ## 1. Decisions
 
@@ -95,7 +96,7 @@ have a dictionary table and are referred to by integer.
 ```
 item        (id bigint, class, type, first_seen, ...)         one row per source record and per reconciled item
 fact_current(s bigint, p int, o_item bigint | o_value, g int,
-             valid_from, last_seen, recorded_at, run bigint, evidence)
+             valid_from, recorded_at, run bigint)
 fact_history(s, p, o_item | o_value, g,
              valid_from, valid_to_low, valid_to_high,
              recorded_at, superseded_at, run, evidence)
@@ -108,6 +109,10 @@ fact_history(s, p, o_item | o_value, g,
 - `fact_history` receives a row when a current fact is closed or superseded.
   It is range-partitioned by month of `superseded_at`, so thinning and
   archiving work a partition at a time and never touch a hot one.
+- **Last seen is not stored per fact.** It is derived from when a complete
+  run last covered the fact's scope. A run that finds nothing changed then
+  writes no fact rows at all, where stamping each fact would rewrite the
+  whole store on every pass.
 - A closed fact keeps both bounds of when it ended (DESIGN 5.2):
   `valid_to_low` is the last sighting, `valid_to_high` the first covering
   run that did not see it.
@@ -187,9 +192,16 @@ connection.
 - **Secrets are dropped in the collector.** The ingest process also rejects
   any assertion whose predicate the schema marks as secret-bearing, so a
   collector that forgets is caught.
-- **Bulk path.** Ingest writes to a staging table with `COPY`; the
-  reconciler diffs staging against current per run and applies the
-  difference in one transaction per batch.
+- **Bulk path.** Each run is written with `COPY` into a staging table of
+  its own, analysed, diffed against current, applied in one transaction,
+  and the table dropped.
+- **Nothing is left to the planner.** A store being filled is always ahead
+  of its own statistics, and the first load test stalled on exactly that:
+  a join that hashed every fact partition, and a key lookup that scanned a
+  whole graph the planner believed was empty. Ids are therefore resolved by
+  scalar lookups on unique indexes, the closing deletes are forced onto
+  index paths, and indexes lead with their selective column. The cost of a
+  run then depends on the size of the run and not of the store (13.4).
 
 Sources, and how each is read:
 
@@ -486,26 +498,99 @@ Properties the design rests on, tested as properties over generated estates:
 
 ## 13. The load test
 
-Run in phase 1, before anything is built on the store. A generator produces
-a synthetic estate at the size in DESIGN 5.6 with stated host similarity and
-churn, in two variants (hosts mostly alike; hosts mostly different).
+`python -m nomos.loadtest.run`. A generator produces a synthetic estate at
+the size in DESIGN 5.6, in two variants (hosts mostly alike; every host
+different), as the assertions collectors would send, one run per scope.
+
+### 13.1 What is measured
 
 | Measured | Why |
 |---|---|
-| Ingest rate, bulk and differential | Whether a full read of one cloud finishes inside its interval |
-| Reconciler lag | How stale the view runs behind the sources |
-| Current and history size, per month of churn | Section 4.4 |
-| Read of one item now; as of a year ago | The two reads people and agents make most |
-| Reach and path queries on the projection | Whether NumPy is enough |
-| Projection build from nothing | The recovery time |
-| Evaluations per second, per item and per profile | Whether stock OPA over HTTP is enough |
-| Time from a changed fact to a changed finding | The number users feel |
+| Ingest rate: first load, re-read unchanged, re-read with churn, differential | Whether a full read of a source finishes inside its interval |
+| Current and history size | Section 4.4 |
+| Read of one item now; as of an earlier instant | The two reads people and agents make most |
+| Reach queries on the projection; its build from nothing | Whether arrays are enough, and the recovery time |
+| Rule evaluations per second through OPA | Whether stock OPA over HTTP is enough |
 
-Targets are set before the run and written here. The outcome decides the
-provisional choices in section 1 and is recorded in this file.
+Not yet measurable, because what they measure is not built: reconciler lag,
+and the time from a changed fact to a changed finding.
+
+### 13.2 The estate
+
+At scale 1.0: 200,000 servers, 50,000 endpoints, 20,000 people each with an
+account in three directories, and 5,000,000 cloud resources, in 1,060
+scopes. That comes to 5.6 million items and 74 million current facts, of
+which 22 million are relationships. It is the low end of the range in DESIGN
+5.6: the generator gives a cloud resource thirteen facts and a person about
+a hundred, and a real estate may well have more of both.
+
+### 13.3 The machine
+
+Small on purpose: 4 virtual CPUs, 16 GB of memory, one PostgreSQL 16 with
+3 GB of shared buffers and synchronous commit on, the test and the database
+on the same host, one writer. Results are in `docs/loadtest/`.
+
+### 13.4 First results, 2026-12-02
+
+Full size, hosts mostly alike:
+
+| | Result |
+|---|---|
+| First load | 74.4 million assertions in 17 minutes; 74,700 a second |
+| Rate as the store grew | Flat: 84 to 87 seconds per hundred scopes from the first million facts to the last |
+| Re-read of 20 scopes, nothing changed | 79,900 assertions a second; no fact rows written |
+| Re-read of 20 scopes with churn (2,180 opened, 8,237 closed) | 80,700 a second |
+| Differential run of 5,000 additions | 0.11 seconds |
+| Current facts on disk | 10.6 GB: 85 bytes a fact, 143 with indexes |
+| Dictionary of values; items | 1.6 GB; 1.0 GB |
+| Read one item, now | median 0.6 ms, 99th percentile 1.4 ms |
+| Read one item, as of before the churn | median 0.7 ms, 99th percentile 1.3 ms |
+| Projection built from nothing | 13 seconds; 22.1 million edges; 0.7 GB |
+| Reach along three verbs to depth 8 | median 0.5 ms, 99th percentile under 2 ms, either direction |
+| OPA 1.23.0, one process, a two-clause rule | 120,000 items a second in batches of a thousand or more |
+
+Hosts all different, at one tenth of full size: profile members were 12.1
+million rows and 1.9 GB for 25,000 hosts, against 121,000 rows and 19 MB
+when hosts were alike. A hundred times, as the generator makes it; at full
+size that would be some 120 million rows and 19 GB, more than every other
+fact together.
+
+What these do and do not show:
+
+- **One PostgreSQL** holds 7 × 10^7 facts on a small machine, with reads
+  under two milliseconds and an ingest rate that does not fall as it fills.
+  A full re-read of the whole estate by one writer is about sixteen minutes.
+  This is not a test at 10^9. Scaled in proportion that would be about 140
+  GB and under four hours for a first load by one writer, which is
+  arithmetic and not a measurement.
+- **History is untested.** The run closed 8,237 facts. Reads as of a past
+  instant against thirteen months of real churn are the open half of 4.4,
+  and nothing here speaks to them.
+- **The projection** as plain arrays is enough at this size by a wide
+  margin. The synthetic graph is shallow, though: most starts reach little,
+  and the largest reach was about 5,000 items. Long chains and
+  high-fan-out hubs, which real access graphs have, are not exercised.
+- **Stock OPA over HTTP** is fast enough for simple rules that an
+  in-process engine is not needed yet. Rules with path answers in their
+  input, and the cost of assembling that input, are not measured.
+- **Profiles** matter as much as section 4.2 guessed. Their loader is the
+  slow path here (one profile per transaction: 75,000 took four minutes)
+  and needs the same bulk treatment as facts.
+- **Not covered at all:** concurrent writers and readers, the reconciled
+  view (which adds a second copy of most facts), and data with the shape of
+  a real source.
+
+The provisional choices in section 1 stand. None is confirmed for the full
+range of DESIGN 5.6.
+
+What the test changed in the design: last-seen derived and not stored
+(4.1); a staging table per run, and no reliance on the planner (5); and the
+order of columns in the item indexes.
 
 ## 14. Open
 
+0. **History at volume.** The next load test: a year of simulated churn,
+   then reads as of past instants, and thinning. It decides 4.4.
 1. **Churn.** No estimate of write rate is worth anything until a real
    source has been read for a month.
 2. **Host similarity.** Decides what profiles save (4.2).
@@ -516,5 +601,10 @@ provisional choices in section 1 and is recorded in this file.
 5. **Change windows.** Where they live while the change system is GitHub.
 6. **Managed Agents for Nomos.** Whether the estate map may pass through a
    hosted session (8).
-7. **Kubernetes at scale.** One reader per cluster is simple; the number of
+7. **Skipping unchanged scopes.** A re-read that changes nothing still costs
+   as much as a load, because every assertion is resolved and compared. A
+   collector that sends a hash of a scope's content could let ingest skip
+   the scope outright.
+8. **A bulk path for profiles** (13.4).
+9. **Kubernetes at scale.** One reader per cluster is simple; the number of
    clusters is not known.
