@@ -166,6 +166,22 @@ def follow(
     return {i: (reached[i], known[i] and inbound_ok) for i in items}
 
 
+def person_behind(store: Store, sight: Sight, owner: int, climb: int = 3) -> tuple[int, list[int]]:
+    """An owner that is not a person (an account, a team) followed by its own
+    owners to the person behind it, where one is known. Returns where the
+    climb stopped, which may not be a person, and the owners passed on the way."""
+    passed: list[int] = []
+    for _ in range(climb):
+        if describe(store, [owner])[owner]["class"] == "Person":
+            break
+        nxt, _, _ = owners(store, sight, [owner], depth=0)[owner]
+        if nxt is None or nxt == owner or nxt in passed:
+            break
+        passed.append(owner)
+        owner = nxt
+    return owner, passed
+
+
 def describe(store: Store, items) -> dict[int, dict]:
     """{item: {key, class, type, label}}; the label is the key of the oldest
     source record, which is what a person recognises."""
@@ -175,4 +191,6 @@ def describe(store: Store, items) -> dict[int, dict]:
         "FROM item i WHERE i.id = ANY(%s)",
         (list(items),),
     )
-    return {r[0]: {"key": r[1], "class": r[2], "type": r[3], "label": r[4]} for r in rows}
+    return {
+        r[0]: {"id": r[0], "key": r[1], "class": r[2], "type": r[3], "label": r[4]} for r in rows
+    }

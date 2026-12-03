@@ -405,3 +405,26 @@ CREATE TRIGGER feed_log_no_update BEFORE UPDATE OR DELETE ON feed_log
     FOR EACH ROW EXECUTE FUNCTION feed_log_append_only();
 
 CREATE SEQUENCE IF NOT EXISTS feed_event_seq;
+
+-- Where each finding was sent, and what became of it (DESIGN 6.6).
+-- Append-only: the state of a finding's routing is its latest line.
+CREATE TABLE IF NOT EXISTS route_log (
+    seq       bigserial PRIMARY KEY,
+    finding   bigint NOT NULL REFERENCES finding,
+    at        timestamptz NOT NULL,
+    event     text NOT NULL CHECK (event IN ('sent', 'held', 'failed', 'closed')),
+    recipient bigint REFERENCES item,   -- the view item routed to
+    basis     text,                     -- 'owner' or 'default'
+    channel   text NOT NULL,
+    ref       text,                     -- what the channel calls it, e.g. an issue
+    detail    jsonb NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS route_log_finding ON route_log (finding, seq);
+
+CREATE OR REPLACE FUNCTION route_log_append_only() RETURNS trigger AS $$
+BEGIN
+    RAISE EXCEPTION 'route_log is append-only';
+END $$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS route_log_no_update ON route_log;
+CREATE TRIGGER route_log_no_update BEFORE UPDATE OR DELETE ON route_log
+    FOR EACH ROW EXECUTE FUNCTION route_log_append_only();
