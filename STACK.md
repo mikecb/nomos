@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.23 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.24 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -1988,14 +1988,35 @@ met one.
 
 Short of the design, and known to be:
 
-- **An owner cannot see who holds access to what they own.** A grant `on`
-  an item is not owned by the item's owner, so under STACK 25's rules it
-  is outside their sight, and their `reach` stops at it. Whether the
-  owner of an item should see the grants on it, and the people they name,
-  is a decision about what people may see of each other, and is not taken
-  here.
+- **Owners and the grants on their items**: settled in 33.
 - **The projection is rebuilt for each call.** Quick at the size of the
   tests; not measured at the size of an estate.
 - **No `as_of`.** The projection is current only.
 - **No `find_path` or `get_neighbourhood`.** The same search would serve
   both.
+
+## 33. Owners see who has access to what they own, 2026-12-03
+
+Decided (DESIGN 15): an owner is responsible and accountable, and always
+has visibility over their assets. Under 25's rules they could not see the
+grants of access on what they own, because a grant is not owned by the
+owner of the item it is on, so their `reach` stopped at them (32).
+
+Now each person's scope also holds:
+
+- **every grant `on` what they own**, among what they answer for, which is
+  where findings on those grants are already routed (29);
+- **the person each of those grants is held by**, as context: shown, not
+  answered for. What that person owns, and their own required items, stay
+  outside, as before.
+
+**Tested:** an owner's `reach` goes from their repository through the grant
+to its holder without stopping; from that holder on, it stops at a grant on
+someone else's repository and names neither; the grant is among what the
+owner answers for and the holder is context only. The three tests fail
+under the old rules.
+
+Short of the design, and known to be:
+
+- **Only grants read as `on` an item.** Access held through a team, a group
+  or a cloud role is not read yet (14 item 17), so it is not shown either.

@@ -1,6 +1,6 @@
 # Nomos — Inventory and Configuration Monitoring Design
 
-Status: draft v0.13 · 2026-12-03 · see also [STACK.md](STACK.md) and
+Status: draft v0.14 · 2026-12-03 · see also [STACK.md](STACK.md) and
 [FEEDS.md](FEEDS.md)
 
 ## 1. Summary
@@ -1043,7 +1043,8 @@ agents.
 A complete map of the estate, with who can reach what, is what an attacker
 wants first; and a component that can change the estate is what they want
 second. So: reading is bounded by authority like everything else (a person
-sees what they own and what it depends on, not the whole graph); collector
+sees what they own, who has access to it, and what it depends on, not the
+whole graph); collector
 credentials are read-only and per source; secrets are never stored; the
 actuator is isolated; and Nomos inventories itself, with norms on its own
 configuration.
@@ -1097,6 +1098,7 @@ All four domains are in the first version. This is the order they are built.
 | Relationship to siblings | Nomos is the catalog Pallas reads, takes Pallas's expected controls as a source of norms, and publishes control results and findings that Pallas cites and Aletheia takes as evidence. Published feeds only; works alone |
 | Shared key | System and sub-control: Nomos's system identifier, Pallas's control identifiers |
 | Unit of control checking | Pallas's sub-control, bound to norms once per sub-control and kind of system; roll-up to common controls is Pallas's |
+| What an owner sees | Everything they own, every grant of access on it and the person each grant is held by: an owner is responsible and accountable, and always has visibility over their assets |
 | Catalog attributes | Data kinds, jurisdictions, customer-facing, criticality, AI, owner; each with whether it is asserted or inferred; absent is published as absent |
 | Non-technical controls | Checked from records like the rest: HR, training, ticketing and change, meetings and sign-offs, Pallas's acknowledgements |
 | Feed formats | The siblings' shared convention for the carrier; Nomos's records specified in [FEEDS.md](FEEDS.md) |

@@ -25,6 +25,7 @@ def estate():
         *thing("job", "Workload", part_of=("flow",)),
         *thing("theirs", "Repository", part_of=("org",), owned_by=("bob",)),
         *thing("g-lee", "Entitlement", grants_to=("lee",), on=("repo",)),
+        *thing("g-lee-theirs", "Entitlement", grants_to=("lee",), on=("theirs",)),
     ]
 
 
@@ -64,21 +65,28 @@ def test_what_an_item_is_part_of_shortest_first(store, world, issuer):  # noqa: 
     assert two["hops"][0]["sources"] == [G]
 
 
-def test_what_can_reach_it_stops_at_what_the_caller_may_not_see(store, world, issuer):  # noqa: F811
-    got = reach(store, issuer, "ana", "repo", along=["part_of", "on"])
-    # flow and job are hers; lee's grant is not, and is not named.
-    assert got["reachable_from"] == 2 and got["stopped_at_authority"]
-    assert key(store, "g-lee") not in str(got)
-    # A Nomos owner sees everything, so the search goes on.
-    decide.bootstrap(store, store.item_id(G, "bob"), by="operator")
-    got = reach(store, issuer, "bob", "repo", along=["part_of", "on"])
-    assert got["reachable_from"] == 3 and not got["stopped_at_authority"]
-    # ...and on to the person behind the grant, walking `grants_to` backwards.
-    got = reach(store, issuer, "bob", "repo", along=["on", "^grants_to"], **{"from": {"class": "Person"}})  # fmt: skip
+def test_an_owner_sees_who_can_reach_what_is_theirs(store, world, issuer):  # noqa: F811
+    got = reach(store, issuer, "ana", "repo", along=["on", "^grants_to"],
+                **{"from": {"class": "Person"}})  # fmt: skip
     assert got["reachable_from"] == 1 and labels(got) == ["lee"]
     (path,) = got["paths"]
     assert path["items"] == [key(store, k) for k in ("lee", "g-lee", "repo")]
     assert [h["verb"] for h in path["hops"]] == ["grants_to", "on"]
+    assert not got["stopped_at_authority"]
+
+
+def test_the_search_stops_at_what_the_caller_may_not_see(store, world, issuer):  # noqa: F811
+    # From lee, whom ana sees as a holder of access to her repository, on
+    # to what lee can reach: her repository, and bob's, which is not hers.
+    got = reach(store, issuer, "ana", "lee", direction="from", along=["^grants_to", "on"],
+                **{"to": {"class": "Repository"}})  # fmt: skip
+    assert got["reaches"] == 1 and labels(got) == ["repo"] and got["stopped_at_authority"]
+    assert key(store, "g-lee-theirs") not in str(got) and key(store, "theirs") not in str(got)
+    # A Nomos owner sees everything, so the search goes on.
+    decide.bootstrap(store, store.item_id(G, "bob"), by="operator")
+    got = reach(store, issuer, "bob", "lee", direction="from", along=["^grants_to", "on"],
+                **{"to": {"class": "Repository"}})  # fmt: skip
+    assert got["reaches"] == 2 and not got["stopped_at_authority"]
 
 
 def test_only_to_items_of_a_kind(store, world, issuer):  # noqa: F811
@@ -128,3 +136,13 @@ def test_bad_questions(store, world, issuer, args, error, field):  # noqa: F811
 
 def test_an_item_the_caller_cannot_see_is_not_found(store, world, issuer):  # noqa: F811
     assert reach(store, issuer, "ana", "theirs", along=["part_of"])["error"] == "not_found"
+
+
+def test_an_owner_answers_for_the_grants_on_what_they_own(store, world, issuer):  # noqa: F811
+    from nomos import authority
+
+    ana = authority.scope(store, principal(store, issuer, email="ana@example.org"))
+    v = {k: reconcile.view_item(store, G, k) for k in ("g-lee", "lee", "g-lee-theirs", "theirs")}
+    assert v["g-lee"] in ana.mine  # hers to answer for
+    assert v["lee"] in ana.context and v["lee"] not in ana.mine  # shown, not answered for
+    assert not ana.sees(v["g-lee-theirs"]) and not ana.sees(v["theirs"])

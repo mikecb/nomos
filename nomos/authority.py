@@ -8,6 +8,10 @@ estate is what an attacker wants first. A person sees:
                                   part of those, however deep
     what they answer for          the same for anyone they stand in for
                                   (a report who has left)
+    who can reach it              every grant of access on what they own,
+                                  which they answer for too, and the people
+                                  those grants are held by, as context: an
+                                  owner is accountable for who has access
     what that is part of          the systems, accounts and organisations
                                   above what they own, as context
     what it depends on            one step along `depends_on`, as context
@@ -36,6 +40,7 @@ from nomos.store import Store
 _DEPTH = 12  # how far down or up `part of` is followed
 _OWN_HOPS = 4  # account owned by a person, repository owned by the account...
 DEPENDS = "depends_on"
+GRANT_ON, GRANTS_TO = "on", "grants_to"  # a grant of access, and who holds it
 
 
 class NotFound(Exception):
@@ -122,7 +127,11 @@ def scope(store: Store, p: auth.Principal) -> Scope:
     people = _stood_in_for(store, me)
     owned = _owned_by(store, people)
     mine = owned | _walk(store, owned, down=True)
-    context = _walk(store, mine, down=False)
+    # An owner is accountable for who has access to what they own.
+    grants = {g for gs in graph.edges(store, mine, [GRANT_ON], "in").values() for g in gs}
+    mine |= grants
+    holders = {h for hs in graph.edges(store, grants, [GRANTS_TO], "out").values() for h in hs}
+    context = _walk(store, mine, down=False) | (holders - mine)
     for xs in graph.edges(store, mine, [DEPENDS], "out").values():
         context.update(xs)
     norms = {
