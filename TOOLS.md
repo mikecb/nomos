@@ -19,10 +19,11 @@ tools, each named for a task someone actually has. Seventeen are built
 agent) or a platform agent's service identity. The caller never passes an
 identity as an argument; it comes from the token.
 
-**Authority.** A person sees what they own or have custody of, what those
-things are part of, and what they depend on. Anything outside is reported as
-not found, not as forbidden, so the interface does not reveal what exists
-elsewhere. A path query stops at the edge of what the caller may see and
+**Authority.** A person sees what they own or have custody of, the grants
+of access on those and who holds them (an owner is accountable for who has
+access to what is theirs), what those things are part of, and what they
+depend on. Anything outside is reported as not found, not as forbidden, so
+the interface does not reveal what exists elsewhere. A path query stops at the edge of what the caller may see and
 says that it stopped.
 
 **Tiers.** Each tool belongs to one tier.
