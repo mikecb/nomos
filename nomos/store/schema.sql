@@ -498,3 +498,28 @@ END $$ LANGUAGE plpgsql;
 DROP TRIGGER IF EXISTS decision_no_update ON decision;
 CREATE TRIGGER decision_no_update BEFORE UPDATE OR DELETE ON decision
     FOR EACH ROW EXECUTE FUNCTION decision_append_only();
+
+-- Every tool call, read or write (TOOLS 1): who, what, and for a write its
+-- idempotency key, rationale and result, so a repeated call returns the
+-- first result and records nothing new. Append-only.
+CREATE TABLE IF NOT EXISTS tool_call (
+    seq       bigserial PRIMARY KEY,
+    at        timestamptz NOT NULL,
+    tool      text NOT NULL,
+    subject   text NOT NULL,           -- the token's subject
+    person    bigint REFERENCES item,  -- the person it stands for
+    via       jsonb NOT NULL,          -- how they signed in, never the token
+    idem_key  text,
+    rationale text,
+    outcome   text NOT NULL,           -- ok, or the error's code
+    result    jsonb,                   -- kept for writes only
+    UNIQUE (subject, tool, idem_key)
+);
+
+CREATE OR REPLACE FUNCTION tool_call_append_only() RETURNS trigger AS $$
+BEGIN
+    RAISE EXCEPTION 'tool_call is append-only';
+END $$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS tool_call_no_update ON tool_call;
+CREATE TRIGGER tool_call_no_update BEFORE UPDATE OR DELETE ON tool_call
+    FOR EACH ROW EXECUTE FUNCTION tool_call_append_only();

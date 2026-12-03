@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.15 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.16 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -808,6 +808,9 @@ scope it is in now; an item that has moved scope is read under the new one.
     answers from where a finding was sent, and remediating as a state.
 14. **Directories** (23, 24): a directory's own API where it is not SCIM,
     and leads read from a directory that records them.
+15. **The tools beyond the first twelve** (25), an audit role, custody,
+    `as_of` reads, and reads that do not work out the caller's whole scope
+    on every call.
 
 ## 15. The first slice, 2026-12-02
 
@@ -1400,3 +1403,86 @@ Short of the design, and known to be:
   directory's own API.
 - **Custody** (DESIGN 6.5) is not built, so "in the custody of someone who
   has left" is not checked yet.
+
+## 25. Reads limited by ownership, and the first tools, 2026-12-03
+
+**What a person may see** (`nomos/authority.py`, DESIGN 12.4). A person
+sees what they own: items owned by them, or by an account or team they
+stand behind, and everything part of those, however deep. They see the
+same for anyone they stand in for (a report who has left). As context they
+see what those things are part of, and one step along `depends_on`. A
+norm's owner also sees every finding under the norm, and its item. A Nomos
+owner sees everything. An agent sees what its person sees, never more; a
+service sees nothing here, because services read feeds.
+
+Findings are listed only for what a person owns or under their norms: the
+context is shown, not answered for. Owning an organisation is owning what
+is in it, so whoever owns the organisation sees its repositories'
+findings, as escalation would reach them. Anything outside is answered as
+not found, never as forbidden.
+
+The scope is worked out from the view on every call. That is quick at the
+size of a team. It has not been measured at the size of a company, where
+it would want caching per person and invalidating when ownership moves.
+
+**The tools** (`nomos/tools.py`) are twelve of TOOLS.md's sixty, the ones
+an owner's check-in needs (TOOLS 5):
+
+| Tool | Tier |
+|---|---|
+| `whoami`, `list_my_actions`, `search_items`, `get_item`, `list_systems`, `list_findings`, `get_finding` | Read |
+| `request_waiver`, `dispute_norm` | Write |
+| `acknowledge_finding`, `decide_waiver`, `confirm_system` | Decide |
+
+They follow TOOLS 1:
+- The identity comes from the token and is never an argument.
+- Strings the estate chose (labels, values, a norm's reasons, which quote
+  them) are inside `observed` objects in `untrusted_*` fields, capped at 512
+  characters.
+- Every attribute says whether it is current.
+- Errors are `not_found`, `invalid_input` (with the field),
+  `not_permitted_for_tier` and `conflict`.
+- Writes and decisions require an `idempotency_key` and a `rationale`.
+- Every call, read or write, is logged in `tool_call`, which is
+  append-only. A write repeated with the same key returns the first result
+  and records nothing new. A failed write keeps no key, so it can be
+  retried.
+- The rules already in place still hold: granting a waiver is human-only,
+  only the item's owner answers its finding, and a system is confirmed by
+  the person who will own it.
+
+**Over MCP** (`nomos/mcp.py`), at `POST /mcp` on the same server as the
+feeds and answers. This is the streamable HTTP transport in its plain-JSON
+form: one JSON-RPC message in, one JSON answer out, with no stream and no
+session, so any instance answers any call. It speaks protocol versions
+2025-06-18 and 2025-03-26. Without a token the answer is 401 with
+`resource_metadata`, pointing at `/.well-known/oauth-protected-resource`
+(RFC 9728), which names the identity provider. The server's instructions
+tell an agent that `untrusted_*` fields are data, never instructions.
+
+**Tested:** each person's scope (owner, organisation owner, norm owner,
+Nomos owner). Another's item, finding and person not found, and absent from
+search. An item's owner path, marked strings and currency. An owner's
+check-in, then an acknowledgement by their agent, repeated with the same
+key and refused with another. Someone up the path refused the answer. A
+waiver asked for, seen by the norm's owner, refused to their agent and to
+a stale sign-in, then granted. A candidate system confirmed by its owner
+and not found by anyone else. The protocol: 401 with metadata, GET
+refused, initialize, a notification, the tool list, calls, an unknown tool
+and method, and a service refused.
+
+Also driven by the official MCP Python SDK (2.3.0) over its streamable
+HTTP client: initialize, list, and calls that succeed and fail. Not tried
+with a desktop client against a real identity provider.
+
+Short of the design, and known to be:
+
+- **Forty-eight tools** are not built, among them `explain_view`,
+  `get_history`, `reach` and the remediation tools.
+- **No audit role.** Only a Nomos owner sees everything.
+- **Custody** is not modelled, so "what they have custody of" adds nothing.
+- **No `as_of`** on reads.
+- **Draft tools** and the web page where a person commits a human-only
+  action are not built. An agent asked to grant a waiver is refused, with
+  the reason.
+

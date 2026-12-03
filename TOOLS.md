@@ -1,11 +1,14 @@
 # Nomos — Tool Interface
 
-Status: draft v0.1 · 2026-12-02 · companion to [DESIGN.md](DESIGN.md),
+Status: draft v0.2 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md),
 [STACK.md](STACK.md) and [FEEDS.md](FEEDS.md)
 
 The tool interface is how every agent, a person's or the platform's, works
 with Nomos. It is served over the Model Context Protocol. There are 60
-tools, each named for a task someone actually has. None is built.
+tools, each named for a task someone actually has. Twelve are built
+(STACK 25): `whoami`, `list_my_actions`, `search_items`, `get_item`,
+`list_systems`, `list_findings`, `get_finding`, `acknowledge_finding`,
+`request_waiver`, `dispute_norm`, `decide_waiver`, `confirm_system`.
 
 ## 1. Conventions
 
