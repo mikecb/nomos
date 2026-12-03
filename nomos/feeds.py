@@ -135,6 +135,10 @@ def _owner(store: Store, record: int | None, since) -> dict | None:
     }
 
 
+# Findings on these are about one person's own required items (DESIGN 6.7).
+PERSONAL = "Acknowledgement"
+
+
 def _findings(store: Store) -> dict[str, tuple]:
     out = {}
     rows = store.conn.execute(
@@ -155,6 +159,8 @@ def _findings(store: Store) -> dict[str, tuple]:
         id_, kind, state, base_severity, opened_at, why_opened, resolved_at, why_resolved,
         item, class_, type_, title, meta, norm_id, norm_version, system, norm_name,
     ) in rows:  # fmt: skip
+        if class_ == PERSONAL:
+            continue  # a person's own required item is never published (FEEDS 5)
         key = f"fnd_{b32(id_)}"
         sys_ident = systems.identifier(store, system) if system else None
         record = {
@@ -425,11 +431,13 @@ def app(store: Store, readers):
         if environ["REQUEST_METHOD"] != "GET":
             return respond(start, "405 Method Not Allowed")
         parts = environ.get("PATH_INFO", "").strip("/").split("/")
+        scheme, _, token = environ.get("HTTP_AUTHORIZATION", "").partition(" ")
+        granted = readers(token) if scheme == "Bearer" and token else None
+        if len(parts) == 3 and parts[:2] == ["exports", f"v{V}"]:
+            return export(environ, start, parts[2], granted)
         if len(parts) != 4 or parts[:2] != ["feeds", f"v{V}"]:
             return respond(start, "404 Not Found")
         _, _, feed, what = parts
-        scheme, _, token = environ.get("HTTP_AUTHORIZATION", "").partition(" ")
-        granted = readers(token) if scheme == "Bearer" and token else None
         if granted is None:
             return respond(start, "401 Unauthorized")
         if feed not in FEEDS or what not in ("snapshot", "changes"):
@@ -444,14 +452,45 @@ def app(store: Store, readers):
             if what == "changes":
                 lines = changes(store, feed, query.get("after", ["0"])[0])
             else:
-                as_of = query.get("as_of", [None])[0]
-                when = datetime.fromisoformat(as_of.replace("Z", "+00:00")) if as_of else None
-                if when and when.tzinfo is None:
-                    when = when.replace(tzinfo=store.clock().tzinfo)
-                lines = snapshot(store, feed, when)
+                lines = snapshot(store, feed, _as_of(store, query.get("as_of", [None])[0]))
         except ValueError:
             return respond(start, "400 Bad Request", b"bad cursor or date\n")
         body = "".join(json.dumps(x, sort_keys=True) + "\n" for x in lines).encode()
         return respond(start, "200 OK", body, "application/x-ndjson")
 
+    def export(environ, start, name, granted):
+        """An export is read by whoever may read the feed it is built from."""
+        from nomos import exports
+
+        if granted is None:
+            return respond(start, "401 Unauthorized")
+        if name not in EXPORTS:
+            return respond(start, "404 Not Found")
+        if EXPORTS[name] not in granted:
+            return respond(start, "403 Forbidden")
+        query = parse_qs(environ.get("QUERY_STRING", ""))
+        if set(query) - {"as_of"}:
+            return respond(start, "400 Bad Request", b"unknown parameter\n")
+        try:
+            when = _as_of(store, query.get("as_of", [None])[0])
+        except ValueError:
+            return respond(start, "400 Bad Request", b"bad date\n")
+        if name == "oscal":
+            body = json.dumps(exports.oscal(store, when), sort_keys=True).encode()
+            return respond(start, "200 OK", body, "application/json")
+        lines = exports.ocsf(store, when)
+        body = "".join(json.dumps(x, sort_keys=True) + "\n" for x in lines).encode()
+        return respond(start, "200 OK", body, "application/x-ndjson")
+
     return handle
+
+
+# Each export, and the feed whose readers may read it.
+EXPORTS = {"oscal": "control-results", "ocsf": "findings"}
+
+
+def _as_of(store: Store, text: str | None) -> datetime | None:
+    if not text:
+        return None
+    when = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    return when if when.tzinfo else when.replace(tzinfo=store.clock().tzinfo)

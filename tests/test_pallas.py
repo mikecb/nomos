@@ -83,6 +83,10 @@ def test_unaccepted_for_two_weeks_is_a_finding_for_that_person(store, issuer, op
     rules.evaluate(store, opa)
     opened = rules.findings(store)
     assert len(opened) == 3 and {f["norm"] for f in opened} == {"nomos.norms.people.acknowledged"}
+    # A person's own required items are routed to them and never published.
+    from nomos import exports, feeds
+
+    assert feeds.changes(store, "findings") == [] and exports.ocsf(store) == []
 
     (mine,) = use(store, issuer, "lee@example.org", "list_my_actions")["findings_to_answer"]
     assert "is not accepted" in json.dumps(mine)

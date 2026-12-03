@@ -131,6 +131,9 @@ def _main(argv: list[str] | None = None) -> int:
     ro.add_argument("--default", nargs=2, metavar=("GRAPH", "KEY"), help="who gets the unowned")
     ro.add_argument("--dry-run", action="store_true", help="say what would be sent; send nothing")
     sub.add_parser("routing", help="where each routed finding went")
+    ex = sub.add_parser("export", help="control results as OSCAL, or findings as OCSF")
+    ex.add_argument("format", choices=["oscal", "ocsf"])
+    ex.add_argument("--as-of", help="a recorded time, ISO 8601")
     fd = sub.add_parser("feed", help="print a feed's snapshot, or its changes after a cursor")
     fd.add_argument("name", choices=feeds.FEEDS)
     fd.add_argument("--after", help="a cursor; without it, the snapshot")
@@ -313,6 +316,15 @@ def _main(argv: list[str] | None = None) -> int:
                 f"{system} {sub:16} {r['result']}{note}{exc}  "
                 f"{c['evaluated']}/{c['in_scope']} evaluated, {c['deviating']} deviating"
             )
+    elif args.cmd == "export":
+        from nomos import exports
+
+        when = feeds._as_of(store, args.as_of)
+        if args.format == "oscal":
+            print(json.dumps(exports.oscal(store, when), indent=2, sort_keys=True))
+        else:
+            for event in exports.ocsf(store, when):
+                print(json.dumps(event, sort_keys=True))
     elif args.cmd == "tiers":
         worded = systems.tiers(store)
         if not worded:

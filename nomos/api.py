@@ -96,7 +96,7 @@ def app(store: Store, verifier: auth.Verifier, feed_readers):
 
     def handle(environ, start):
         path = environ.get("PATH_INFO", "").strip("/").split("/")
-        if path[0] == "feeds":
+        if path[0] in ("feeds", "exports"):
             return serve_feeds(environ, start)
         if path == ["mcp"]:
             return mcp.handle(store, verifier, environ, lambda *a: respond(start, *a))

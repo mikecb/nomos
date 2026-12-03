@@ -58,13 +58,14 @@ Building has started. What exists:
   severity raised for outside obligations and tier 1 systems.
 - `nomos/feeds.py`: the feeds of FEEDS.md (`catalog`, `control-results`,
   `findings`, system events), as an append-only log read by snapshot and by
-  cursor.
+  cursor. `nomos/exports.py`: control results as OSCAL assessment results,
+  and findings as OCSF Compliance Finding events.
 
 Runs at full design size are written up in STACK 13, with the raw results
 in `docs/loadtest/`. The slice from GitHub to findings is STACK 15, with
 what it leaves out; the reconciler is STACK 16, ownership and systems STACK 17,
 the feeds STACK 18, routing STACK 19,
-answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24, reads and tools STACK 25, control results STACK 26, severity STACK 27, Pallas's feeds STACK 28, access against acknowledgements STACK 29.
+answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24, reads and tools STACK 25, control results STACK 26, severity STACK 27, Pallas's feeds STACK 28, access against acknowledgements STACK 29, OSCAL and OCSF exports STACK 30.
 
 Not yet: the other collectors, most of the tools, agents, the actuator.
 
@@ -115,6 +116,8 @@ Controls Pallas expects, bound to norms by their owner, and their results:
 uv run nomos collect pallas --url https://pallas.example.com   # all three feeds
 uv run nomos collect pallas --file acknowledgements.ndjson     # one, as `pallas feed` prints it
 uv run nomos tiers
+uv run nomos export oscal > control-results.oscal.json   # for audit tools
+uv run nomos export ocsf                                  # findings, one event a line
 uv run nomos bind CC-ENC-01.2 Repository nomos.norms.github.secret_scanning --why "..."
 uv run nomos binding approve bnd_0001
 uv run nomos controls
