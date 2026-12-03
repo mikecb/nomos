@@ -3,6 +3,11 @@
 Built from fact_current and thrown away at will. It answers reach and path
 questions over the current view; it is not the record.
 
+    reach(start, along, direction)    every node reachable from the start
+    paths(start, steps, goals)        the shortest path to each goal reached,
+                                      each step a verb and the direction it
+                                      is walked in
+
 Not yet built: the delta overlay that keeps a projection current between
 rebuilds, and kind masks beyond an arbitrary allowed-node mask.
 """
@@ -60,13 +65,15 @@ class Projection:
         return cls(s, o, p, verbs)
 
     @classmethod
-    def build(cls, conn: psycopg.Connection) -> Projection:
-        """Scan every current relationship out of the store."""
+    def build(cls, conn: psycopg.Connection, graph: int | None = None) -> Projection:
+        """Scan every current relationship out of the store, or out of one
+        graph (the view, for the rules)."""
         verbs = {name: pid for pid, name in conn.execute("SELECT id, name FROM dict_predicate")}
+        where = "o_is_item" if graph is None else f"o_is_item AND g = {int(graph)}"
         buf = bytearray()
         with conn.cursor() as cur:
             with cur.copy(
-                "COPY (SELECT s, o, p FROM fact_current WHERE o_is_item) TO STDOUT (FORMAT binary)"
+                f"COPY (SELECT s, o, p FROM fact_current WHERE {where}) TO STDOUT (FORMAT binary)"
             ) as copy:
                 for chunk in copy:
                     buf += chunk
@@ -128,3 +135,68 @@ class Projection:
             found.append(frontier)
             depth += 1
         return np.concatenate(found) if found else np.empty(0, dtype=np.int64)
+
+    def paths(
+        self,
+        start: int,
+        steps: Iterable[tuple[str, str]],
+        goals: Iterable[int],
+        avoiding: np.ndarray | None = None,
+        max_depth: int | None = None,
+    ) -> tuple[dict[int, list[int]], np.ndarray]:
+        """A shortest path from `start` to each of `goals` it reaches.
+
+        `steps` are (verb, direction) pairs: 'out' walks an edge the way it
+        was stated, 'in' walks it backwards. A path may use them in any
+        order. `avoiding` is a boolean mask of nodes a path may not pass
+        through or end at. Returns {goal: [start, ..., goal]} and every node
+        the search visited, the start included, which is what a caller needs
+        to say whether "no path" can be believed.
+        """
+        if not 0 <= start < self.n:
+            return {}, np.asarray([start], dtype=np.int64)
+        steps = list(steps)
+        sides = []
+        for side, direction in ((self._fwd, "out"), (self._rev, "in")):
+            verbs = [v for v, d in steps if d == direction]
+            if verbs:
+                sides.append((side, self._verb_mask(verbs)))
+        visited = np.zeros(self.n, dtype=bool)
+        visited[start] = True
+        parent: dict[int, int] = {}
+        frontier = np.asarray([start], dtype=np.int64)
+        depth = 0
+        while len(frontier) and (max_depth is None or depth < max_depth):
+            nbs, pars = [], []
+            for (indptr, indices, labels), ok in sides:
+                starts = indptr[frontier]
+                counts = indptr[frontier + 1] - starts
+                total = int(counts.sum())
+                if total == 0:
+                    continue
+                offsets = np.repeat(starts - (np.cumsum(counts) - counts), counts)
+                idx = np.arange(total, dtype=np.int64) + offsets
+                keep = ok[labels[idx]]
+                nbs.append(indices[idx][keep])
+                pars.append(np.repeat(frontier, counts)[keep])
+            if not nbs:
+                break
+            nb, par = np.concatenate(nbs), np.concatenate(pars)
+            keep = ~visited[nb]
+            if avoiding is not None:
+                keep &= ~avoiding[nb]
+            nb, first = np.unique(nb[keep], return_index=True)
+            par = par[keep][first]
+            visited[nb] = True
+            parent.update(zip(nb.tolist(), par.tolist(), strict=True))
+            frontier = nb
+            depth += 1
+        out = {}
+        for g in goals:
+            if g == start or not 0 <= g < self.n or not visited[g]:
+                continue
+            path = [g]
+            while path[-1] != start:
+                path.append(parent[path[-1]])
+            out[g] = path[::-1]
+        return out, np.flatnonzero(visited)

@@ -204,5 +204,7 @@ def collect(
     store: Store, fetch: Fetch, feed: str = "expected-controls"
 ) -> tuple[RunStats, Reading]:
     reading = read(fetch, feed)
-    stats = store.collect(GRAPH, [SCOPES[feed]], reading.assertions)
+    # Pallas names people by email and says nothing of whether they have left.
+    blind = {"active"} if feed == "acknowledgements" else set()
+    stats = store.collect(GRAPH, [SCOPES[feed]], reading.assertions, uncovered=blind)
     return stats, reading

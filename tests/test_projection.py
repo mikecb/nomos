@@ -85,3 +85,61 @@ def test_built_from_the_store(store):
     )
     proj = Projection.build(store.conn)
     assert set(proj.reach([ids["a"]], along=["connects_to", "can_access"]).tolist()) == {ids["b"]}
+
+
+def naive_distances(edges, start, steps, avoid, max_depth):
+    adj = {}
+    for s, v, o in edges:
+        if (v, "out") in steps:
+            adj.setdefault(s, set()).add(o)
+        if (v, "in") in steps:
+            adj.setdefault(o, set()).add(s)
+    dist, frontier, depth = {start: 0}, {start}, 0
+    while frontier and (max_depth is None or depth < max_depth):
+        depth += 1
+        frontier = {b for a in frontier for b in adj.get(a, ()) if b not in dist and b not in avoid}
+        dist.update(dict.fromkeys(frontier, depth))
+    return dist
+
+
+@settings(max_examples=200, deadline=None)
+@given(
+    EDGES,
+    st.integers(0, 12),
+    st.sets(st.tuples(st.sampled_from(VERBS), st.sampled_from(["out", "in"])), min_size=1),
+    st.sets(st.integers(0, 12)),
+    st.sets(st.integers(0, 12), max_size=3),
+    st.one_of(st.none(), st.integers(1, 4)),
+)
+def test_paths_are_shortest_and_walk_only_what_is_allowed(
+    edges, start, steps, goals, avoid, max_depth
+):
+    proj = Projection.from_edges(edges)
+    mask = np.zeros(proj.n, dtype=bool)
+    for a in avoid - {start}:
+        if a < proj.n:
+            mask[a] = True
+    got, visited = proj.paths(start, steps, goals, avoiding=mask, max_depth=max_depth)
+    dist = naive_distances(edges, start, steps, avoid - {start}, max_depth)
+    reached = {g for g in goals if g in dist and g != start and g < proj.n}
+    assert set(got) == reached
+    allowed = {(s, o) for s, v, o in edges if (v, "out") in steps}
+    allowed |= {(o, s) for s, v, o in edges if (v, "in") in steps}
+    for g, path in got.items():
+        assert path[0] == start and path[-1] == g and len(path) - 1 == dist[g]
+        assert all(pair in allowed for pair in zip(path, path[1:], strict=False))
+        assert not set(path[1:]) & avoid
+    if start < proj.n:
+        assert set(visited.tolist()) == {n for n in dist if n < proj.n}
+
+
+def test_paths_over_one_graph(store):
+    def rel(s, p, o):
+        return Assertion("+", s, "Workload", "vm", "s1", p, True, o)
+
+    store.collect("observed/a", ["s1"], [rel("a", "connects_to", "b")])
+    store.collect("observed/b", ["s1"], [rel("b", "connects_to", "c")])
+    a, b = (store.item_id("observed/a", k) for k in "ab")
+    only_a = Projection.build(store.conn, store.graph("observed/a"))
+    assert only_a.paths(a, [("connects_to", "out")], [b])[0] == {b: [a, b]}
+    assert only_a.edges == 1
