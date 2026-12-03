@@ -5,6 +5,10 @@ may make it and recorded with how they signed in (DESIGN 10.3, 12.1, 12.3).
     naming a norm's owner              a Nomos owner, signed in recently
     naming a team's lead               a Nomos owner, or whoever answers for
                                        the team now, signed in recently
+    proposing a binding                anyone signed in, an agent included
+    approving, refusing or retiring    the sub-control's owner, as Pallas
+      a binding; saying why a            names them, or a Nomos owner: a
+      sub-control stays unbound          person, not an agent
     granting and revoking roles        a Nomos owner, signed in recently
     proposing a system                 anyone signed in, an agent included
     confirming a system                the person who will own it
@@ -22,7 +26,7 @@ from __future__ import annotations
 
 from psycopg.types.json import Jsonb
 
-from nomos import answers, auth, graph, rules, systems, teams
+from nomos import answers, auth, controls, graph, rules, systems, teams
 from nomos.auth import Forbidden, Principal
 from nomos.store import Store
 
@@ -176,6 +180,58 @@ def set_team_lead(store: Store, p: Principal, team_record: int, lead_record: int
             p.record(),
             lead=_key(store, lead) if lead else None,
         )
+
+
+# -- bindings ---------------------------------------------------------------------------
+
+
+def propose_binding(
+    store: Store, p: Principal, sub_control: str, class_: str, norms: list[str], why: str
+) -> str:
+    """Anyone signed in may propose, an agent included: proposing binds nothing."""
+    if p.kind == "service" or p.person is None:
+        raise Forbidden("a binding is proposed by a person or their agent")
+    by = p.actor or _key(store, p.person)
+    with store.conn.transaction():
+        b, v = controls.propose(store, sub_control, class_, norms, why, by)
+        _record(
+            store, "propose_binding", controls.bnd(b), p.person, p.record(),
+            version=v, sub_control=sub_control, class_=class_, norms=sorted(norms),
+        )  # fmt: skip
+    return controls.bnd(b)
+
+
+def _sub_control_owner(store: Store, p: Principal, sub_control: str, action: str) -> int:
+    me = auth.require_person(p, action)
+    if me not in controls.sub_control_owners(store, sub_control) and not holds(store, me):
+        raise Forbidden("only the sub-control's owner in Pallas, or a Nomos owner, can do this")
+    return me
+
+
+def decide_binding(store: Store, p: Principal, b: int, approve: bool) -> int:
+    sub = controls.binding(store, b)["sub_control"]
+    me = _sub_control_owner(store, p, sub, "decide_binding")
+    with store.conn.transaction():
+        v = controls.decide(store, b, approve, me)
+        action = "approve_binding" if approve else "refuse_binding"
+        _record(store, action, controls.bnd(b), me, p.record(), version=v)
+    return v
+
+
+def retire_binding(store: Store, p: Principal, b: int) -> int:
+    sub = controls.binding(store, b)["sub_control"]
+    me = _sub_control_owner(store, p, sub, "retire_binding")
+    with store.conn.transaction():
+        v = controls.retire(store, b, me)
+        _record(store, "retire_binding", controls.bnd(b), me, p.record(), version=v)
+    return v
+
+
+def mark_unbindable(store: Store, p: Principal, sub_control: str, reason: str | None) -> None:
+    me = _sub_control_owner(store, p, sub_control, "mark_unbindable")
+    with store.conn.transaction():
+        controls.mark_unbindable(store, sub_control, reason, me)
+        _record(store, "mark_unbindable", sub_control, me, p.record(), reason=reason)
 
 
 # -- systems ----------------------------------------------------------------------------

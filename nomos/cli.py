@@ -7,7 +7,20 @@ import json
 import os
 import sys
 
-from nomos import answers, api, auth, decide, feeds, graph, reconcile, route, rules, systems, teams
+from nomos import (
+    answers,
+    api,
+    auth,
+    controls,
+    decide,
+    feeds,
+    graph,
+    reconcile,
+    route,
+    rules,
+    systems,
+    teams,
+)
 from nomos.store import Store
 
 
@@ -31,15 +44,32 @@ def _main(argv: list[str] | None = None) -> int:
     sub.add_parser("init-db", help="create the tables")
     sub.add_parser("counts", help="row counts of the main tables")
     c = sub.add_parser("collect", help="read a source into its graph")
-    c.add_argument("source", choices=["github", "directory"])
+    c.add_argument("source", choices=["github", "directory", "pallas"])
     c.add_argument(
-        "target", nargs="+", help="for github: owner/repository; for a directory: its name"
+        "target", nargs="*", help="for github: owner/repository; for a directory: its name"
     )
+    c.add_argument("--url", help="for pallas: its base URL (token in NOMOS_PALLAS_TOKEN)")
     c.add_argument("--scim", help="for a directory: its SCIM base URL (token in NOMOS_SCIM_TOKEN)")
-    c.add_argument("--file", help="for a directory: a SCIM export, {Users: [...], Groups: [...]}")
+    c.add_argument(
+        "--file",
+        help="for a directory: a SCIM export; for pallas: a snapshot of expected controls",
+    )
     c.add_argument(
         "--github-attribute", help="for a directory: the attribute holding GitHub logins"
     )
+    bd = sub.add_parser("bind", help="propose that norms check a sub-control on a class")
+    bd.add_argument("sub_control")
+    bd.add_argument("item_class", metavar="CLASS")
+    bd.add_argument("norms", nargs="+", help="norm package names")
+    bd.add_argument("--why", required=True)
+    bv = sub.add_parser("binding", help="approve, refuse or retire a binding")
+    bv.add_argument("verb", choices=["approve", "refuse", "retire"])
+    bv.add_argument("binding", help="its bnd_ identifier")
+    sub.add_parser("bindings", help="every binding and its versions")
+    ub = sub.add_parser("unbindable", help="say why a sub-control stays unbound")
+    ub.add_argument("sub_control")
+    ub.add_argument("reason", choices=["too_vague", "no_source", "clear"])
+    sub.add_parser("controls", help="the result for every system and sub-control expected")
     a = sub.add_parser("adopt", help="adopt the norms under a directory")
     a.add_argument("directory")
     r = sub.add_parser("retire", help="retire a norm by its package name")
@@ -114,6 +144,26 @@ def _main(argv: list[str] | None = None) -> int:
     elif args.cmd == "counts":
         for name, n in store.counts().items():
             print(f"{name:16} {n}")
+    elif args.cmd == "collect" and args.source == "pallas":
+        from nomos.collect import pallas
+
+        if bool(args.url) == bool(args.file):
+            print("Pallas is read from --url BASE or --file PATH", file=sys.stderr)
+            return 2
+        fetch = pallas.url_fetch(args.url) if args.url else pallas.file_fetch(args.file)
+        try:
+            stats, reading = pallas.collect(store, fetch)
+        except pallas.Incomplete as e:
+            print(e, file=sys.stderr)
+            return 1
+        print(
+            f"{reading.expected} expected controls; {stats.opened} facts new, {stats.closed} closed"
+        )
+        for key in reading.skipped:
+            print(f"  skipped, not a system and sub-control: {key}")
+    elif args.cmd == "collect" and not args.target:
+        print("name what to read", file=sys.stderr)
+        return 2
     elif args.cmd == "collect" and args.source == "directory":
         from nomos.collect import directory
 
@@ -213,6 +263,37 @@ def _main(argv: list[str] | None = None) -> int:
             print(f"{t['team']:40} led by {t['lead']}  (named by {t['named_by']})")
         for t in teams.unled(store):
             print(f"{graph.describe(store, [t])[t]['label']:40} owns things and has no lead")
+    elif args.cmd == "bind":
+        ident = decide.propose_binding(
+            store, signed_in(store), args.sub_control, args.item_class, args.norms, args.why
+        )
+        print(f"{ident} proposed; its sub-control's owner approves it")
+    elif args.cmd == "binding":
+        b = controls.binding_id(args.binding)
+        if args.verb == "retire":
+            v = decide.retire_binding(store, signed_in(store), b)
+        else:
+            v = decide.decide_binding(store, signed_in(store), b, args.verb == "approve")
+        print(f"{controls.bnd(b)} version {v}: {args.verb}d")
+    elif args.cmd == "bindings":
+        for b in controls.listing(store):
+            print(f"{b['id']}  {b['sub_control']} on {b['class']}")
+            for v in b["versions"]:
+                print(
+                    f"   v{v['version']} {v['state']:9} {', '.join(v['norms'])}  ({v['rationale']})"
+                )
+    elif args.cmd == "unbindable":
+        reason = None if args.reason == "clear" else args.reason
+        decide.mark_unbindable(store, signed_in(store), args.sub_control, reason)
+    elif args.cmd == "controls":
+        for (system, sub), r in sorted(controls.results(store).items()):
+            c = r["coverage"]
+            note = f" ({r['unbound_reason']})" if r["unbound_reason"] else ""
+            exc = f" under {r['exception']}" if r["exception"] else ""
+            print(
+                f"{system} {sub:16} {r['result']}{note}{exc}  "
+                f"{c['evaluated']}/{c['in_scope']} evaluated, {c['deviating']} deviating"
+            )
     elif args.cmd == "bootstrap":
         import getpass
 

@@ -218,7 +218,14 @@ HUMAN_ONLY = {
     "revoke_role",
 }
 # An owner's own act: a person, not an agent, but no fresh sign-in needed.
-PERSON_ONLY = {"confirm_system", "amend_system", "retire_system"}
+PERSON_ONLY = {
+    "confirm_system",
+    "amend_system",
+    "retire_system",
+    "decide_binding",
+    "retire_binding",
+    "mark_unbindable",
+}
 
 
 def require_person(p: Principal, action: str) -> int:

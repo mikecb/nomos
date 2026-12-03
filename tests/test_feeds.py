@@ -174,7 +174,9 @@ def test_a_reader_gets_the_feeds_it_was_granted_and_no_others(store, opa):  # no
     assert call(app, "/feeds/v1/findings/snapshot", "pallas")[0] == 403
     assert call(app, "/feeds/v1/catalog/snapshot", "nobody")[0] == 401
     assert call(app, "/feeds/v1/catalog/snapshot", None)[0] == 401
-    assert call(app, "/feeds/v1/control-results/snapshot", "pallas")[0] == 404
+    # A feed that exists and was not granted is refused; one that does not exist is not found.
+    assert call(app, "/feeds/v1/control-results/snapshot", "pallas")[0] == 403
+    assert call(app, "/feeds/v1/no-such-feed/snapshot", "pallas")[0] == 404
     assert call(app, "/feeds/v1/catalog/changes?after=x", "pallas")[0] == 400
     assert call(app, "/feeds/v1/catalog/changes?since=1", "pallas")[0] == 400
     assert call(app, "/feeds/v1/catalog/snapshot", "pallas", method="POST")[0] == 405

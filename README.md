@@ -49,17 +49,20 @@ Building has started. What exists:
   reaches a person.
 - `nomos/authority.py`, `nomos/tools.py`, `nomos/mcp.py`: what each person
   may see, and twelve of the tools of TOOLS.md over MCP, limited by it.
-- `nomos/feeds.py`: three of the feeds of FEEDS.md (`catalog`, `findings`,
-  system events), as an append-only log read by snapshot and by cursor.
+- `nomos/collect/pallas.py`, `nomos/controls.py`: the controls Pallas
+  expects of each system, bindings from sub-controls to norms, and a result
+  for each system and sub-control.
+- `nomos/feeds.py`: the feeds of FEEDS.md (`catalog`, `control-results`,
+  `findings`, system events), as an append-only log read by snapshot and by
+  cursor.
 
 Runs at full design size are written up in STACK 13, with the raw results
 in `docs/loadtest/`. The slice from GitHub to findings is STACK 15, with
 what it leaves out; the reconciler is STACK 16, ownership and systems STACK 17,
 the feeds STACK 18, routing STACK 19,
-answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24, reads and tools STACK 25.
+answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24, reads and tools STACK 25, control results STACK 26.
 
-Not yet: the `control-results` feed, the other collectors, most of the
-tools, agents, the actuator.
+Not yet: the other collectors, most of the tools, agents, the actuator.
 
 ## Running it
 
@@ -100,6 +103,15 @@ Who each finding goes to, first without sending anything:
 uv run nomos route --dry-run
 uv run nomos route --channel github-issues --repo OWNER/REPOSITORY
 uv run nomos routing
+```
+
+Controls Pallas expects, bound to norms by their owner, and their results:
+
+```bash
+uv run nomos collect pallas --file expected-controls.ndjson
+uv run nomos bind CC-ENC-01.2 Repository nomos.norms.github.secret_scanning --why "..."
+uv run nomos binding approve bnd_0001
+uv run nomos controls
 ```
 
 Answering a finding, with the token as above:

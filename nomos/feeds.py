@@ -5,8 +5,8 @@ record as it stands now, compares it with the last line published for the
 same key, and appends a line where they differ. Lines are never changed, and
 all feeds draw their cursors from one sequence.
 
-Built: `catalog`, `findings`, and the system events of `inventory-changes`.
-Not built: `control-results`, which needs Pallas's expected controls.
+Built: `catalog`, `control-results`, `findings`, and the system events of
+`inventory-changes`.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from nomos import graph, systems
 from nomos.store import Store
 
 V = 1
-FEEDS = ("catalog", "findings", "inventory-changes")
+FEEDS = ("catalog", "control-results", "findings", "inventory-changes")
 EVENT_WINDOW = timedelta(days=90)
 _ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _CAUSE = {
@@ -142,18 +142,20 @@ def _findings(store: Store) -> dict[str, tuple]:
         "  f.why_resolved, i.key, i.class, i.type, n.title, n.meta, "
         "  (SELECT min(id) FROM norm WHERE name = f.norm), "
         "  (SELECT count(*) FROM norm o WHERE o.name = f.norm AND o.id <= n.id), "
-        "  (SELECT min(m.system) FROM system_member m WHERE m.view = f.item) "
+        "  (SELECT min(m.system) FROM system_member m WHERE m.view = f.item), f.norm "
         "FROM finding f JOIN item i ON i.id = f.item "
         "JOIN norm n ON n.name = f.norm AND n.version = f.norm_version ORDER BY f.id"
     ).fetchall()
-    from nomos import answers
+    from nomos import answers, controls
 
     standing = answers.standing(store, [r[0] for r in rows])
+    bears_on = controls.sub_controls_of(store)
     for (
         id_, kind, state, severity, opened_at, why_opened, resolved_at, why_resolved,
-        item, class_, type_, title, meta, norm_id, norm_version, system,
+        item, class_, type_, title, meta, norm_id, norm_version, system, norm_name,
     ) in rows:  # fmt: skip
         key = f"fnd_{b32(id_)}"
+        sys_ident = systems.identifier(store, system) if system else None
         record = {
             "kind": kind,
             "state": standing[id_]["state"],
@@ -167,9 +169,10 @@ def _findings(store: Store) -> dict[str, tuple]:
             },
             # The raising rule needs Pallas's expected controls, which are not read yet.
             "severity": {"base": severity, "effective": severity, "raised_for": []},
-            "system": systems.identifier(store, system) if system else None,
+            "system": sys_ident,
             "items": [{"item": item, "class": class_, "type": type_}],
-            "sub_controls": [],
+            # Sub-controls Pallas expects of the system, bound to this norm for this class.
+            "sub_controls": bears_on.get((sys_ident, class_, norm_name), []),
             "cause": {
                 "kind": _CAUSE.get(why_opened, "fact_change"),
                 "at": _t(opened_at),
@@ -223,6 +226,20 @@ def _events(before: dict | None, after: dict, system: str) -> list[dict]:
     return out
 
 
+def _control_results(store: Store) -> dict[str, tuple[dict, dict]]:
+    from nomos import controls
+
+    return {
+        f"{system}|{sub}": ({"system": system, "sub_control": sub}, record)
+        for (system, sub), record in controls.results(store).items()
+    }
+
+
+def _key_text(key: dict) -> str:
+    """One string per key, for finding the last line of the same key."""
+    return "|".join(str(v) for v in key.values())
+
+
 # -- publishing ------------------------------------------------------------------
 
 
@@ -254,13 +271,40 @@ def publish(store: Store) -> dict[str, int]:
                     V,
                     "retire" if ended else "upsert",
                     Jsonb(key),
-                    next(iter(key.values())),
+                    _key_text(key),
                     Jsonb(record),
                     now,
                     effective_at or now,
                 ),
             )
             counts[feed] += 1
+
+        # Control results: a line when anything but the time of checking changes,
+        # `since` kept while the result holds, and a retirement when Pallas stops
+        # expecting the control or the system goes.
+        before = last("control-results")
+        current = _control_results(store)
+        for ident, (key, record) in current.items():
+            was = before.get(ident)
+            if was and was[0] == "upsert":
+                old = {k: v for k, v in was[1].items() if k not in ("since", "evaluated_at")}
+                if old == record:
+                    continue
+                since = was[1]["since"] if was[1]["result"] == record["result"] else _t(now)
+            else:
+                since = _t(now)
+            record = {"result": record["result"], "since": since, "evaluated_at": _t(now)} | record
+            write(
+                "control-results",
+                key,
+                record,
+                datetime.fromisoformat(since.replace("Z", "+00:00")),
+                False,
+            )
+        for ident, (op, rec) in before.items():
+            if op == "upsert" and ident not in current:
+                system, sub = ident.split("|", 1)
+                write("control-results", {"system": system, "sub_control": sub}, rec, now, True)
 
         for feed, current in (("catalog", _catalog(store)), ("findings", _findings(store))):
             before = last(feed)

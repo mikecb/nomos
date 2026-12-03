@@ -1,6 +1,6 @@
 # Nomos — Feeds
 
-Status: draft v0.6 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.7 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
 [STACK.md](STACK.md)
 
 This file specifies what Nomos publishes, so that readers can be written
@@ -16,10 +16,11 @@ contain (sections 3 to 6) is Nomos's to define.
 No reader exists yet. The format is version 1 in draft: it can change
 freely until the first reader is written.
 
-Built, in `nomos/feeds.py` ([STACK.md](STACK.md) section 18): `catalog`,
-`findings`, and the system events of `inventory-changes`. Not built:
-`control-results`, which waits for Pallas's expected controls, and the
-other events of `inventory-changes`. Readers are service identities from the identity provider, granted
+Built, in `nomos/feeds.py` ([STACK.md](STACK.md) sections 18 and 26):
+`catalog`, `control-results`, `findings`, and the system events of
+`inventory-changes`. Not built: the other events of `inventory-changes`.
+`control-results` is computed from Pallas's expected controls as section 8
+assumes them, since Pallas has not yet specified that feed. Readers are service identities from the identity provider, granted
 feeds by client (STACK 21). Where what is built falls short of a
 section below, STACK 18 says so.
 
@@ -444,6 +445,10 @@ in Pallas's own graph, with a run and coverage like any other (STACK 5).
 | effective from | not evaluating before it applies |
 | exception identifier and end date, or null | marking the result and the finding |
 | the sub-control's owner | routing the approval of a binding |
+
+A snapshot is read only whole: one without its trailer, or with fewer
+lines than the trailer counts, is refused and nothing is read from it,
+because reading it would close every expectation it lost.
 
 **Acknowledgements.** Pallas describes this feed as who is required to have
 accepted what, and whether they have. That is already the narrow shape
