@@ -6,8 +6,9 @@ import argparse
 import json
 import os
 import sys
+from datetime import UTC, datetime
 
-from nomos import feeds, reconcile, route, rules, systems
+from nomos import answers, feeds, reconcile, route, rules, systems
 from nomos.store import Store
 
 
@@ -39,6 +40,22 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("results", help="every norm's current result for every item")
     f = sub.add_parser("findings", help="list findings")
     f.add_argument("--all", action="store_true", help="resolved ones too")
+    no = sub.add_parser("norm-owner", help="name who owns a norm")
+    no.add_argument("name", help="the norm's package name")
+    no.add_argument("graph")
+    no.add_argument("key")
+    no.add_argument("--by", required=True)
+    an = sub.add_parser("answer", help="answer a finding, as its owner or the norm's")
+    an.add_argument("finding", help="its number, or its fnd_ key")
+    an.add_argument(
+        "what",
+        choices=["acknowledge", "dispute", "waive", "approve", "refuse", "uphold", "accept"],
+    )
+    an.add_argument("--as", dest="as_", nargs=2, metavar=("GRAPH", "KEY"), required=True)
+    an.add_argument("--why", help="for a dispute or a waiver")
+    an.add_argument("--instead", help="for a waiver: what is done instead")
+    an.add_argument("--until", help="for a waiver: the date it ends, YYYY-MM-DD")
+    an.add_argument("--note", help="for a decision or acknowledgement")
     ro = sub.add_parser("route", help="send open findings to their owners; close resolved ones")
     ro.add_argument("--channel", choices=["print", "github-issues"], default="print")
     ro.add_argument("--repo", help="for github-issues: owner/repository to open issues in")
@@ -118,13 +135,46 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{result:9} {norm.removeprefix('nomos.norms.'):32} {item}{note}")
     elif args.cmd == "findings":
         for f in rules.findings(store, None if args.all else "open"):
-            print(f"#{f['id']} {f['severity']:8} {f['state']:8} {f['item']}")
+            a = f["answered"]
+            print(f"#{f['id']} {f['severity']:8} {a['state']:12} {f['item']}")
             print(f"   {f['title']}")
             for d in f["deviations"]:
                 print(f"   - {d['reason']}")
             print(f"   opened {f['opened_at']:%Y-%m-%d %H:%M} because {f['why_opened']}")
+            if a["waiver"]:
+                print(f"   waived until {a['waiver']['until'][:10]}: {a['waiver']['why']}")
+            if a["request"]:
+                print(f"   a waiver is asked for until {a['request']['until'][:10]}")
+            if a["dispute"]:
+                print(f"   disputed: {a['dispute']['why']}")
             if f["state"] == "resolved":
                 print(f"   resolved {f['resolved_at']:%Y-%m-%d %H:%M}: {f['why_resolved']}")
+    elif args.cmd == "norm-owner":
+        answers.set_norm_owner(
+            store, args.name, answers.record(store, args.graph, args.key), args.by
+        )
+    elif args.cmd == "answer":
+        finding = answers.finding_id(store, args.finding)
+        by = answers.record(store, *args.as_)
+        try:
+            if args.what == "acknowledge":
+                answers.acknowledge(store, finding, by, args.note)
+            elif args.what == "dispute":
+                answers.dispute(store, finding, by, args.why)
+            elif args.what == "waive":
+                if not args.until:
+                    print("a waiver needs --until")
+                    return 1
+                until = datetime.fromisoformat(args.until).replace(tzinfo=UTC)
+                answers.request_waiver(store, finding, by, args.why, args.instead, until)
+            elif args.what in ("approve", "refuse"):
+                answers.decide_waiver(store, finding, by, args.what == "approve", args.note)
+            else:
+                answers.answer_dispute(store, finding, by, args.what == "uphold", args.note)
+        except ValueError as e:
+            print(e)
+            return 1
+        print(f"#{finding} {answers.standing(store, [finding])[finding]['state']}")
     elif args.cmd == "route":
         if args.channel == "github-issues" and not args.repo:
             print("--repo is needed for github-issues")

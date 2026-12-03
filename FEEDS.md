@@ -357,7 +357,7 @@ One record per finding, at every change of state.
 | `cause.kind` | `fact_change`, `norm_change`, `coverage_arrived`, `first_evaluation` (the norm was evaluated against the item for the first time, so when the deviation began is not known) |
 | `cause.actor_kind` | `person`, `pipeline`, `nomos`, `unknown`. Never who |
 | `group` | Findings with one cause share a group |
-| `waiver` | Nomos's own waiver and its end date, for norms no expected control stands behind |
+| `waiver` | Nomos's own waiver, for norms no expected control stands behind: `{"approved_at", "until"}`. Never who asked or approved |
 | `remediation` | The action, its state, and the change record's reference |
 
 `resolved_at` and `resolved_by` are null until the finding is resolved; then

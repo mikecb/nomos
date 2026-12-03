@@ -428,3 +428,33 @@ END $$ LANGUAGE plpgsql;
 DROP TRIGGER IF EXISTS route_log_no_update ON route_log;
 CREATE TRIGGER route_log_no_update BEFORE UPDATE OR DELETE ON route_log
     FOR EACH ROW EXECUTE FUNCTION route_log_append_only();
+
+-- Who owns each norm, by its package name, across its versions (DESIGN 12.3).
+CREATE TABLE IF NOT EXISTS norm_owner (
+    name   text PRIMARY KEY,
+    owner  bigint NOT NULL REFERENCES item,   -- a source record of a person or team
+    set_by text NOT NULL,
+    set_at timestamptz NOT NULL
+);
+
+-- What people said to a finding, and what lapsed on its own (DESIGN 8.3, 8.4).
+-- Append-only: a finding's answered state is worked out from these in order.
+CREATE TABLE IF NOT EXISTS finding_answer (
+    seq     bigserial PRIMARY KEY,
+    finding bigint NOT NULL REFERENCES finding,
+    at      timestamptz NOT NULL,
+    kind    text NOT NULL CHECK (kind IN (
+                'acknowledged', 'disputed', 'dispute_upheld', 'dispute_accepted',
+                'waiver_requested', 'waiver_approved', 'waiver_refused', 'waiver_lapsed')),
+    by_item bigint REFERENCES item,   -- the view item of who said it; null for Nomos
+    detail  jsonb NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS finding_answer_finding ON finding_answer (finding, seq);
+
+CREATE OR REPLACE FUNCTION finding_answer_append_only() RETURNS trigger AS $$
+BEGIN
+    RAISE EXCEPTION 'finding_answer is append-only';
+END $$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS finding_answer_no_update ON finding_answer;
+CREATE TRIGGER finding_answer_no_update BEFORE UPDATE OR DELETE ON finding_answer
+    FOR EACH ROW EXECUTE FUNCTION finding_answer_append_only();

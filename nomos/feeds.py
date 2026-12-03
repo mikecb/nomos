@@ -39,6 +39,13 @@ _RESOLVED = {
 }
 
 
+def unb32(text: str) -> int:
+    n = 0
+    for ch in text:
+        n = n * 32 + _ALPHABET.index(ch)
+    return n
+
+
 def b32(n: int) -> str:
     out = ""
     while n:
@@ -139,6 +146,9 @@ def _findings(store: Store) -> dict[str, tuple]:
         "FROM finding f JOIN item i ON i.id = f.item "
         "JOIN norm n ON n.name = f.norm AND n.version = f.norm_version ORDER BY f.id"
     ).fetchall()
+    from nomos import answers
+
+    standing = answers.standing(store, [r[0] for r in rows])
     for (
         id_, kind, state, severity, opened_at, why_opened, resolved_at, why_resolved,
         item, class_, type_, title, meta, norm_id, norm_version, system,
@@ -146,8 +156,8 @@ def _findings(store: Store) -> dict[str, tuple]:
         key = f"fnd_{b32(id_)}"
         record = {
             "kind": kind,
-            "state": state,
-            "state_since": _t(resolved_at or opened_at),
+            "state": standing[id_]["state"],
+            "state_since": _t(standing[id_]["since"]),
             "opened_at": _t(opened_at),
             "norm": {
                 "id": f"nrm_{b32(norm_id)}",
@@ -166,13 +176,20 @@ def _findings(store: Store) -> dict[str, tuple]:
                 "actor_kind": "unknown",
             },
             "group": None,
-            "waiver": None,
+            "waiver": _waiver(standing[id_]["waiver"]),
             "remediation": None,
             "resolved_at": _t(resolved_at),
             "resolved_by": _RESOLVED.get(why_resolved) if resolved_at else None,
         }
         out[key] = ({"finding": key}, record, resolved_at or opened_at, state == "resolved")
     return out
+
+
+def _waiver(w: dict | None) -> dict | None:
+    """Nomos's own waiver: when it was approved and when it ends. Never who."""
+    if not w:
+        return None
+    return {"approved_at": _t(w["approved_at"]), "until": _t(datetime.fromisoformat(w["until"]))}
 
 
 def _events(before: dict | None, after: dict, system: str) -> list[dict]:

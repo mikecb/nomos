@@ -182,6 +182,31 @@ def person_behind(store: Store, sight: Sight, owner: int, climb: int = 3) -> tup
     return owner, passed
 
 
+def owner_chain(store: Store, sight: Sight, item: int, depth: int = 6) -> list[int]:
+    """Every owner above an item, nearest first: the owners of the item, then
+    of what it is part of, and so on up, each followed to the person behind
+    it. The way a finding is reported upward when nobody answers it."""
+    out: list[int] = []
+    level, seen = [item], {item}
+    for _ in range(depth + 1):
+        if not level:
+            break
+        own = edges(store, level, [OWN_OUT], "out")
+        for node, froms in edges(store, level, [OWN_IN], "in").items():
+            own.setdefault(node, []).extend(froms)
+        for node in sorted(level):
+            for o in sorted(set(own.get(node, []))):
+                person, _ = person_behind(store, sight, o)
+                if person not in out:
+                    out.append(person)
+        up = edges(store, level, [UP_OUT], "out")
+        for node, froms in edges(store, level, [UP_IN], "in").items():
+            up.setdefault(node, []).extend(froms)
+        level = sorted({p for n in level for p in up.get(n, [])} - seen)
+        seen.update(level)
+    return out
+
+
 def describe(store: Store, items) -> dict[int, dict]:
     """{item: {key, class, type, label}}; the label is the key of the oldest
     source record, which is what a person recognises."""

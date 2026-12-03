@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.10 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.11 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -804,8 +804,8 @@ scope it is in now; an item that has moved scope is read under the new one.
 12. **The feeds beyond the first three** (18): `control-results`, service
     identities in place of static tokens, publication that does not
     recompute every record, and a reader.
-13. **Routing beyond sending** (19): acknowledgement, disputes, and
-    reporting upward after a deadline (DESIGN 8.3); a channel per owner.
+13. **Routing beyond sending** (19, 20): a channel per owner, digests,
+    answers from where a finding was sent, and remediating as a state.
 
 ## 15. The first slice, 2026-12-02
 
@@ -1026,7 +1026,8 @@ Short of FEEDS.md, and known to be:
   that provides it.
 - **Effective severity equals base severity.** Raising a finding for what
   it touches needs the expected controls too. `sub_controls` is empty.
-- **`group`, `waiver` and `remediation` are always null**, and
+- **`group` and `remediation` are always null** (waivers came in section
+  20), and
   `cause.actor_kind` is always `unknown`: none of them exists yet.
 - **Only system events are published.** Items appearing and disappearing,
   and new kinds of thing, are not.
@@ -1083,12 +1084,8 @@ and is for its owner to turn on.
 
 Short of DESIGN 8.3, and known to be:
 
-- **Nothing comes back.** An owner cannot acknowledge, dispute or ask for
-  a waiver through Nomos; closing the issue by hand does nothing to the
-  finding.
-- **Nothing escalates.** There are no deadlines by severity and no
-  reporting upward along the ownership path. Severity never changes after
-  a finding opens, so there is nothing to re-send for either.
+- **Answers come back only through the command line** (section 20).
+  Closing the issue by hand does nothing to the finding.
 - **One channel per run**, for everyone. There is no per-person preference,
   no digest, and an issue per finding will be too many at any size.
 - **Issues go to one repository**, not the one the finding is about, and a
@@ -1098,3 +1095,64 @@ Short of DESIGN 8.3, and known to be:
 - **The path shown names a system by its record** (`system:2`), not its
   name.
 - **Nothing runs it on a schedule.**
+
+## 20. Answers, waivers and escalation, 2026-12-03
+
+`nomos/answers.py` lets the people a finding reaches answer it, and
+routing carries the answers on (DESIGN 8.2 to 8.4).
+
+**Who may say what.** The owner of the finding's item, as routing finds
+them, may acknowledge it, dispute the norm, or ask for a waiver. The owner
+of the norm, named per norm and kept across its versions (`norm_owner`),
+approves or refuses waivers and upholds or accepts disputes. Either may be
+named by a record that stands for them, such as their GitHub account, and
+the person behind it is the one checked.
+
+**Waivers** state why and what is done instead, end on a date within a
+year, and are never approved by whoever asked. A waived finding stays a
+finding in every listing and feed, marked as waived, and at the first
+evaluation after its date it lapses back to open on its own.
+
+**State is worked out, not stored.** Everything said is a line in
+`finding_answer`, append-only, and a finding's state (open, acknowledged,
+waived, resolved) is worked out from those lines in order. A lapse clears
+an earlier acknowledgement. The findings feed now publishes that state,
+when it began, and a waiver's approval and end; never who.
+
+**Routing carries answers.** A waiver request or a dispute goes to the
+norm's owner, and the decision back to whoever asked. A lapse goes to the
+item's owner. Each is sent once, on the same thread as what came before:
+with GitHub issues, a comment on the finding's issue.
+
+**Escalation.** A finding nobody has answered (not acknowledged, waived,
+disputed or awaiting a decision) is reported one step further up the
+ownership path for each deadline that passes: a day for critical, a week
+for high, thirty days for medium, ninety for low, counted from when it was
+first sent or a waiver lapsed. The path is every owner above the item:
+its own owners, then those of what it is part of, each followed to the
+person behind them. It stops at the top.
+
+**Tested** with three people and a norm owner: only the owner answers,
+naming them by their account works, a waiver is refused without what is
+done instead, beyond a year or in the past, is never approved by its asker,
+and lapses on its date; requests and disputes reach the norm's owner and
+decisions come back; a request with no norm owner is held; an unanswered
+low finding reaches the next owner up after ninety days and no further;
+an acknowledged one does not; the record cannot be changed.
+
+Not run on this repository: answering a finding means acting in its
+owner's name, which is for its owner to do.
+
+Short of the design, and known to be:
+
+- **No sign-in.** Who answers is the record named, as with systems
+  (section 17). Anyone who can run the command can answer as anyone.
+- **Remediating is not a state yet.** It waits for the actuator.
+- **Answers come only through the command line**, not from the channel a
+  finding was sent on: replying to an issue does nothing.
+- **An accepted dispute changes nothing by itself.** The norm's owner is
+  expected to change or retire the norm, and the finding resolves then.
+- **Escalation reads the path as it is now**, not as it was when the
+  finding opened, and it is only as good as the ownership above the item.
+- **Waivers bound to a Pallas expected control** should be Pallas's
+  exceptions, read from its feed; every waiver here is Nomos's own.

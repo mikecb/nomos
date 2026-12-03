@@ -19,6 +19,7 @@ import json
 import subprocess
 import sys
 from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Protocol, TextIO
 
 from psycopg.types.json import Jsonb
@@ -58,6 +59,10 @@ class Notice:
     to: Recipient | None = None
     resolved_at: object = None
     why_resolved: str | None = None
+    # Why this notice: opened, escalated, waiver_requested, disputed,
+    # waiver_approved, waiver_refused, dispute_upheld, dispute_accepted, waiver_lapsed.
+    reason: str = "opened"
+    answer: dict = field(default_factory=dict)
 
 
 class Channel(Protocol):
@@ -173,6 +178,83 @@ def _notice(row) -> Notice:
 
 # -- doing it -----------------------------------------------------------------------
 
+# How long a finding may go unanswered before it is reported one step further
+# up the ownership path (DESIGN 8.3). Each further step waits as long again.
+ESCALATE_AFTER = {
+    "critical": timedelta(days=1),
+    "high": timedelta(days=7),
+    "medium": timedelta(days=30),
+    "low": timedelta(days=90),
+}
+# Answers that go to the norm's owner, and decisions that go back to the asker.
+_TO_NORM_OWNER = ("waiver_requested", "disputed")
+_TO_ASKER = ("waiver_approved", "waiver_refused", "dispute_upheld", "dispute_accepted")
+
+
+def _who(store: Store, item: int, basis: str) -> Recipient:
+    return _recipient(store, item, basis, [], graph.describe(store, [item])[item])
+
+
+def _due(store: Store, rows, default):
+    """Everything that ought to have been said about each open finding:
+    (notice, recipient or None, occasion). An occasion is said once to each
+    recipient; the route log is checked for it before anything is sent."""
+    from nomos import answers
+
+    now = store.clock()
+    open_rows = [r for r in rows if r[8] == "open"]
+    who = recipients(store, {r[4] for r in open_rows}, default)
+    standing = answers.standing(store, [r[0] for r in open_rows])
+    sight = graph.Sight(store, now)
+    first_sent = dict(
+        store.conn.execute(
+            "SELECT finding, min(at) FROM route_log WHERE event = 'sent' "
+            "AND coalesce(detail->>'occasion', 'open') = 'open' AND finding = ANY(%s) "
+            "GROUP BY finding",
+            ([r[0] for r in open_rows],),
+        ).fetchall()
+    )
+    out = []
+    for row in open_rows:
+        fid, item = row[0], row[4]
+        to = who[item]
+        notice = _notice(row)
+        notice.to = to
+        out.append((notice, to, "open"))
+        said = answers.history(store, fid)
+        for a in said:
+            n = _notice(row)
+            n.reason, n.answer = a["kind"], a["detail"] | {"at": a["at"]}
+            if a["kind"] in _TO_NORM_OWNER:
+                owner = answers.norm_owner(store, row[1])
+                if owner is not None:
+                    n.to = _who(store, owner, "norm owner")
+                elif default is not None:
+                    n.to = _who(store, default, "default")
+            elif a["kind"] in _TO_ASKER:
+                asked = a["detail"].get("request", a["detail"].get("dispute"))
+                n.to = _who(store, next(x["by"] for x in said if x["seq"] == asked), "asker")
+            elif a["kind"] == "waiver_lapsed":
+                n.to = to
+            else:
+                continue  # an acknowledgement tells nobody anything
+            out.append((n, n.to, f"{a['kind']}:{a['seq']}"))
+        # Unanswered for too long: one step further up for each deadline passed.
+        s = standing[fid]
+        since = first_sent.get(fid)
+        if to is None or since is None or s["state"] != "open" or s["request"] or s["dispute"]:
+            continue
+        since = max(since, s["since"])  # a lapsed waiver starts the clock again
+        steps = int((now - since) / ESCALATE_AFTER[row[3]])
+        chain = graph.owner_chain(store, sight, item)
+        above = chain[chain.index(to.item) + 1 :] if to.item in chain else chain
+        for k, up in enumerate(above[:steps], start=1):
+            n = _notice(row)
+            n.reason, n.answer = "escalated", {"step": k, "owner": to.label}
+            n.to = _who(store, up, "escalation")
+            out.append((n, n.to, f"escalated:{k}"))
+    return out
+
 
 def route(
     store: Store, channel: Channel, default: int | None = None, dry_run: bool = False
@@ -181,45 +263,54 @@ def route(
     has nobody to go to. With `dry_run`, decide and write nothing."""
     counts = {"sent": 0, "closed": 0, "held": 0, "failed": 0, "unchanged": 0}
     rows = _pending(store)
-    who = recipients(store, {r[4] for r in rows if r[8] == "open"}, default)
+    log = store.conn.execute(
+        "SELECT finding, event, recipient, coalesce(detail->>'occasion', 'open') "
+        "FROM route_log WHERE event IN ('sent', 'held') AND finding = ANY(%s)",
+        ([r[0] for r in rows],),
+    ).fetchall()
+    sent = {(f, r, o) for f, e, r, o in log if e == "sent"}
+    held = {(f, o) for f, e, _, o in log if e == "held"}
     plan = []
     for row in rows:
-        notice = _notice(row)
-        state, item = row[8], row[4]
-        last_event, sent_ref, sent_to = row[13], row[16], row[17]
-        if state == "resolved":
-            plan.append(("closed", notice, sent_to, None, sent_ref))
-            continue
-        to = who[item]
-        notice.to = to
+        if row[8] == "resolved":
+            plan.append(("closed", _notice(row), row[17], None, row[16], "open"))
+    refs = {r[0]: r[16] for r in rows}
+    for notice, to, occasion in _due(store, rows, default):
         if to is None:
-            if last_event != "held":
-                plan.append(("held", notice, None, None, None))
-            else:
+            if (notice.finding, occasion) in held:
                 counts["unchanged"] += 1
-        elif sent_to == to.item and last_event != "failed":
+            else:
+                plan.append(("held", notice, None, None, None, occasion))
+        elif (notice.finding, to.item, occasion) in sent:
             counts["unchanged"] += 1
         else:
-            plan.append(("sent", notice, to.item, to.basis, sent_ref))
+            plan.append(("sent", notice, to.item, to.basis, refs[notice.finding], occasion))
     if dry_run:
         for event, *_ in plan:
             counts[event] += 1
         return counts | {"plan": plan}
-    for event, notice, recipient, basis, ref in plan:
-        detail: dict = {}
+    latest: dict[int, str | None] = {}  # what a send in this run made, e.g. a new issue
+    for event, notice, recipient, basis, ref, occasion in plan:
+        ref = latest.get(notice.finding, ref)
+        detail: dict = {"occasion": occasion}
         try:
             if event == "sent":
                 if notice.again:
                     detail["again"] = True
                 if notice.to.via:
                     detail["via"] = notice.to.via
-                ref = channel.send(notice, ref)
+                ref = channel.send(notice, ref) or ref
+                latest[notice.finding] = ref
             elif event == "closed":
                 channel.close(ref, notice)
             elif event == "held":
-                detail["why"] = "no owner is known, and no default is named"
+                detail["why"] = (
+                    "no owner of the norm is named"
+                    if notice.reason in _TO_NORM_OWNER
+                    else "no owner is known, and no default is named"
+                )
         except Exception as e:  # noqa: BLE001 - any failure of a channel is logged and retried
-            detail = {"tried": event, "error": str(e)[:500]}
+            detail |= {"tried": event, "error": str(e)[:500]}
             event = "failed"
         store.conn.execute(
             "INSERT INTO route_log (finding, at, event, recipient, basis, channel, ref, detail) "
@@ -253,8 +344,28 @@ def routing(store: Store) -> list[dict]:
 # -- channels ----------------------------------------------------------------------
 
 
+_LEAD = {
+    "escalated": "Nobody has answered this finding, which {owner} owns. It is step {step} up.",
+    "waiver_requested": "A waiver is asked for, until {until}. Why: {why}. Instead: {instead}.",
+    "disputed": "The owner disputes the norm for this item: {why}.",
+    "waiver_approved": "The waiver asked for is approved.",
+    "waiver_refused": "The waiver asked for is refused.",
+    "dispute_upheld": "The dispute is answered: the norm stands. {note}",
+    "dispute_accepted": "The dispute is accepted: the norm will change. {note}",
+    "waiver_lapsed": "The waiver ended on {until}, and the finding is open again.",
+}
+
+
+def lead(notice: Notice) -> str | None:
+    text = _LEAD.get(notice.reason)
+    if text is None:
+        return None
+    return text.format_map({"note": "", "until": "", "why": "", "instead": ""} | notice.answer)
+
+
 def describe(notice: Notice) -> str:
-    lines = [f"{notice.title}", "", f"On `{notice.item}`, severity {notice.severity}:", ""]
+    lines = [lead(notice), ""] if lead(notice) else []
+    lines += [f"{notice.title}", "", f"On `{notice.item}`, severity {notice.severity}:", ""]
     lines += [f"- {d['reason']}" for d in notice.deviations]
     lines += [
         "",
@@ -263,7 +374,13 @@ def describe(notice: Notice) -> str:
     if notice.again:
         lines.append("This deviated before, was resolved, and has come back.")
     if notice.to:
-        how = "the owner" if notice.to.basis == "owner" else "the default recipient"
+        how = {
+            "owner": "the owner",
+            "default": "the default recipient",
+            "norm owner": "the owner of the norm",
+            "asker": "whoever asked",
+            "escalation": "the next owner up",
+        }[notice.to.basis]
         path = f", found through {' → '.join(notice.to.via)}" if len(notice.to.via) > 1 else ""
         lines.append(f"Sent to {how}{path}.")
     lines += ["", f"Finding `{notice.key}`, norm `{notice.norm}`."]
@@ -280,8 +397,9 @@ class Printed:
 
     def send(self, notice: Notice, previous: str | None) -> str | None:
         to = notice.to
+        why = "" if notice.reason == "opened" else f" {notice.reason}:"
         print(
-            f"→ {to.label} ({to.basis}{', ' + to.email if to.email else ''}): "
+            f"→ {to.label} ({to.basis}{', ' + to.email if to.email else ''}):{why} "
             f"[{notice.severity}] {notice.title} on {notice.item}",
             file=self.out,
         )
@@ -321,7 +439,7 @@ class GitHubIssues:
             self.call(
                 "POST",
                 f"{base}/{number}/comments",
-                {"body": "Routed again.\n\n" + describe(notice)},
+                {"body": describe(notice)},
             )
         else:
             made = self.call(
