@@ -6,7 +6,7 @@ import random
 
 import pytest
 
-from nomos import feeds, rules, systems
+from nomos import feeds, rules, severity, systems
 from tests.test_rules import NORMS, opa  # noqa: F401
 from tests.test_systems import REPO, G, estate, thing
 
@@ -91,7 +91,11 @@ def test_findings_are_published_open_and_resolved(store, opa):  # noqa: F811
         record = x["record"]
         assert x["key"]["finding"].startswith("fnd_") and record["norm"]["id"].startswith("nrm_")
         assert (x["op"] == "retire") == (record["state"] == "resolved")
-        assert record["severity"]["effective"] == record["severity"]["base"]
+        # The story's system is tier 1, so what is in it is raised (DESIGN 7.2).
+        sev = record["severity"]
+        why = ["tier_1_system"] if record["system"] == systems.identifier(store, id_) else []
+        assert sev["raised_for"] == why
+        assert sev["effective"] == severity.raise_(sev["base"], why, severity.rule(store))
         if record["state"] == "resolved":
             assert record["resolved_by"] == "world_changed"
             assert record["system"] == systems.identifier(store, id_)

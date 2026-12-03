@@ -18,7 +18,7 @@ from urllib.parse import parse_qs
 
 from psycopg.types.json import Jsonb
 
-from nomos import graph, systems
+from nomos import graph, severity, systems
 from nomos.store import Store
 
 V = 1
@@ -150,8 +150,9 @@ def _findings(store: Store) -> dict[str, tuple]:
 
     standing = answers.standing(store, [r[0] for r in rows])
     bears_on = controls.sub_controls_of(store)
+    rater = severity.Rater(store)
     for (
-        id_, kind, state, severity, opened_at, why_opened, resolved_at, why_resolved,
+        id_, kind, state, base_severity, opened_at, why_opened, resolved_at, why_resolved,
         item, class_, type_, title, meta, norm_id, norm_version, system, norm_name,
     ) in rows:  # fmt: skip
         key = f"fnd_{b32(id_)}"
@@ -167,8 +168,7 @@ def _findings(store: Store) -> dict[str, tuple]:
                 "title": title,
                 "origin": meta.get("origin", "person"),
             },
-            # The raising rule needs Pallas's expected controls, which are not read yet.
-            "severity": {"base": severity, "effective": severity, "raised_for": []},
+            "severity": rater.rate(base_severity, sys_ident, class_, norm_name),
             "system": sys_ident,
             "items": [{"item": item, "class": class_, "type": type_}],
             # Sub-controls Pallas expects of the system, bound to this norm for this class.

@@ -557,3 +557,12 @@ CREATE TABLE IF NOT EXISTS unbindable (
     said_at     timestamptz NOT NULL
 );
 
+-- How many steps each reason raises a finding's severity (DESIGN 7.2,
+-- nomos/severity.py). A reason with no row raises by the default.
+CREATE TABLE IF NOT EXISTS severity_rule (
+    reason text PRIMARY KEY CHECK (reason IN ('outside_obligation', 'tier_1_system')),
+    steps  int NOT NULL CHECK (steps BETWEEN 0 AND 3),
+    set_by text NOT NULL,
+    set_at timestamptz NOT NULL
+);
+

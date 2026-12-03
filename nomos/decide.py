@@ -5,6 +5,7 @@ may make it and recorded with how they signed in (DESIGN 10.3, 12.1, 12.3).
     naming a norm's owner              a Nomos owner, signed in recently
     naming a team's lead               a Nomos owner, or whoever answers for
                                        the team now, signed in recently
+    setting the severity rule          a Nomos owner, signed in recently
     proposing a binding                anyone signed in, an agent included
     approving, refusing or retiring    the sub-control's owner, as Pallas
       a binding; saying why a            names them, or a Nomos owner: a
@@ -26,7 +27,7 @@ from __future__ import annotations
 
 from psycopg.types.json import Jsonb
 
-from nomos import answers, auth, controls, graph, rules, systems, teams
+from nomos import answers, auth, controls, graph, rules, severity, systems, teams
 from nomos.auth import Forbidden, Principal
 from nomos.store import Store
 
@@ -180,6 +181,14 @@ def set_team_lead(store: Store, p: Principal, team_record: int, lead_record: int
             p.record(),
             lead=_key(store, lead) if lead else None,
         )
+
+
+def set_severity_rule(store: Store, p: Principal, reason: str, steps: int) -> None:
+    """How many steps a reason raises a finding's severity (DESIGN 7.2)."""
+    me = _nomos_owner(store, p, "set_severity_rule")
+    with store.conn.transaction():
+        severity.set_rule(store, reason, steps, _key(store, me))
+        _record(store, "set_severity_rule", reason, me, p.record(), steps=steps)
 
 
 # -- bindings ---------------------------------------------------------------------------

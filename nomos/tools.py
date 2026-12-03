@@ -1,4 +1,4 @@
-"""The first tools of TOOLS.md, each limited by what the caller may see.
+"""Sixteen of the tools of TOOLS.md, each limited by what the caller may see.
 
     whoami               Read     who the caller is, what they own, their limits
     list_my_actions      Read     everything waiting on the caller
@@ -12,6 +12,10 @@
     dispute_norm         Write    the item's owner says the norm is wrong here
     decide_waiver        Decide   the norm's owner grants or refuses
     confirm_system       Decide   the owner confirms a candidate system
+    list_bindings        Read     bindings, and sub-controls Pallas expects with none
+    get_control_result   Read     a system's result for a sub-control, and its history
+    propose_binding      Write    norms that check a sub-control on a class
+    decide_proposal      Decide   the sub-control's owner approves or refuses a binding
 
 Each tool is a function of the store, the principal and its arguments, and
 returns a JSON object. The caller's identity comes from the token, never an
@@ -33,7 +37,19 @@ from datetime import UTC, datetime
 
 from psycopg.types.json import Jsonb
 
-from nomos import answers, api, auth, authority, decide, graph, reconcile, route, systems
+from nomos import (
+    answers,
+    api,
+    auth,
+    authority,
+    controls,
+    decide,
+    graph,
+    reconcile,
+    route,
+    severity,
+    systems,
+)
 from nomos.authority import NotFound, Scope
 from nomos.feeds import b32
 from nomos.store import Store
@@ -127,13 +143,18 @@ def _finding_rows(store: Store, where: str, args: tuple) -> list[dict]:
     rows = store.conn.execute(
         "SELECT f.id, f.norm, n.title, f.item, f.severity, f.state, f.opened_at, f.why_opened, "
         "f.deviations, f.resolved_at FROM finding f "
-        "JOIN norm n ON n.name = f.norm AND n.version = f.norm_version WHERE " + where + " "
-        "ORDER BY array_position(ARRAY['critical','high','medium','low'], f.severity), "
-        "f.opened_at, f.id",
+        "JOIN norm n ON n.name = f.norm AND n.version = f.norm_version WHERE " + where,
         args,
     ).fetchall()
     cols = "id norm title item severity state opened_at why deviations resolved_at".split()
-    return [dict(zip(cols, r, strict=True)) for r in rows]
+    out = [dict(zip(cols, r, strict=True)) for r in rows]
+    # Most severe first, by effective severity (DESIGN 7.2), then oldest.
+    rated = severity.of_findings(store, [r["id"] for r in out])
+    for r in out:
+        r["rated"] = rated[r["id"]]
+        r["severity"] = r["rated"]["effective"]
+    out.sort(key=lambda r: (-severity.LEVELS.index(r["severity"]), r["opened_at"], r["id"]))
+    return out
 
 
 def _findings(store: Store, rows: list[dict]) -> list[dict]:
@@ -146,7 +167,7 @@ def _findings(store: Store, rows: list[dict]) -> list[dict]:
             {
                 "id": _fnd(r["id"]),
                 "norm": r["norm"],
-                "severity": r["severity"],
+                "severity": r["rated"],
                 "state": s["state"] if r["state"] == "open" else "resolved",
                 "since": _t(s["since"] if r["state"] == "open" else r["resolved_at"]),
                 "opened_at": _t(r["opened_at"]),
@@ -231,11 +252,32 @@ def list_my_actions(store: Store, p: auth.Principal, s: Scope, args: dict) -> di
         {"system": c["id"], "state": "candidate"} | _observed(name=c["name"])
         for c in _candidates_for(store, me)
     ]
+    bindings = [
+        _binding_summary(b) | {"waiting": v["version"]}
+        for b in controls.listing(store)
+        for v in b["versions"]
+        if v["state"] == "proposed" and me in controls.sub_control_owners(store, b["sub_control"])
+    ]
     return {
         "findings_to_answer": answer,
         "to_decide": decide_,
         "systems_to_confirm": candidates,
+        "bindings_to_decide": bindings,
     }
+
+
+def _binding_summary(b: dict) -> dict:
+    return {
+        "binding": b["id"],
+        "sub_control": b["sub_control"],
+        "class": b["class"],
+        "versions": [
+            {"version": v["version"], "state": v["state"], "norms": v["norms"],
+             "proposed_by": v["proposed_by"], "proposed_at": _t(v["proposed_at"])}
+            | _observed(rationale=v["rationale"])
+            for v in b["versions"]
+        ],
+    }  # fmt: skip
 
 
 def _candidates_for(store: Store, me: int) -> list[dict]:
@@ -388,7 +430,8 @@ def list_systems(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
 @tool(
     "list_findings",
     "Read",
-    "Findings on the caller's items or under norms they own, most severe and oldest first.",
+    "Findings on the caller's items or under norms they own, most severe and oldest first. "
+    "Severity is effective severity: the norm's base, raised by the rule shown.",
     state={"type": "string", "enum": ["open", "resolved", "all"]},
     severity={"type": "string", "enum": ["critical", "high", "medium", "low"]},
     norm={"type": "string"},
@@ -401,14 +444,15 @@ def list_findings(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict
     if state != "all":
         where.append("f.state = %s")
         params.append(state)
-    for col in ("severity", "norm"):
-        if args.get(col):
-            where.append(f"f.{col} = %s")
-            params.append(args[col])
+    if args.get("norm"):
+        where.append("f.norm = %s")
+        params.append(args["norm"])
     if not s.everything:
         where.append("(f.item = ANY(%s) OR f.norm = ANY(%s))")
         params += [list(s.mine), list(s.norms)]
     rows = _finding_rows(store, " AND ".join(where), tuple(params))
+    if args.get("severity"):
+        rows = [r for r in rows if r["severity"] == args["severity"]]
     start = int(args["cursor"]) if args.get("cursor") else 0
     limit = int(args.get("limit") or PAGE)
     page = rows[start : start + limit]
@@ -452,6 +496,62 @@ def get_finding(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
         "answered_by_caller": s.answers_for(row["item"]),
         "norm_owned_by_caller": row["norm"] in s.norms or s.everything,
     }
+
+
+@tool(
+    "list_bindings",
+    "Read",
+    "Bindings by sub-control and class, with their versions, and the sub-controls Pallas "
+    "expects that have none, with why.",
+    sub_control={"type": "string"},
+)
+def list_bindings(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    want = args.get("sub_control")
+    listed = [b for b in controls.listing(store) if not want or b["sub_control"] == want]
+    bound = {b["sub_control"] for b in controls.listing(store)
+             if any(v["state"] == "approved" for v in b["versions"])}  # fmt: skip
+    notes = dict(store.conn.execute("SELECT sub_control, reason FROM unbindable").fetchall())
+    unbound = sorted({e["sub_control"] for e in controls.expected(store)} - bound)
+    return {
+        "bindings": [_binding_summary(b) for b in listed],
+        "unbound": [
+            {"sub_control": sub, "reason": notes.get(sub, "no_binding")}
+            for sub in unbound
+            if not want or sub == want
+        ],
+    }
+
+
+@tool(
+    "get_control_result",
+    "Read",
+    "For a system and sub-control: the result, each binding's result, coverage counts, "
+    "the evidence, and the history of the result.",
+    required=("system", "sub_control"),
+    system={"type": "string", "description": "its sys_ identifier"},
+    sub_control={"type": "string"},
+)
+def get_control_result(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    system, sub = args["system"], args["sub_control"]
+    try:
+        view = authority.item(store, s, system)
+    except NotFound:
+        view = None
+    if view is None and s.person not in controls.sub_control_owners(store, sub):
+        raise NotFound(f"no result for {system} and {sub}")
+    record = controls.results(store).get((system, sub))
+    if record is None:
+        raise NotFound(f"no result for {system} and {sub}")
+    history = [
+        {"at": _t(at), "op": op, "result": (rec or {}).get("result"),
+         "since": (rec or {}).get("since")}
+        for at, op, rec in store.conn.execute(
+            "SELECT effective_at, op, record FROM feed_log WHERE feed = 'control-results' "
+            "AND key_text = %s ORDER BY cursor",
+            (f"{system}|{sub}",),
+        )
+    ]  # fmt: skip
+    return {"system": system, "sub_control": sub} | record | {"history": history}
 
 
 # -- write and decide --------------------------------------------------------------------
@@ -537,6 +637,44 @@ def confirm_system(store: Store, p: auth.Principal, s: Scope, args: dict) -> dic
     return {"outcome": "applied", "system": ident}
 
 
+@tool(
+    "propose_binding",
+    "Write",
+    "Which norms together show that a Pallas sub-control is in place for a class of item. "
+    "Refused if a norm is not adopted or does not look at that class. Always a proposal "
+    "to the sub-control's owner.",
+    required=("sub_control", "class", "norms"),
+    sub_control={"type": "string"},
+    norms={"type": "array", "items": {"type": "string"}, "description": "norm package names"},
+    **{"class": {"type": "string", "description": "e.g. Repository, Datastore"}},
+)
+def propose_binding(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    ident = decide.propose_binding(
+        store, p, args["sub_control"], args["class"], args["norms"], args["rationale"]
+    )
+    return {"outcome": "proposed", "binding": ident}
+
+
+@tool(
+    "decide_proposal",
+    "Decide",
+    "The sub-control's owner approves or refuses a binding proposed to them. A person, "
+    "not an agent.",
+    required=("proposal", "approve"),
+    proposal={"type": "string", "description": "the binding's bnd_ identifier"},
+    approve={"type": "boolean"},
+)
+def decide_proposal(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    try:
+        b = controls.binding_id(args["proposal"])
+        controls.binding(store, b)
+    except ValueError as e:
+        raise NotFound(f"no proposal {args['proposal']}") from e
+    v = decide.decide_binding(store, p, b, args["approve"])
+    return {"outcome": "applied", "binding": controls.bnd(b), "version": v,
+            "state": "approved" if args["approve"] else "refused"}  # fmt: skip
+
+
 def _state(view: dict, outcome: str = "applied") -> dict:
     return {"outcome": outcome, "finding": view["finding"], "state": view["state"]}
 
@@ -572,9 +710,11 @@ def _check(t: Tool, args: dict) -> None:
         spec = schema["properties"].get(name)
         if spec is None:
             raise InvalidInput(name, "not an input of this tool")
-        want = {"string": str, "integer": int, "boolean": bool}[spec["type"]]
+        want = {"string": str, "integer": int, "boolean": bool, "array": list}[spec["type"]]
         if not isinstance(v, want) or (want is int and isinstance(v, bool)):
             raise InvalidInput(name, f"must be a {spec['type']}")
+        if want is list and not all(isinstance(x, str) and x for x in v):
+            raise InvalidInput(name, "must be a list of strings")
         if "enum" in spec and v not in spec["enum"]:
             raise InvalidInput(name, f"one of {', '.join(spec['enum'])}")
 

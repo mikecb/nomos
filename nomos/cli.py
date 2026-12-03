@@ -70,6 +70,9 @@ def _main(argv: list[str] | None = None) -> int:
     ub.add_argument("sub_control")
     ub.add_argument("reason", choices=["too_vague", "no_source", "clear"])
     sub.add_parser("controls", help="the result for every system and sub-control expected")
+    sr = sub.add_parser("severity-rule", help="show, or set, how far each reason raises severity")
+    sr.add_argument("reason", nargs="?", choices=["outside_obligation", "tier_1_system"])
+    sr.add_argument("steps", nargs="?", type=int)
     a = sub.add_parser("adopt", help="adopt the norms under a directory")
     a.add_argument("directory")
     r = sub.add_parser("retire", help="retire a norm by its package name")
@@ -294,6 +297,16 @@ def _main(argv: list[str] | None = None) -> int:
                 f"{system} {sub:16} {r['result']}{note}{exc}  "
                 f"{c['evaluated']}/{c['in_scope']} evaluated, {c['deviating']} deviating"
             )
+    elif args.cmd == "severity-rule":
+        from nomos import severity
+
+        if args.reason is not None:
+            if args.steps is None:
+                print("give the number of steps, 0 to 3", file=sys.stderr)
+                return 2
+            decide.set_severity_rule(store, signed_in(store), args.reason, args.steps)
+        for reason, steps in severity.rule(store).items():
+            print(f"{reason:20} raises by {steps}")
     elif args.cmd == "bootstrap":
         import getpass
 
