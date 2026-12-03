@@ -62,9 +62,10 @@ def state(store):
 
 def test_the_norms_in_the_repository_load(opa):
     norms = rules.load_norms(NORMS, opa)
-    assert len(norms) == 9
-    assert all(n.name.startswith("nomos.norms.github.") for n in norms)
-    assert all("archived" in n.reads or "state" in n.reads for n in norms)
+    assert len(norms) == 11
+    hub = [n for n in norms if n.name.startswith("nomos.norms.github.")]
+    assert len(hub) == 9
+    assert all("archived" in n.reads or "state" in n.reads for n in hub)
 
 
 def test_a_deviation_opens_a_finding_and_a_fix_resolves_it(store, opa, tmp_path):
@@ -208,3 +209,99 @@ def test_thinning_keeps_a_fact_a_finding_cites(store, opa, tmp_path):
     ).fetchone()[0]
     assert kept == 2
     assert store.counts()["fact_history"] == 2
+
+
+# -- what lies around an item -------------------------------------------------
+
+AROUND = """# METADATA
+# title: Applications keep their data encrypted
+# custom:
+#   nomos:
+#     select: {class: Application}
+#     needs:
+#       stores: {follow: [stores_in], class: Datastore, reads: {encrypted: one}}
+#     severity: high
+package nomos.norms.test.app_data
+
+deviation contains d if {
+	some store in input.needs.stores
+	store.attrs.encrypted == false
+	d := {"reason": sprintf("%s is not encrypted", [store.label])}
+}
+"""
+
+
+def app(*stores):
+    return [
+        Assertion("+", "app", "Application", "svc", "s1", "stores_in", True, k) for k in stores
+    ] + [Assertion("+", "app", "Application", "svc", "s1", "name", False, lit("shop"))]
+
+
+def test_a_rule_can_be_shown_what_an_item_is_related_to(store, opa, tmp_path):
+    (tmp_path / "around.rego").write_text(AROUND)
+    rules.adopt(store, rules.load_norms(tmp_path, opa), "ana")
+    store.collect(G, ["s1"], app("db1", "db2") + db("db1", True) + db("db2", False))
+    assert rules.evaluate(store, opa)["deviates"] == 1
+    assert rules.findings(store)[0]["deviations"] == [{"reason": "db2 is not encrypted"}]
+    store.collect(G, ["s1"], app("db1", "db2") + db("db1", True) + db("db2", True))
+    assert rules.evaluate(store, opa)["conforms"] == 1
+
+
+def test_a_neighbour_out_of_sight_makes_the_result_unknown(store, opa, tmp_path):
+    (tmp_path / "around.rego").write_text(AROUND)
+    rules.adopt(store, rules.load_norms(tmp_path, opa), "ana")
+    # db2 is named and never read: a lead.
+    store.collect(G, ["s1"], app("db1", "db2") + db("db1", True))
+    assert rules.evaluate(store, opa)["unknown"] == 1
+    assert rules.results(store)[0][3] == ["needs.stores"]
+
+
+def owned(opa):
+    return [n for n in rules.load_norms(NORMS / "inventory", opa) if n.name.endswith(".owned")]
+
+
+def thing(key, class_="Datastore", scope="s1", **edges):
+    out = [Assertion("+", key, class_, "t", scope, "name", False, lit(key))]
+    for pred, target in edges.items():
+        out.append(Assertion("+", key, class_, "t", scope, pred, True, target))
+    return out
+
+
+def test_an_item_nobody_owns_is_a_finding(store, opa):
+    rules.adopt(store, owned(opa), "ana")
+    store.collect(G, ["s1"], thing("db1") + thing("team", "Team"))
+    rules.evaluate(store, opa)
+    (f,) = rules.findings(store)
+    assert (f["item"], rules.results(store)[0][2]) == ("db1", "deviates")
+    kind = store.conn.execute("SELECT kind FROM finding").fetchone()[0]
+    assert kind == "unowned"
+
+    store.collect(G, ["s1"], thing("db1", owned_by="team") + thing("team", "Team"))
+    assert rules.evaluate(store, opa)["resolved"] == 1
+
+
+def test_ownership_is_inherited_from_what_an_item_is_part_of(store, opa):
+    rules.adopt(store, owned(opa), "ana")
+    store.collect(
+        G,
+        ["s1"],
+        thing("db1", part_of="app")
+        + thing("app", "Application", owned_by="team")
+        + thing("team", "Team"),
+    )
+    counts = rules.evaluate(store, opa)
+    assert (counts["conforms"], counts["deviates"]) == (2, 0)
+
+
+def test_an_owner_stated_from_the_other_end_counts(store, opa):
+    rules.adopt(store, owned(opa), "ana")
+    store.collect(G, ["s1"], thing("db1") + thing("team", "Team", owns="db1"))
+    assert rules.evaluate(store, opa)["conforms"] == 1
+
+
+def test_a_parent_never_read_leaves_ownership_unknown(store, opa):
+    rules.adopt(store, owned(opa), "ana")
+    # db1 is part of an account that no source has described.
+    store.collect(G, ["s1"], thing("db1", part_of="account-7"))
+    counts = rules.evaluate(store, opa)
+    assert (counts["unknown"], counts["deviates"]) == (1, 0)

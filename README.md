@@ -24,18 +24,22 @@ Building has started. What exists:
   measurements in STACK 13.
 
 - `nomos/collect/github.py`: the first collector. One repository per run.
-- `norms/github`: nine norms in Rego, with tests.
+- `norms/`: eleven norms in Rego, with tests: nine for GitHub, and two
+  about the inventory itself (unowned, unplaced).
 - `nomos/reconcile.py`: the reconciler. Identity rules and links between
   source records, one reconciled item per thing, precedence between
   sources, and where they disagree.
+- `nomos/graph.py`, `nomos/systems.py`: ownership found along
+  relationships, and systems that are proposed, confirmed and filled by
+  rule.
 - `nomos/rules.py`: adoption, three-valued evaluation, and findings that
   open and resolve with a reason.
 
 Runs at full design size are written up in STACK 13, with the raw results
 in `docs/loadtest/`. The slice from GitHub to findings is STACK 15, with
-what it leaves out; the reconciler is STACK 16.
+what it leaves out; the reconciler is STACK 16, ownership and systems STACK 17.
 
-Not yet: ownership findings and systems, the other collectors, rules across
+Not yet: the catalog and other feeds, the other collectors, rules across
 relationships, routing and waivers, feeds, tools, agents, the actuator.
 
 ## Running it
@@ -58,6 +62,8 @@ uv run nomos adopt norms --by YOUR-NAME
 uv run nomos evaluate
 uv run nomos results
 uv run nomos findings
+uv run nomos systems suggest
+uv run nomos systems confirm 1 --by YOUR-NAME --owner GRAPH KEY
 ```
 
 The load test, at one hundredth of full size:

@@ -6,7 +6,7 @@ import argparse
 import os
 import sys
 
-from nomos import reconcile, rules
+from nomos import reconcile, rules, systems
 from nomos.store import Store
 
 
@@ -26,6 +26,14 @@ def main(argv: list[str] | None = None) -> int:
     rc = sub.add_parser("reconcile", help="bring the view up to date with the sources")
     rc.add_argument("--full", action="store_true", help="from every record, not only changes")
     sub.add_parser("disagreements", help="where sources differ, and keys that are in doubt")
+    sy = sub.add_parser("systems", help="list, suggest, confirm or retire systems")
+    sy.add_argument(
+        "action", nargs="?", default="list", choices=["list", "suggest", "confirm", "retire"]
+    )
+    sy.add_argument("id", nargs="?", type=int)
+    sy.add_argument("--by", help="the person confirming or retiring")
+    sy.add_argument("--owner", nargs=2, metavar=("GRAPH", "KEY"), help="the owner's source record")
+    sy.add_argument("--name")
     sub.add_parser("evaluate", help="evaluate adopted norms and settle findings")
     sub.add_parser("results", help="every norm's current result for every item")
     f = sub.add_parser("findings", help="list findings")
@@ -68,6 +76,26 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{'undecided' if tied else 'decided':10} {item} {pred}: {said}")
         for rule, value, keys, _since in reconcile.doubts(store):
             print(f"{'in doubt':10} {rule} {value}: {', '.join(keys)}")
+    elif args.cmd == "systems":
+        if args.action == "suggest":
+            print(f"{len(systems.suggest(store))} candidates proposed")
+        elif args.action in ("confirm", "retire"):
+            if args.id is None or not args.by:
+                print("confirm and retire need a system's number and --by", file=sys.stderr)
+                return 2
+            if args.action == "retire":
+                systems.retire(store, args.id, args.by)
+            else:
+                owner = store.item_id(*args.owner) if args.owner else None
+                if args.owner and owner is None:
+                    print(f"no record {args.owner[1]} in {args.owner[0]}", file=sys.stderr)
+                    return 1
+                print(systems.confirm(store, args.id, args.by, owner=owner, name=args.name))
+        for s in systems.listing(store):
+            print(
+                f"{s['id']:>3} {s['state']:10} {s['identifier'] or '-':10} {s['name']:20} "
+                f"owner {s['owner'] or '-'}; {s['members']} items"
+            )
     elif args.cmd == "evaluate":
         for what, n in rules.evaluate(store).items():
             print(f"{what:10} {n}")

@@ -37,6 +37,7 @@ BRANCH = [
 SECURITY = ["secret_scanning", "secret_scanning_push_protection", "dependabot_security_updates"]
 ACTIONS = ["actions.enabled", "actions.allowed_actions"]
 ACTIONS_TOKEN = ["actions.default_workflow_permissions", "actions.can_approve_pull_requests"]
+OWNERSHIP = ["has_codeowners", "owned_by"]
 GRANT = ["role", "grants_to", "on"]
 WORKFLOW = ["name", "path", "state", "part_of"]
 WORKFLOW_TEXT = ["uses", "declares_permissions", "on_pull_request_target"]
@@ -57,6 +58,16 @@ def gh_fetch(path: str) -> tuple[int, object]:
     if status == 404:
         return 404, None
     raise RuntimeError(f"gh api {path}: HTTP {status}")
+
+
+def default_owners(codeowners: str) -> list[str]:
+    """The accounts and teams named on the last `*` line of a CODEOWNERS file."""
+    owners: list[str] = []
+    for line in codeowners.splitlines():
+        parts = line.split("#")[0].split()
+        if parts and parts[0] == "*":
+            owners = [p[1:] for p in parts[1:] if p.startswith("@")]
+    return owners
 
 
 @dataclass
@@ -140,12 +151,20 @@ def read_repository(fetch: Fetch, owner: str, name: str) -> Reading:
             "required_status_checks" in kinds or bool((prot or {}).get("required_status_checks")),
         )
 
-    found = False
+    # CODEOWNERS is where ownership of code is declared. The owners of the
+    # last line that covers everything are the repository's owners.
+    found, declared = False, []
     for path in ("CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS"):
-        status, _ = get(f"{base}/contents/{path}", ["has_codeowners"])
-        found = found or status == 200
-    if "has_codeowners" not in out.uncovered:
+        status, body = get(f"{base}/contents/{path}", OWNERSHIP)
+        if status == 200 and not found:
+            found = True
+            text = base64.b64decode(body.get("content", "")).decode("utf-8", "replace")
+            declared = default_owners(text)
+    if not out.uncovered.intersection(OWNERSHIP):
         repo("has_codeowners", found)
+        for who in declared:
+            kind = "team" if "/" in who else "user"
+            repo("owned_by", f"github:{kind}:{who}", is_item=True)
 
     status, a = get(f"{base}/actions/permissions", ACTIONS)
     if status == 200:

@@ -41,7 +41,11 @@ def api(**over):
             {"type": "non_fast_forward"},
             {"type": "pull_request", "parameters": {"required_approving_review_count": 2}},
         ],
-        f"{base}/contents/.github/CODEOWNERS": {"content": ""},
+        f"{base}/contents/.github/CODEOWNERS": {
+            "content": base64.b64encode(
+                b"# who\n* @old\n*.py @acme/py\n* @ana @acme/core\n"
+            ).decode()
+        },
         f"{base}/actions/permissions": {"enabled": True, "allowed_actions": "selected"},
         f"{base}/actions/permissions/workflow": {
             "default_workflow_permissions": "read",
@@ -85,6 +89,7 @@ def test_a_repository_is_read_as_facts():
     assert repo["dependabot_security_updates"] == [False]
     assert repo["dependabot_alerts"] == [True]
     assert repo["has_codeowners"] == [True]
+    assert repo["owned_by"] == ["github:user:ana", "github:team:acme/core"]
     assert repo["default_branch.blocks_force_push"] == [True]
     assert repo["default_branch.blocks_deletion"] == [False]
     assert repo["default_branch.requires_pull_request"] == [True]

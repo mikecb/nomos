@@ -113,6 +113,15 @@ def prefer(store: Store, class_: str, predicate: str, graphs: list[str]) -> None
         )
 
 
+def queue_views(store: Store, views) -> None:
+    """Have the next pass rewrite these reconciled items."""
+    store.conn.execute(
+        "INSERT INTO dirty_item SELECT anchor FROM view_anchor WHERE view = ANY(%s) "
+        "ON CONFLICT DO NOTHING",
+        (list(views),),
+    )
+
+
 def _queue(store: Store, items) -> None:
     store.conn.execute(
         "INSERT INTO dirty_item SELECT unnest(%s::bigint[]) ON CONFLICT DO NOTHING",
@@ -455,6 +464,12 @@ def _rewrite(store: Store, affected: set[int], changed: set[int], view: int, now
         "UNION ALL "
         "SELECT mf.view, mf.p, true, ov.view, min(mf.valid_from), max(mf.run) "
         "FROM mf JOIN view_of ov ON ov.source = mf.o WHERE mf.o_is_item GROUP BY 1, 2, 4"
+    )
+    # And what Nomos derives itself, where no source already says it.
+    conn.execute(
+        "INSERT INTO want SELECT e.s, e.p, true, e.o, e.since, e.run FROM av "
+        "JOIN view_edge e ON e.s = av.view WHERE NOT EXISTS (SELECT 1 FROM want w "
+        "  WHERE w.s = e.s AND w.p = e.p AND w.o_is_item AND w.o = e.o)"
     )
     conn.execute("CREATE INDEX ON want (s, p, o_is_item, o)")
     conn.execute("ANALYZE want")

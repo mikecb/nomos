@@ -91,7 +91,8 @@ class Store:
 
     def drop_schema(self) -> None:
         self.conn.execute(
-            "DROP TABLE IF EXISTS view_conflict, view_of, view_anchor, identity_doubt, "
+            "DROP TABLE IF EXISTS view_edge, system_member, system, predicate_source, "
+            "view_conflict, view_of, view_anchor, identity_doubt, "
             "identity_link, identity_key, identity_rule, precedence, source, dirty_item, "
             "finding_event, finding_cite, finding, evaluation, norm, "
             "thinning_log, stage, profile_member, profile, fact_history, "
@@ -245,6 +246,11 @@ class Store:
             cur.execute("ANALYZE resolved")
 
             # Open what is new.
+            cur.execute(
+                "INSERT INTO predicate_source (g, p) SELECT DISTINCT %s::int, p FROM resolved "
+                "WHERE op = '+' ON CONFLICT DO NOTHING",
+                (g,),
+            )
             # Every record a run changes is queued for the reconciler.
             stats.opened = cur.execute(
                 "WITH opened AS ("

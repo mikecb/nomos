@@ -6,8 +6,9 @@ that much and no more for each item, asks OPA what deviates, and decides the
 third value itself: a deviation resting on known facts stands, and otherwise
 anything the rule was shown but Nomos did not know makes the result unknown.
 
-What is here is the first slice: shape rules over an item's own facts.
-Neighbourhoods (`needs`) and path questions (`paths`) are not built.
+A rule may also be shown what lies around the item (`needs`): its owner,
+the systems it is in, or what is along named relationships. Each comes with
+whether it is known. Path questions (`paths`) are not built.
 """
 
 from __future__ import annotations
@@ -25,11 +26,11 @@ from pathlib import Path
 
 from psycopg.types.json import Jsonb
 
-from nomos import reconcile
+from nomos import graph, reconcile
 from nomos.store import Store
 
 BATCH = 1000
-STALE_AFTER = timedelta(days=2)
+STALE_AFTER = graph.STALE_AFTER
 _UNITS = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}
 
 
@@ -70,6 +71,12 @@ class Norm:
             reads.setdefault(pred, "one")
         return reads
 
+    @property
+    def needs(self) -> dict[str, dict]:
+        """What the rule is shown beside the item: its owner, the systems it
+        is in, or what lies along named relationships."""
+        return self.meta.get("needs", {})
+
 
 def load_norms(directory: str | Path, opa: str | None = None) -> list[Norm]:
     """Read every module under a directory that carries a nomos declaration."""
@@ -88,9 +95,13 @@ def load_norms(directory: str | Path, opa: str | None = None) -> list[Norm]:
             continue
         name = ".".join(part["value"] for part in entry["path"][1:])
         module = Path(entry["location"]["file"]).read_text()
-        for required in ("select", "reads", "severity"):
+        decl.setdefault("reads", {})
+        for required in ("select", "severity"):
             if required not in decl:
                 raise ValueError(f"{name}: the declaration has no `{required}`")
+        for need, spec in decl.get("needs", {}).items():
+            if not ({"owner", "systems", "follow"} & set(spec)):
+                raise ValueError(f"{name}: need `{need}` asks for nothing Nomos can show")
         for pred, mode in decl["reads"].items():
             if mode not in ("one", "many"):
                 raise ValueError(f"{name}: {pred} must be read as `one` or `many`")
@@ -194,12 +205,83 @@ def _ask_opa(opa: str, norm: Norm, inputs: list[dict]) -> list[list[dict]]:
     return out
 
 
-def _evaluate_norm(store: Store, opa: str, norm: Norm, coverage, now, counts) -> None:
+def _neighbourhoods(store: Store, sight, norm: Norm, ids: list[int]) -> dict[str, dict]:
+    """For each need the norm declares: {item: (what the rule is shown, known)}."""
+    out: dict[str, dict] = {}
+    for name, spec in norm.needs.items():
+        if spec.get("owner"):
+            found = graph.owners(store, sight, ids)
+            who = graph.describe(
+                store, {x for o, path, _ in found.values() for x in [*path, *([o] if o else [])]}
+            )
+            out[name] = {
+                i: (
+                    {"item": who[o], "through": [who[x]["label"] for x in path]} if o else None,
+                    known,
+                )
+                for i, (o, path, known) in found.items()
+            }
+        elif spec.get("systems"):
+            rows = store.conn.execute(
+                "SELECT m.view, s.id, s.name FROM system_member m JOIN system s "
+                "ON s.id = m.system AND s.state = 'confirmed' WHERE m.view = ANY(%s) ORDER BY 2",
+                (ids,),
+            ).fetchall()
+            placed: dict[int, list] = {i: [] for i in ids}
+            for view, sid, sname in rows:
+                placed[view].append({"id": sid, "name": sname})
+            # Membership is Nomos's own working-out, so it is always known.
+            out[name] = {i: (placed[i], True) for i in ids}
+        else:
+            found = graph.follow(
+                store,
+                sight,
+                ids,
+                spec["follow"],
+                spec.get("direction", "out"),
+                int(spec.get("depth", 1)),
+            )
+            reached = {x for targets, _ in found.values() for x in targets}
+            who = graph.describe(store, reached)
+            reads = spec.get("reads", {})
+            attrs = store.attributes(list(reached), list(reads))
+            sight.load(reached)
+            shown = {}
+            for i, (targets, known) in found.items():
+                listed = []
+                for t in targets:
+                    if who[t]["class"] == "Lead":
+                        # Named and never described: it may be of the kind
+                        # the rule asks about, and nothing is known of it.
+                        known = False
+                        continue
+                    if spec.get("class") and who[t]["class"] != spec["class"]:
+                        continue
+                    vals = {}
+                    for pred, mode in reads.items():
+                        v = [
+                            _decode(x, is_item)
+                            for x, is_item, _, _ in attrs.get(t, {}).get(pred, [])
+                        ]
+                        vals[pred] = v if mode == "many" else (v[0] if len(v) == 1 else None)
+                        if not sight.knows(t, pred) or (mode == "one" and len(v) > 1):
+                            known = False
+                    listed.append(who[t] | {"attrs": vals})
+                shown[i] = (listed, known)
+            out[name] = shown
+    return out
+
+
+def _evaluate_norm(store: Store, opa: str, norm: Norm, sight, now, counts) -> None:
     reads = norm.reads
     sel = norm.select
-    items = store.select_items(reconcile.VIEW, sel.get("class"), sel.get("type"))
-    attrs = store.attributes([i[0] for i in items], list(reads))
-    behind = reconcile.records(store, [i[0] for i in items])
+    classes = sel.get("class")
+    classes = classes if isinstance(classes, list) else [classes]
+    items = [i for c in classes for i in store.select_items(reconcile.VIEW, c, sel.get("type"))]
+    ids = [i[0] for i in items]
+    attrs = store.attributes(ids, list(reads))
+    sight.load(ids)
+    around = _neighbourhoods(store, sight, norm, ids)
     old = {
         r[0]: r[1:]
         for r in store.conn.execute(
@@ -211,13 +293,6 @@ def _evaluate_norm(store: Store, opa: str, norm: Norm, coverage, now, counts) ->
     pending = []  # (item id, input, hash, unknown predicates, facts by predicate)
     selected = set()
     for id_, key, class_, type_, _scope, _g in items:
-        # A predicate is known if any source record behind the item was read
-        # recently by a run that could see it.
-        sighted: list[set[str]] = []
-        for _rid, _graph, _rkey, scope, g in behind.get(id_, []):
-            seen = coverage.get((g, scope))
-            if seen is not None and now - seen[0] <= STALE_AFTER:
-                sighted.append(set(seen[1]))
         facts = attrs.get(id_, {})
         shown, unknown = {}, []
         for pred, mode in reads.items():
@@ -228,16 +303,24 @@ def _evaluate_norm(store: Store, opa: str, norm: Norm, coverage, now, counts) ->
                 shown[pred] = values[0] if len(values) == 1 else None
             # Not known: never read, read too long ago, refused, or more than
             # one value where the rule expects one.
-            covered = any(pred not in blind for blind in sighted)
-            if not covered or (mode == "one" and len(values) > 1):
+            if not sight.knows(id_, pred) or (mode == "one" and len(values) > 1):
                 unknown.append(pred)
         where = sel.get("where", {})
         if any(p not in unknown and shown[p] != v for p, v in where.items()):
             continue  # known not to be in the norm's scope
         selected.add(id_)
+        needs = {}
+        for name, shown_for in around.items():
+            needs[name], known = shown_for[id_]
+            if not known:
+                unknown.append(f"needs.{name}")
         doc = {
             "item": {"key": key, "class": class_, "type": type_, "attrs": shown},
-            "known": {"attrs": {p: p not in unknown for p in reads}},
+            "needs": needs,
+            "known": {
+                "attrs": {p: p not in unknown for p in reads},
+                "needs": {n: f"needs.{n}" not in unknown for n in around},
+            },
         }
         digest = hashlib.sha256(
             (norm.version + json.dumps(doc, sort_keys=True)).encode()
@@ -250,8 +333,11 @@ def _evaluate_norm(store: Store, opa: str, norm: Norm, coverage, now, counts) ->
     answers = _ask_opa(opa, norm, [p[1] for p in pending]) if pending else []
     with store.conn.transaction():
         for (id_, _doc, digest, unknown, facts), deviations in zip(pending, answers, strict=True):
+            # A deviation rests on what it cites, or failing that on everything
+            # the rule was shown.
+            everything = [*reads, *(f"needs.{n}" for n in norm.needs)]
             standing = [
-                d for d in deviations if not set(d.get("cites") or reads).intersection(unknown)
+                d for d in deviations if not set(d.get("cites") or everything).intersection(unknown)
             ]
             if standing:
                 result = "deviates"
@@ -406,16 +492,18 @@ def _event(store, finding, at, event, detail) -> None:
 def evaluate(store: Store, opa: str | None = None) -> dict[str, int]:
     """Reconcile what has changed, evaluate every adopted norm against the
     view, and settle findings."""
+    from nomos import systems
+
     opa = opa or find_opa()
-    reconcile.reconcile(store)
+    systems.place(store)  # reconciles first, and again if membership moved
     now = store.clock()
-    coverage = store.coverage()
+    sight = graph.Sight(store, now)
     counts = dict.fromkeys(
         ("conforms", "deviates", "unknown", "unchanged", "opened", "resolved"), 0
     )
     norms = adopted(store)
     for norm in norms:
-        _evaluate_norm(store, opa, norm, coverage, now, counts)
+        _evaluate_norm(store, opa, norm, sight, now, counts)
     # Norms no longer adopted take their results and open findings with them.
     names = [n.name for n in norms]
     with store.conn.transaction():

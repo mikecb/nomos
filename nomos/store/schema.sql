@@ -329,3 +329,52 @@ CREATE TABLE IF NOT EXISTS view_conflict (
     since  timestamptz NOT NULL,
     PRIMARY KEY (view, p)
 );
+
+-- Which graphs have ever stated which predicate: who would have to be read
+-- before "nothing points here" can be believed.
+CREATE TABLE IF NOT EXISTS predicate_source (
+    g int NOT NULL REFERENCES dict_graph,
+    p int NOT NULL REFERENCES dict_predicate,
+    PRIMARY KEY (p, g)
+);
+
+-- Systems (DESIGN 6.5) --------------------------------------------------------
+
+-- A system is proposed as a candidate and confirmed by a person. Its
+-- membership is a rule over the view, not a list.
+CREATE TABLE IF NOT EXISTS system (
+    id           bigserial PRIMARY KEY,
+    name         text NOT NULL,
+    state        text NOT NULL CHECK (state IN ('candidate', 'confirmed', 'retired')),
+    rule         jsonb NOT NULL,
+    owner        bigint REFERENCES item,   -- a source record of a person or team
+    attributes   jsonb NOT NULL DEFAULT '{}',
+    evidence     jsonb NOT NULL DEFAULT '{}',
+    proposed_by  text NOT NULL,
+    proposed_at  timestamptz NOT NULL,
+    confirmed_by text,
+    confirmed_at timestamptz,
+    retired_at   timestamptz
+);
+
+-- Which reconciled items each confirmed system holds now, by its rule.
+CREATE TABLE IF NOT EXISTS system_member (
+    system bigint NOT NULL REFERENCES system,
+    view   bigint NOT NULL REFERENCES item,
+    PRIMARY KEY (system, view)
+);
+CREATE INDEX IF NOT EXISTS system_member_view ON system_member (view);
+
+-- Relationships between reconciled items that Nomos itself derives, such as
+-- membership of a system. The reconciler writes them into the view beside
+-- what the sources say.
+CREATE TABLE IF NOT EXISTS view_edge (
+    s      bigint NOT NULL REFERENCES item,
+    p      int NOT NULL REFERENCES dict_predicate,
+    o      bigint NOT NULL REFERENCES item,
+    origin text NOT NULL,
+    since  timestamptz NOT NULL,
+    run    bigint NOT NULL,
+    PRIMARY KEY (s, p, o)
+);
+CREATE INDEX IF NOT EXISTS view_edge_origin ON view_edge (origin);

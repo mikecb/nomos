@@ -1,13 +1,13 @@
 # Nomos — Stack
 
-Status: draft v0.7 · 2026-12-02 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.8 · 2026-12-02 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
 test exist (sections 4, 6 and 13), and so does a first slice from a real
 source to a finding: the GitHub collector, norms in Rego, three-valued
 evaluation and the finding lifecycle (section 15), with the reconciler
-between them (section 16). Everything else is still to build. The choices
+between them (section 16), and ownership and systems on top (section 17). Everything else is still to build. The choices
 marked *provisional* have now had two tests, reported in 13.4 to 13.6; they stay
 provisional for what that test could not reach.
 
@@ -311,6 +311,11 @@ deviation contains d if {
 - `severity` is the owner's base severity; `persist` is how long a result
   must last before a finding opens or closes.
 - `needs` names the neighbourhood assembled into `input` beside the item.
+  Three forms are built: `{owner: true}`, the item's owner and the path to
+  them; `{systems: true}`, the confirmed systems it is in; and `{follow:
+  [...], direction, depth, class, reads}`, what lies along named
+  relationships. Each arrives with whether it is known, and a deviation
+  cites one as `needs.<name>`.
 - `paths` names path questions, answered from the projection.
 - A module yields a set `deviation`. Empty means no deviation on what it was
   shown. A deviation may name the predicates it rests on in `cites`; one
@@ -821,8 +826,8 @@ known instead of passing them.
 
 Short of the design, and known to be:
 
-- **Shape rules only.** `needs` and `paths` are declared in 7.2 and not
-  built. Nothing yet evaluates across a relationship.
+- **Shape rules only** when this was written. `needs` is built now (17);
+  `paths` is not.
 - **Everything is re-read each time.** Every adopted norm looks at every
   item it selects and skips those whose input is unchanged. The planner
   that goes from a changed fact to the norms that can see it is not built.
@@ -899,9 +904,64 @@ Short of the design, and known to be:
   follow at the next evaluation; history is left as it was recorded.
 - **Disagreements and doubts are listed, not yet findings** (DESIGN 8.1,
   the Inventory kind).
-- **Ownership is a function.** Nothing yet raises an unowned item, and
-  systems are not built.
+- **Ownership was a function only** when this was written; see 17.
 - **Inferred sources** are marked in `source` but nothing yet forces them
   to rank last.
 - **A reconciled item is never retired.** One whose records have all been
   linked elsewhere keeps its row and holds no facts.
+
+## 17. Ownership and systems, 2026-12-03
+
+`nomos/graph.py`, `nomos/systems.py`, `norms/inventory`.
+
+**Around an item.** A rule can now be shown more than the item's own facts
+(7.2). The walk that assembles it reports whether its answer is complete:
+
+- going outward, every item passed through must have been read recently by
+  a source that could see the relationship;
+- going inward, every source that has ever stated the relationship
+  (`predicate_source`) must have been read recently and whole;
+- an item that is named and was never described makes the answer unknown,
+  since nothing is known of it, including its kind.
+
+**Ownership** is an item's own owner (`owned_by`, or `owns` from the other
+end), or failing that the owner of what it is part of or contained by,
+nearest first, with the path. An owner found is known. No owner is known
+only if nothing on the way up was out of sight. The GitHub collector reads
+the default owners from CODEOWNERS as `owned_by`.
+
+**Systems.** A system is proposed as a candidate and confirmed by a named
+person; it cannot be confirmed without an owner. A candidate places
+nothing. A confirmed system's membership is a rule over the view (an item
+and everything part of it; a class or type with values; a union), worked
+out again at every evaluation. Members are written into the view as part
+of the system, and the system as owned by its owner, through `view_edge`,
+which holds what Nomos derives itself. The system's own record is an
+ordinary source record in `declared/systems`, so the reconciler gives it
+its `sys_` identifier, which renaming, re-ruling and retiring leave alone.
+
+**Two norms about the inventory itself:** everything that runs, holds data
+or holds code has an owner (kind *unowned*), and belongs to a confirmed
+system (kind *unplaced*).
+
+On this repository: before any system, the two items are unplaced and
+their ownership is *unknown*, not missing, because the repository is part
+of an account that this session cannot read. After confirming one system
+for the repository with an owner, all four results conform.
+
+Short of the design, and known to be:
+
+- **An owner can be any record.** Nothing checks that it is a person or a
+  team, or that they are still active. With no directory read there are no
+  people yet; the owner used above is a GitHub account.
+- **Confirmation records a name and checks nothing.** There is no sign-in,
+  so nothing holds the confirmer to being the owner (section 10).
+- **Suggestion is a stand-in for the agent of DESIGN 6.5**: one candidate
+  per repository, from the one piece of evidence a code host gives.
+- **Membership is recomputed whole** for every confirmed system at every
+  evaluation. That is not how it can stay at this size.
+- **Attributes are stored with their basis and not yet published.** The
+  catalog feed is next.
+- **Findings are still not routed** to the owner that can now be found.
+- **Inward knowledge is coarse:** one stale scope of a source makes every
+  inward answer for that relationship unknown.
