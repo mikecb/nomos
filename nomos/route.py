@@ -24,7 +24,7 @@ from typing import Protocol, TextIO
 
 from psycopg.types.json import Jsonb
 
-from nomos import graph
+from nomos import graph, severity
 from nomos.feeds import b32
 from nomos.store import Store
 
@@ -205,6 +205,9 @@ def _due(store: Store, rows, default):
 
     now = store.clock()
     open_rows = [r for r in rows if r[8] == "open"]
+    # Notices carry, and deadlines follow, the effective severity (DESIGN 7.2).
+    rated = severity.of_findings(store, [r[0] for r in open_rows])
+    open_rows = [(*r[:3], rated[r[0]]["effective"], *r[4:]) for r in open_rows]
     who = recipients(store, {r[4] for r in open_rows}, default)
     standing = answers.standing(store, [r[0] for r in open_rows])
     sight = graph.Sight(store, now)

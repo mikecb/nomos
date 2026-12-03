@@ -352,7 +352,7 @@ One record per finding, at every change of state.
 | `kind` | `missing`, `unexpected`, `deviating`, `unowned`, `unplaced`, `inventory` |
 | `state` | `open`, `acknowledged`, `remediating`, `waived`, `resolved` |
 | `norm.origin` | `person`, `pallas`, `declaration`, `cis`, `baseline` |
-| `severity` | `base` from the norm's owner; `effective` after the raising rule; `raised_for` says why |
+| `severity` | `base` from the norm's owner; `effective` after the raising rule; `raised_for` says why: `outside_obligation`, `tier_1_system` (STACK 27) |
 | `system` | The system the items belong to; null for unplaced items |
 | `items` | Identifier, class and type. No names, no configuration |
 | `sub_controls` | The sub-controls this norm is bound to for this system, if any |

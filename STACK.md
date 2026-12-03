@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.17 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.18 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -808,9 +808,11 @@ scope it is in now; an item that has moved scope is read under the new one.
     answers from where a finding was sent, and remediating as a state.
 14. **Directories** (23, 24): a directory's own API where it is not SCIM,
     and leads read from a directory that records them.
-15. **The tools beyond the first twelve** (25), an audit role, custody,
+15. **The tools beyond the first sixteen** (25, 27), an audit role, custody,
     `as_of` reads, and reads that do not work out the caller's whole scope
     on every call.
+16. **The severity rule's amounts** (27, DESIGN 16 item 8): one step per
+    reason is a default pending a decision, not a decided rule.
 
 ## 15. The first slice, 2026-12-02
 
@@ -1580,4 +1582,61 @@ Short of the design, and known to be:
   changes by cursor.
 - **Sub-controls about people** (DESIGN 6.7) need the acknowledgements
   feed, which is not read.
+
+## 27. Severity raising, and tools for bindings and results, 2026-12-03
+
+**Effective severity** (`nomos/severity.py`, DESIGN 7.2). A finding's
+severity starts at its norm's base and is raised for two reasons:
+- **`outside_obligation`:** the norm is bound, for the item's class, to a
+  sub-control that Pallas expects of the item's system and says rests on an
+  outside obligation (basis `obligation` or `both`).
+- **`tier_1_system`:** the system's asserted criticality is tier 1.
+
+Each reason raises by a number of steps up low, medium, high, critical, and
+never past critical. How many steps is a Nomos owner's decision
+(`decide.set_severity_rule`, human-only, in the ledger;
+`nomos severity-rule`). DESIGN leaves the amount open (16, item 8). Until
+it is decided each reason raises one step. That default is a placeholder,
+not a decision, and is listed as open (14, item 16).
+
+The effective severity is what the `findings` feed publishes, with
+`raised_for`. Routing shows it, and its escalation deadlines follow it, so
+a high finding raised to critical goes up after a day rather than a week.
+The tools order and filter by it. The base is kept on the finding, so a
+change to the rule or to the system re-rates every finding on the next
+read, with nothing rewritten.
+
+**Four more tools**, so that bindings and results can be worked through
+MCP:
+
+| Tool | Tier | Who |
+|---|---|---|
+| `list_bindings` | Read | anyone signed in: bindings and their versions, and expected sub-controls with no binding, with why |
+| `get_control_result` | Read | whoever sees the system, or the sub-control's owner; anyone else gets not found. With the result's history from the feed |
+| `propose_binding` | Write | anyone signed in, an agent included |
+| `decide_proposal` | Decide | the sub-control's owner, or a Nomos owner, as a person |
+
+`list_my_actions` now lists the bindings waiting on the caller as a
+sub-control's owner.
+
+**Tested:**
+- **Severity:** the steps and the cap; an obligation raising a finding,
+  published in the feed; company policy alone not raising; tier 1 raising;
+  the rule refused to someone who is not a Nomos owner, to an agent and
+  out of range, then set to nothing for each reason in turn;
+  effective severity setting a one-day deadline and the severity filter.
+- **Tools:** a binding proposed by an agent, a malformed list refused, the
+  proposal waiting on its owner and on nobody else, refused to someone
+  else, approved by the owner; the result and its history seen by the
+  system's owner and not found by another.
+- **Changed tests:** one feed test that expected no raising now expects
+  tier 1 raising, since its system is tier 1.
+
+Short of the design, and known to be:
+
+- **The amounts** are a default, as above.
+- **Criticality below tier 1** does not raise; DESIGN names only the first
+  tier.
+- **`decide_proposal`** handles binding proposals only. Proposals for
+  norms, owners and identity links do not exist yet.
 
