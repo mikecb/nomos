@@ -7,11 +7,25 @@ import json
 import os
 import sys
 
-from nomos import answers, api, auth, feeds, reconcile, route, rules, systems
+from nomos import answers, api, auth, decide, feeds, reconcile, route, rules, systems
 from nomos.store import Store
 
 
+def signed_in(store: Store, token_file: str | None = None) -> auth.Principal:
+    """Who is running a decision: the token in NOMOS_TOKEN, or in a file."""
+    token = open(token_file).read().strip() if token_file else os.environ.get("NOMOS_TOKEN", "")
+    return auth.authenticate(store, auth.Verifier.from_env(), f"Bearer {token}")
+
+
 def main(argv: list[str] | None = None) -> int:
+    try:
+        return _main(argv)
+    except (auth.Unauthenticated, auth.Forbidden, ValueError) as e:
+        print(e, file=sys.stderr)
+        return 1
+
+
+def _main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="nomos")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("init-db", help="create the tables")
@@ -21,7 +35,6 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("target", nargs="+", help="for github: owner/repository")
     a = sub.add_parser("adopt", help="adopt the norms under a directory")
     a.add_argument("directory")
-    a.add_argument("--by", required=True, help="the person adopting them")
     r = sub.add_parser("retire", help="retire a norm by its package name")
     r.add_argument("name")
     rc = sub.add_parser("reconcile", help="bring the view up to date with the sources")
@@ -32,7 +45,6 @@ def main(argv: list[str] | None = None) -> int:
         "action", nargs="?", default="list", choices=["list", "suggest", "confirm", "retire"]
     )
     sy.add_argument("id", nargs="?", type=int)
-    sy.add_argument("--by", help="the person confirming or retiring")
     sy.add_argument("--owner", nargs=2, metavar=("GRAPH", "KEY"), help="the owner's source record")
     sy.add_argument("--name")
     sub.add_parser("evaluate", help="evaluate adopted norms and settle findings")
@@ -43,7 +55,14 @@ def main(argv: list[str] | None = None) -> int:
     no.add_argument("name", help="the norm's package name")
     no.add_argument("graph")
     no.add_argument("key")
-    no.add_argument("--by", required=True)
+    bs = sub.add_parser("bootstrap", help="name the first Nomos owner, while there is none")
+    bs.add_argument("graph")
+    bs.add_argument("key")
+    for verb in ("grant", "revoke"):
+        g = sub.add_parser(verb, help=f"{verb} the Nomos owner role (a Nomos owner only)")
+        g.add_argument("graph")
+        g.add_argument("key")
+    sub.add_parser("decisions", help="the latest decisions, who made them and how")
     an = sub.add_parser("answer", help="answer a finding, signed in by a token")
     an.add_argument("finding", help="its number, or its fnd_ key")
     an.add_argument("what", choices=[*api.OWNER_SAYS, *api.NORM_OWNER_SAYS])
@@ -90,11 +109,12 @@ def main(argv: list[str] | None = None) -> int:
             for path in reading.refused:
                 print(f"  refused: {path}")
     elif args.cmd == "adopt":
-        for what, names in rules.adopt(store, rules.load_norms(args.directory), args.by).items():
+        norms = rules.load_norms(args.directory)
+        for what, names in decide.adopt_norms(store, signed_in(store), norms).items():
             for name in names:
                 print(f"{what:10} {name}")
     elif args.cmd == "retire":
-        if not rules.retire(store, args.name):
+        if not decide.retire_norm(store, signed_in(store), args.name):
             print(f"no adopted norm named {args.name}", file=sys.stderr)
             return 1
     elif args.cmd == "reconcile":
@@ -110,17 +130,15 @@ def main(argv: list[str] | None = None) -> int:
         if args.action == "suggest":
             print(f"{len(systems.suggest(store))} candidates proposed")
         elif args.action in ("confirm", "retire"):
-            if args.id is None or not args.by:
-                print("confirm and retire need a system's number and --by", file=sys.stderr)
+            if args.id is None:
+                print("confirm and retire need a system's number", file=sys.stderr)
                 return 2
             if args.action == "retire":
-                systems.retire(store, args.id, args.by)
+                decide.retire_system(store, signed_in(store), args.id)
             else:
-                owner = store.item_id(*args.owner) if args.owner else None
-                if args.owner and owner is None:
-                    print(f"no record {args.owner[1]} in {args.owner[0]}", file=sys.stderr)
-                    return 1
-                print(systems.confirm(store, args.id, args.by, owner=owner, name=args.name))
+                owner = answers.record(store, *args.owner) if args.owner else None
+                p = signed_in(store)
+                print(decide.confirm_system(store, p, args.id, owner=owner, name=args.name))
         for s in systems.listing(store):
             print(
                 f"{s['id']:>3} {s['state']:10} {s['identifier'] or '-':10} {s['name']:20} "
@@ -150,21 +168,24 @@ def main(argv: list[str] | None = None) -> int:
             if f["state"] == "resolved":
                 print(f"   resolved {f['resolved_at']:%Y-%m-%d %H:%M}: {f['why_resolved']}")
     elif args.cmd == "norm-owner":
-        answers.set_norm_owner(
-            store, args.name, answers.record(store, args.graph, args.key), args.by
-        )
+        record = answers.record(store, args.graph, args.key)
+        decide.set_norm_owner(store, signed_in(store), args.name, record)
+    elif args.cmd == "bootstrap":
+        import getpass
+
+        decide.bootstrap(store, answers.record(store, args.graph, args.key), getpass.getuser())
+    elif args.cmd in ("grant", "revoke"):
+        record = answers.record(store, args.graph, args.key)
+        getattr(decide, args.cmd)(store, signed_in(store), record)
+    elif args.cmd == "decisions":
+        for d in decide.ledger(store):
+            who = d["by"] or d["via"].get("by", "-")
+            agent = f" via {d['via']['actor']}" if d["via"].get("actor") else ""
+            print(f"{d['at']:%Y-%m-%d %H:%M} {d['action']:15} {d['subject']:40} {who}{agent}")
     elif args.cmd == "answer":
-        if args.token_file:
-            token = open(args.token_file).read().strip()
-        else:
-            token = os.environ.get("NOMOS_TOKEN", "")
         body = {k: getattr(args, k) for k in ("why", "instead", "until", "note")}
-        try:
-            p = auth.authenticate(store, auth.Verifier.from_env(), f"Bearer {token}")
-            got = api.answer(store, p, answers.finding_id(store, args.finding), args.what, body)
-        except (auth.Unauthenticated, auth.Forbidden, ValueError) as e:
-            print(e)
-            return 1
+        p = signed_in(store, args.token_file)
+        got = api.answer(store, p, answers.finding_id(store, args.finding), args.what, body)
         print(f"{got['finding']} {got['state']}")
     elif args.cmd == "dev-token":
         issuer = os.environ.get("NOMOS_ISSUER", "")

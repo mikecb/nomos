@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.12 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.13 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -959,9 +959,8 @@ Short of the design, and known to be:
 - **An owner can be any record.** Nothing checks that it is a person or a
   team, or that they are still active. With no directory read there are no
   people yet; the owner used above is a GitHub account.
-- **Confirmation records a name and checks nothing.** Sign-in exists now
-  (section 21), but confirming a system does not use it yet, so nothing
-  holds the confirmer to being the owner.
+- **Confirmation is checked since section 22**: a system is confirmed by
+  the signed-in person who will own it.
 - **Suggestion is a stand-in for the agent of DESIGN 6.5**: one candidate
   per repository, from the one piece of evidence a code host gives.
 - **Membership is recomputed whole** for every confirmed system at every
@@ -1215,10 +1214,9 @@ service and to a person. Run by hand against `nomos serve` too.
 
 Short of section 10, and known to be:
 
-- **Systems are still confirmed by name.** Confirming, amending and
-  retiring a system, adopting norms and naming a norm's owner do not yet
-  take a principal. Adopting norms and setting up sources are human only
-  in DESIGN 10, and should be next.
+- **Decisions about norms and systems** take a principal since section 22.
+  Adding a source is still not a decision Nomos records: a collector is
+  run by whoever has the database.
 - **Reads are not limited by ownership** beyond a finding's answers. What a
   principal may read in general (section 10's paths) is not built.
 - **One issuer.** A second provider, or a separate one for services, is
@@ -1227,3 +1225,60 @@ Short of section 10, and known to be:
   for now, an index later.
 - **No web view**, so a fresh sign-in means getting a new token by other
   means.
+
+## 22. Decisions and roles, 2026-12-03
+
+`nomos/decide.py` puts the rest of DESIGN 10.3's human decisions behind
+sign-in, and keeps them in a ledger (DESIGN 12.1).
+
+| Decision | Who | Signed in |
+|---|---|---|
+| Adopt or retire a norm, name a norm's owner | a Nomos owner | themselves, within ten minutes |
+| Grant or revoke the Nomos owner role | a Nomos owner | themselves, within ten minutes |
+| Approve a waiver (section 21) | the norm's owner | themselves, within ten minutes |
+| Propose a system | anyone signed in, an agent included | any way |
+| Confirm a system | the person who will own it | themselves |
+| Amend or retire a system | its owner, or a Nomos owner | themselves |
+
+**Roles.** One role so far, *Nomos owner* (DESIGN 12.3's inventory
+function). The first is named by whoever runs Nomos (`nomos bootstrap`),
+once, while there is none; it is recorded as the operator's act, with
+their local user name. After that only a Nomos owner names another, and
+the last cannot be revoked.
+
+**Confirming.** A system is confirmed by the person who will own it
+(DESIGN 6.5): the proposed owner, or someone who names themselves as owner
+in confirming. A Nomos owner cannot confirm for someone else. An agent can
+propose and cannot confirm.
+
+**The ledger.** `decision` is append-only: the action, what it was about,
+the person, how they signed in (issuer, subject, kind, agent), and what
+changed. Adopting an unchanged norm records nothing. `nomos decisions`
+lists it. The command line takes `NOMOS_TOKEN` for every decision; no
+command takes a typed name any more.
+
+**Tested**: bootstrap only once and only for a person; a non-owner, an
+agent and a stale sign-in refused adoption and a fresh Nomos owner allowed;
+the ledger's entry, and none for an unchanged norm; retiring and naming
+norm owners; granting, revoking and keeping the last owner; an agent
+proposing and refused confirming; a stranger and a Nomos owner refused
+confirming for the proposed owner; the owner confirming a day after
+signing in; someone taking a candidate on as its owner; amending by a
+stranger refused and by a Nomos owner allowed; retiring by the owner; the
+ledger unchangeable. On the command line, adopting with no token and with
+a token for someone not in the inventory are both refused.
+
+Not run on this repository: its one person, the GitHub user behind the
+account, has no verified email this session can read, so no token can be
+matched to them here. Reading people from a directory is what fixes that.
+
+Short of the design, and known to be:
+
+- **Collecting, evaluating and routing are not decisions.** They are run
+  by whoever has the database, as Nomos's own work. Adding a source and
+  widening discovery are human only in DESIGN 10.3, and need sources to be
+  configuration Nomos holds, which they are not yet.
+- **Systems have no HTTP endpoints**, so confirming is on the command line.
+- **The operator who bootstraps is trusted** as anyone with the database
+  must be.
+- **Roles are one**: there is no auditor or source owner yet (DESIGN 12.3).

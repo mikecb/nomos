@@ -206,7 +206,18 @@ def authenticate(store: Store, verifier: Verifier, header: str | None) -> Princi
 
 # -- what they may do --------------------------------------------------------------------
 
-HUMAN_ONLY = {"approve_waiver"}
+# DESIGN 10.3: agents may draft these; only a person with authority, signed in
+# themselves and recently, commits them.
+HUMAN_ONLY = {
+    "approve_waiver",
+    "adopt_norms",
+    "retire_norm",
+    "set_norm_owner",
+    "grant_role",
+    "revoke_role",
+}
+# An owner's own act: a person, not an agent, but no fresh sign-in needed.
+PERSON_ONLY = {"confirm_system", "amend_system", "retire_system"}
 
 
 def require_person(p: Principal, action: str) -> int:
@@ -216,10 +227,10 @@ def require_person(p: Principal, action: str) -> int:
         raise Forbidden("a service cannot answer for a person")
     if p.person is None:
         raise Forbidden(f"no person in the inventory has the email {p.email}")
-    if action in HUMAN_ONLY:
+    if action in HUMAN_ONLY | PERSON_ONLY:
         if p.kind != "person":
             raise Forbidden("only a person, not an agent acting for them, can do this")
-        if not p.fresh:
+        if action in HUMAN_ONLY and not p.fresh:
             minutes = int(FRESH.total_seconds() // 60)
             raise Forbidden(f"sign in again: this needs a sign-in within {minutes} minutes")
     return p.person

@@ -1,0 +1,231 @@
+"""The decisions people make about Nomos itself, each checked against who
+may make it and recorded with how they signed in (DESIGN 10.3, 12.1, 12.3).
+
+    adopting and retiring norms        a Nomos owner, signed in recently
+    naming a norm's owner              a Nomos owner, signed in recently
+    granting and revoking roles        a Nomos owner, signed in recently
+    proposing a system                 anyone signed in, an agent included
+    confirming a system                the person who will own it
+    amending or retiring a system      its owner, or a Nomos owner
+
+The first Nomos owner is named by whoever runs Nomos (`bootstrap`), once,
+while there is none. After that only a Nomos owner names another, and the
+last one cannot be revoked.
+
+Nomos's own work (collecting, evaluating, routing, and the rule that
+suggests candidate systems) is not a decision and is not checked here.
+"""
+
+from __future__ import annotations
+
+from psycopg.types.json import Jsonb
+
+from nomos import answers, auth, rules, systems
+from nomos.auth import Forbidden, Principal
+from nomos.store import Store
+
+ROLES = ("nomos_owner",)
+
+
+# -- the ledger -------------------------------------------------------------------------
+
+
+def _record(store: Store, action: str, subject: str, by: int | None, via: dict, **detail) -> None:
+    store.conn.execute(
+        "INSERT INTO decision (at, action, subject, by_item, via, detail) "
+        "VALUES (%s, %s, %s, %s, %s, %s)",
+        (store.clock(), action, subject, by, Jsonb(via), Jsonb(detail)),
+    )
+
+
+def ledger(store: Store, limit: int = 100) -> list[dict]:
+    rows = store.conn.execute(
+        "SELECT d.seq, d.at, d.action, d.subject, i.key, d.via, d.detail FROM decision d "
+        "LEFT JOIN item i ON i.id = d.by_item ORDER BY d.seq DESC LIMIT %s",
+        (limit,),
+    )
+    cols = "seq at action subject by via detail".split()
+    return [dict(zip(cols, r, strict=True)) for r in rows]
+
+
+def _key(store: Store, item: int) -> str:
+    return store.conn.execute("SELECT key FROM item WHERE id = %s", (item,)).fetchone()[0]
+
+
+# -- roles ------------------------------------------------------------------------------
+
+
+def holds(store: Store, person: int | None, role: str = "nomos_owner") -> bool:
+    return person is not None and bool(
+        store.conn.execute(
+            "SELECT 1 FROM role WHERE person = %s AND role = %s", (person, role)
+        ).fetchone()
+    )
+
+
+def holders(store: Store, role: str = "nomos_owner") -> list[int]:
+    return [r[0] for r in store.conn.execute("SELECT person FROM role WHERE role = %s", (role,))]
+
+
+def _nomos_owner(store: Store, p: Principal, action: str) -> int:
+    me = auth.require_person(p, action)
+    if not holds(store, me):
+        raise Forbidden("only a Nomos owner can do this")
+    return me
+
+
+def bootstrap(store: Store, record: int, by: str) -> int:
+    """Name the first Nomos owner, by a record that stands for them. Only
+    while there is none: it is how whoever runs Nomos hands it over."""
+    if holders(store):
+        raise Forbidden("Nomos already has an owner; ask them")
+    person = answers.person_of(store, record)
+    if store.conn.execute("SELECT class FROM item WHERE id = %s", (person,)).fetchone()[0] != (
+        "Person"
+    ):
+        raise ValueError("a Nomos owner is a person")
+    with store.conn.transaction():
+        store.conn.execute(
+            "INSERT INTO role (person, role, granted_at) VALUES (%s, 'nomos_owner', %s)",
+            (person, store.clock()),
+        )
+        _record(store, "bootstrap", _key(store, person), None, {"kind": "operator", "by": by})
+    return person
+
+
+def grant(store: Store, p: Principal, record: int, role: str = "nomos_owner") -> None:
+    me = _nomos_owner(store, p, "grant_role")
+    if role not in ROLES:
+        raise ValueError(f"no role {role}")
+    person = answers.person_of(store, record)
+    with store.conn.transaction():
+        store.conn.execute(
+            "INSERT INTO role (person, role, granted_at) VALUES (%s, %s, %s) "
+            "ON CONFLICT DO NOTHING",
+            (person, role, store.clock()),
+        )
+        _record(store, "grant_role", _key(store, person), me, p.record(), role=role)
+
+
+def revoke(store: Store, p: Principal, record: int, role: str = "nomos_owner") -> None:
+    me = _nomos_owner(store, p, "revoke_role")
+    person = answers.person_of(store, record)
+    if not holds(store, person, role):
+        raise ValueError("they do not hold that role")
+    if role == "nomos_owner" and holders(store) == [person]:
+        raise Forbidden("the last Nomos owner cannot be revoked; grant another first")
+    with store.conn.transaction():
+        store.conn.execute("DELETE FROM role WHERE person = %s AND role = %s", (person, role))
+        _record(store, "revoke_role", _key(store, person), me, p.record(), role=role)
+
+
+# -- norms ------------------------------------------------------------------------------
+
+
+def adopt_norms(store: Store, p: Principal, norms: list[rules.Norm]) -> dict[str, list[str]]:
+    me = _nomos_owner(store, p, "adopt_norms")
+    with store.conn.transaction():
+        done = rules.adopt(store, norms, _key(store, me))
+        for what in ("adopted", "changed"):
+            for name in done[what]:
+                version = next(n.version for n in norms if n.name == name)
+                _record(store, "adopt_norm", name, me, p.record(), version=version, how=what)
+    return done
+
+
+def retire_norm(store: Store, p: Principal, name: str) -> bool:
+    me = _nomos_owner(store, p, "retire_norm")
+    with store.conn.transaction():
+        done = rules.retire(store, name)
+        if done:
+            _record(store, "retire_norm", name, me, p.record())
+    return done
+
+
+def set_norm_owner(store: Store, p: Principal, name: str, record: int) -> None:
+    me = _nomos_owner(store, p, "set_norm_owner")
+    with store.conn.transaction():
+        answers.set_norm_owner(store, name, record, _key(store, me))
+        owner = answers.person_of(store, record)
+        _record(store, "set_norm_owner", name, me, p.record(), owner=_key(store, owner))
+
+
+# -- systems ----------------------------------------------------------------------------
+
+
+def _system(store: Store, id_: int) -> tuple:
+    row = store.conn.execute("SELECT state, owner FROM system WHERE id = %s", (id_,)).fetchone()
+    if not row:
+        raise ValueError(f"no system {id_}")
+    return row
+
+
+def propose_system(
+    store: Store, p: Principal, name: str, rule: dict, owner: int | None = None, evidence=None
+) -> int:
+    """Anyone signed in may propose, an agent included: proposing places nothing."""
+    by = p.actor or (_key(store, p.person) if p.person else p.subject)
+    id_ = systems.propose(store, name, rule, by, owner=owner, evidence=evidence)
+    _record(store, "propose_system", f"system:{id_}", p.person, p.record(), name=name)
+    return id_
+
+
+def confirm_system(
+    store: Store,
+    p: Principal,
+    id_: int,
+    owner: int | None = None,
+    name: str | None = None,
+    rule: dict | None = None,
+    attributes: dict | None = None,
+) -> str:
+    """The owner confirms: whoever confirms is the person who will own it,
+    whether they take the proposed owner or name themselves (DESIGN 6.5)."""
+    me = auth.require_person(p, "confirm_system")
+    state, proposed = _system(store, id_)
+    record = owner or proposed
+    if record is None:
+        raise ValueError(f"system {id_} has no owner to confirm it with")
+    if answers.person_of(store, record) != me:
+        raise Forbidden("a system is confirmed by the person who will own it")
+    with store.conn.transaction():
+        key = systems.confirm(
+            store, id_, _key(store, me), owner=owner, name=name, rule=rule, attributes=attributes
+        )
+        _record(store, "confirm_system", key, me, p.record(), system=id_)
+    return key
+
+
+def _owner_or_nomos_owner(store: Store, p: Principal, id_: int, action: str) -> int:
+    me = auth.require_person(p, action)
+    _, owner = _system(store, id_)
+    if (owner is None or answers.person_of(store, owner) != me) and not holds(store, me):
+        raise Forbidden("only the system's owner, or a Nomos owner, can do this")
+    return me
+
+
+def amend_system(store: Store, p: Principal, id_: int, **changes) -> None:
+    me = _owner_or_nomos_owner(store, p, id_, "amend_system")
+    with store.conn.transaction():
+        systems.amend(store, id_, _key(store, me), **changes)
+        _record(
+            store,
+            "amend_system",
+            systems.identifier(store, id_) or f"system:{id_}",
+            me,
+            p.record(),
+            changed=sorted(k for k, v in changes.items() if v is not None),
+        )
+
+
+def retire_system(store: Store, p: Principal, id_: int) -> None:
+    me = _owner_or_nomos_owner(store, p, id_, "retire_system")
+    with store.conn.transaction():
+        systems.retire(store, id_, _key(store, me))
+        _record(
+            store,
+            "retire_system",
+            systems.identifier(store, id_) or f"system:{id_}",
+            me,
+            p.record(),
+        )
