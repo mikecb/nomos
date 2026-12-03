@@ -3,6 +3,8 @@ people (STACK 10). Every request carries a bearer token from the identity
 provider; nothing here takes a name on trust.
 
     GET  /feeds/v1/{feed}/snapshot | changes          a service granted the feed
+    POST /mcp                                         the tools, over MCP (nomos/mcp.py)
+    GET  /.well-known/oauth-protected-resource        where to get a token for /mcp
     GET  /answers/v1/findings/{finding}               its item's or norm's owner
     POST /answers/v1/findings/{finding}/{what}        likewise, by what is said
 
@@ -82,6 +84,8 @@ def view(store: Store, finding: int) -> dict:
 
 def app(store: Store, verifier: auth.Verifier, feed_readers):
     """`feed_readers` decides which feeds a token may read (see feeds.app)."""
+    from nomos import mcp
+
     serve_feeds = feeds.app(store, feed_readers)
 
     def respond(start, status, payload=None, extra=()):
@@ -94,6 +98,10 @@ def app(store: Store, verifier: auth.Verifier, feed_readers):
         path = environ.get("PATH_INFO", "").strip("/").split("/")
         if path[0] == "feeds":
             return serve_feeds(environ, start)
+        if path == ["mcp"]:
+            return mcp.handle(store, verifier, environ, lambda *a: respond(start, *a))
+        if path == [".well-known", "oauth-protected-resource"]:
+            return respond(start, "200 OK", mcp.metadata(verifier, mcp._base(environ)))
         if path[:3] != ["answers", "v1", "findings"] or len(path) not in (4, 5):
             return respond(start, "404 Not Found", {"error": "no such endpoint"})
         method = environ["REQUEST_METHOD"]

@@ -47,6 +47,8 @@ Building has started. What exists:
   a ledger.
 - `nomos/teams.py`: who answers for a team, so that what a team owns
   reaches a person.
+- `nomos/authority.py`, `nomos/tools.py`, `nomos/mcp.py`: what each person
+  may see, and twelve of the tools of TOOLS.md over MCP, limited by it.
 - `nomos/feeds.py`: three of the feeds of FEEDS.md (`catalog`, `findings`,
   system events), as an append-only log read by snapshot and by cursor.
 
@@ -54,10 +56,10 @@ Runs at full design size are written up in STACK 13, with the raw results
 in `docs/loadtest/`. The slice from GitHub to findings is STACK 15, with
 what it leaves out; the reconciler is STACK 16, ownership and systems STACK 17,
 the feeds STACK 18, routing STACK 19,
-answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24.
+answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24, reads and tools STACK 25.
 
-Not yet: the `control-results` feed, the other collectors, reads limited
-by ownership, tools, agents, the actuator.
+Not yet: the `control-results` feed, the other collectors, most of the
+tools, agents, the actuator.
 
 ## Running it
 
@@ -115,6 +117,9 @@ uv run nomos feed catalog
 uv run nomos feed findings --after 0
 NOMOS_FEED_READERS='pallas=catalog' uv run nomos serve
 ```
+
+The same server answers the tools over MCP at `/mcp`, for an agent
+holding a person's token from the identity provider (STACK 25).
 
 The load test, at one hundredth of full size:
 

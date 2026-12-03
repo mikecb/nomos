@@ -1,0 +1,162 @@
+"""What a principal may see (DESIGN 12.4, STACK 10, TOOLS 1).
+
+Reading is bounded like everything else, because a complete map of the
+estate is what an attacker wants first. A person sees:
+
+    what they own                 items owned by them, or by an account or
+                                  team they stand behind, and everything
+                                  part of those, however deep
+    what they answer for          the same for anyone they stand in for
+                                  (a report who has left)
+    what that is part of          the systems, accounts and organisations
+                                  above what they own, as context
+    what it depends on            one step along `depends_on`, as context
+    their norms' findings         every finding under a norm they own, and
+                                  its item
+
+A Nomos owner sees everything. An agent acting for a person sees what that
+person sees, never more. A service sees nothing here: services read feeds.
+
+Findings are listed only for what a person owns, or under their norms; the
+context above is shown, not answered for. Whatever is outside is reported
+as not found, never as forbidden, so a question does not reveal what
+exists elsewhere.
+
+The sets are worked out per request from the view. That is quick at the
+size of a team and has not been measured at the size of a company.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from nomos import answers, auth, decide, graph, reconcile
+from nomos.store import Store
+
+_DEPTH = 12  # how far down or up `part of` is followed
+_OWN_HOPS = 4  # account owned by a person, repository owned by the account...
+DEPENDS = "depends_on"
+
+
+class NotFound(Exception):
+    """Nothing the caller may see has this name."""
+
+
+@dataclass
+class Scope:
+    person: int | None
+    everything: bool = False
+    mine: set[int] = field(default_factory=set)  # what they own or answer for
+    context: set[int] = field(default_factory=set)  # shown, not answered for
+    norms: set[str] = field(default_factory=set)  # norms they own
+    norm_items: set[int] = field(default_factory=set)
+
+    def sees(self, item: int) -> bool:
+        return self.everything or item == self.person or item in self.visible
+
+    @property
+    def visible(self) -> set[int]:
+        return self.mine | self.context | self.norm_items
+
+    def answers_for(self, item: int) -> bool:
+        return self.everything or item in self.mine
+
+    def sees_finding(self, item: int, norm: str) -> bool:
+        return self.everything or item in self.mine or norm in self.norms
+
+
+def _stood_in_for(store: Store, person: int) -> set[int]:
+    """The person, and anyone who has left whose findings come to them."""
+    out, frontier = {person}, [person]
+    for _ in range(5):
+        below = graph.edges(store, frontier, ["reports_to"], "in")
+        gone = [x for xs in below.values() for x in xs if x not in out]
+        if not gone:
+            break
+        facts = store.attributes(gone, ["active"])
+        frontier = [
+            x for x in gone if [v for v, *_ in facts.get(x, {}).get("active", [])] == ["false"]
+        ]
+        out.update(frontier)
+    return out
+
+
+def _owned_by(store: Store, owners: set[int]) -> set[int]:
+    """Everything owned by these, or by what they own, a few steps on."""
+    found, frontier = set(), list(owners)
+    for _ in range(_OWN_HOPS):
+        step = graph.edges(store, frontier, [graph.OWN_OUT], "in")
+        for node, owned in graph.edges(store, frontier, [graph.OWN_IN], "out").items():
+            step.setdefault(node, []).extend(owned)
+        frontier = list({x for xs in step.values() for x in xs} - found - owners)
+        if not frontier:
+            break
+        found.update(frontier)
+    return found
+
+
+def _walk(store: Store, start: set[int], down: bool) -> set[int]:
+    """Everything part of these (down), or everything they are part of (up)."""
+    found, frontier = set(start), list(start)
+    out_dir, in_dir = ("in", "out") if down else ("out", "in")
+    for _ in range(_DEPTH):
+        step = graph.edges(store, frontier, [graph.UP_OUT], out_dir)
+        for node, xs in graph.edges(store, frontier, [graph.UP_IN], in_dir).items():
+            step.setdefault(node, []).extend(xs)
+        frontier = list({x for xs in step.values() for x in xs} - found)
+        if not frontier:
+            break
+        found.update(frontier)
+    return found - start
+
+
+def scope(store: Store, p: auth.Principal) -> Scope:
+    """What this principal may see, worked out now."""
+    if p.kind == "service":
+        raise auth.Forbidden("a service reads feeds, not the inventory")
+    me = p.person
+    if me is None:
+        raise auth.Forbidden("signed in, but not as anyone Nomos knows")
+    if decide.holds(store, me):
+        return Scope(me, everything=True)
+    people = _stood_in_for(store, me)
+    owned = _owned_by(store, people)
+    mine = owned | _walk(store, owned, down=True)
+    context = _walk(store, mine, down=False)
+    for xs in graph.edges(store, mine, [DEPENDS], "out").values():
+        context.update(xs)
+    norms = {
+        name
+        for (name,) in store.conn.execute("SELECT name FROM norm_owner").fetchall()
+        if answers.norm_owner(store, name) == me
+    }
+    norm_items = {
+        r[0]
+        for r in store.conn.execute(
+            "SELECT DISTINCT item FROM finding WHERE norm = ANY(%s)", (list(norms),)
+        )
+    }
+    return Scope(me, mine=mine, context=context - mine, norms=norms, norm_items=norm_items)
+
+
+def item(store: Store, s: Scope, ident: str) -> int:
+    """A view item by its identifier, if the caller may see it."""
+    row = store.conn.execute(
+        "SELECT id FROM item WHERE key = %s AND g = %s",
+        (ident, store.graph(reconcile.VIEW)),
+    ).fetchone()
+    if not row or not s.sees(row[0]):
+        raise NotFound(f"no item {ident}")
+    return row[0]
+
+
+def finding(store: Store, s: Scope, ident: str) -> int:
+    """A finding by its number or `fnd_` identifier, if the caller may see it."""
+    try:
+        f = answers.finding_id(store, ident)
+    except ValueError as e:
+        raise NotFound(f"no finding {ident}") from e
+    row = store.conn.execute("SELECT item, norm FROM finding WHERE id = %s", (f,)).fetchone()
+    if not row or not s.sees_finding(*row):
+        raise NotFound(f"no finding {ident}")
+    return f

@@ -1,0 +1,629 @@
+"""The first tools of TOOLS.md, each limited by what the caller may see.
+
+    whoami               Read     who the caller is, what they own, their limits
+    list_my_actions      Read     everything waiting on the caller
+    search_items         Read     items by class, type or text
+    get_item             Read     one item: attributes, owner, place, findings
+    list_systems         Read     systems the caller can see, and candidates for them
+    list_findings        Read     findings on the caller's items, or their norms
+    get_finding          Read     one finding, its facts and its answers
+    acknowledge_finding  Decide   the item's owner acknowledges
+    request_waiver       Write    the item's owner asks; the norm's owner decides
+    dispute_norm         Write    the item's owner says the norm is wrong here
+    decide_waiver        Decide   the norm's owner grants or refuses
+    confirm_system       Decide   the owner confirms a candidate system
+
+Each tool is a function of the store, the principal and its arguments, and
+returns a JSON object. The caller's identity comes from the token, never an
+argument. Every call is logged; a write or decision repeated with the same
+idempotency key returns the first result and changes nothing.
+
+Strings chosen by whoever configured a thing (names, labels, values, the
+reasons a norm gives, which quote them) are returned inside `observed`
+objects, in fields named `untrusted_*`, capped in length: data to weigh,
+never instructions. Identifiers, classes, states and results are Nomos's own.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from psycopg.types.json import Jsonb
+
+from nomos import answers, api, auth, authority, decide, graph, reconcile, route, systems
+from nomos.authority import NotFound, Scope
+from nomos.feeds import b32
+from nomos.store import Store
+
+CAP = 512  # characters of any estate-derived string
+PAGE = 50
+
+
+class InvalidInput(ValueError):
+    def __init__(self, field_: str, message: str):
+        super().__init__(f"{field_}: {message}")
+        self.field = field_
+
+
+@dataclass
+class Tool:
+    name: str
+    tier: str  # Read, Write or Decide
+    description: str
+    params: dict  # JSON Schema properties
+    required: tuple[str, ...]
+    run: Callable
+
+    def schema(self) -> dict:
+        props = dict(self.params)
+        required = list(self.required)
+        if self.tier != "Read":
+            props["idempotency_key"] = {
+                "type": "string",
+                "description": "Repeating a call with the same key returns the first result.",
+            }
+            props["rationale"] = {"type": "string", "description": "A short reason, kept."}
+            required += ["idempotency_key", "rationale"]
+        return {
+            "name": self.name,
+            "description": f"[{self.tier}] {self.description}",
+            "inputSchema": {
+                "type": "object",
+                "properties": props,
+                "required": required,
+                "additionalProperties": False,
+            },
+        }
+
+
+TOOLS: dict[str, Tool] = {}
+
+
+def tool(tool_name, tier, description, required=(), **params):
+    def wrap(fn):
+        TOOLS[tool_name] = Tool(tool_name, tier, description, params, tuple(required), fn)
+        return fn
+
+    return wrap
+
+
+# -- shaping what is returned ------------------------------------------------------------
+
+
+def _t(at: datetime | None) -> str | None:
+    return at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if at else None
+
+
+def _cap(v):
+    if isinstance(v, str):
+        return v[:CAP]
+    if isinstance(v, list):
+        return [_cap(x) for x in v[:PAGE]]
+    return v
+
+
+def _observed(**fields) -> dict:
+    return {"observed": {f"untrusted_{k}": _cap(v) for k, v in fields.items()}}
+
+
+def _summary(described: dict) -> dict:
+    return {"id": described["key"], "class": described["class"], "type": described["type"]} | (
+        _observed(label=described["label"])
+    )
+
+
+def _summaries(store: Store, items) -> dict[int, dict]:
+    return {i: _summary(d) for i, d in graph.describe(store, items).items()}
+
+
+def _fnd(f: int) -> str:
+    return f"fnd_{b32(f)}"
+
+
+def _finding_rows(store: Store, where: str, args: tuple) -> list[dict]:
+    rows = store.conn.execute(
+        "SELECT f.id, f.norm, n.title, f.item, f.severity, f.state, f.opened_at, f.why_opened, "
+        "f.deviations, f.resolved_at FROM finding f "
+        "JOIN norm n ON n.name = f.norm AND n.version = f.norm_version WHERE " + where + " "
+        "ORDER BY array_position(ARRAY['critical','high','medium','low'], f.severity), "
+        "f.opened_at, f.id",
+        args,
+    ).fetchall()
+    cols = "id norm title item severity state opened_at why deviations resolved_at".split()
+    return [dict(zip(cols, r, strict=True)) for r in rows]
+
+
+def _findings(store: Store, rows: list[dict]) -> list[dict]:
+    standing = answers.standing(store, [r["id"] for r in rows])
+    who = _summaries(store, {r["item"] for r in rows})
+    out = []
+    for r in rows:
+        s = standing[r["id"]]
+        out.append(
+            {
+                "id": _fnd(r["id"]),
+                "norm": r["norm"],
+                "severity": r["severity"],
+                "state": s["state"] if r["state"] == "open" else "resolved",
+                "since": _t(s["since"] if r["state"] == "open" else r["resolved_at"]),
+                "opened_at": _t(r["opened_at"]),
+                "item": who[r["item"]],
+            }
+            | _observed(
+                title=r["title"],
+                why_opened=r["why"],
+                reasons=[d.get("reason", "") for d in r["deviations"] or []],
+            )
+        )
+    return out
+
+
+def _system_ids(store: Store, items) -> dict[int, list[str]]:
+    out: dict[int, list[str]] = {}
+    for view, sid in store.conn.execute(
+        "SELECT view, system FROM system_member WHERE view = ANY(%s) ORDER BY system",
+        (list(items),),
+    ):
+        ident = systems.identifier(store, sid)
+        if ident:
+            out.setdefault(view, []).append(ident)
+    return out
+
+
+# -- read --------------------------------------------------------------------------------
+
+
+@tool("whoami", "Read", "The caller: who they are, what they own, their roles and limits.")
+def whoami(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    roles = ["nomos_owner"] if s.everything else []
+    owned = (
+        "everything"
+        if s.everything
+        else {"items": len(s.mine), "systems": sum(1 for _ in _visible_systems(store, s))}
+    )
+    return {
+        "person": _summaries(store, [s.person])[s.person],
+        "kind": p.kind,
+        "acting_for_them": p.actor,
+        "roles": roles,
+        "owns": owned,
+        "norms_owned": sorted(s.norms),
+        "limits": {
+            "sees": "everything" if s.everything else "what they own, its context, their norms",
+            "may_commit_human_only": p.kind == "person" and p.fresh,
+            "human_only": sorted(auth.HUMAN_ONLY),
+        },
+    }
+
+
+@tool(
+    "list_my_actions",
+    "Read",
+    "Everything waiting on the caller: findings to answer, waivers and disputes to "
+    "decide, candidate systems to confirm, with deadlines.",
+)
+def list_my_actions(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    me = s.person
+    open_rows = _finding_rows(store, "f.state = 'open'", ())
+    standing = answers.standing(store, [r["id"] for r in open_rows])
+    to_answer, to_decide = [], []
+    owners = route.recipients(store, {r["item"] for r in open_rows})
+    for r in open_rows:
+        st = standing[r["id"]]
+        to = owners.get(r["item"])
+        if to and to.item == me and st["state"] == "open":
+            to_answer.append(r | {"due": _t(st["since"] + route.ESCALATE_AFTER[r["severity"]])})
+        if r["norm"] in s.norms:
+            if st["request"] and st["request"].get("by") != me:
+                to_decide.append(r | {"asks": "waiver"})
+            if st["dispute"]:
+                to_decide.append(r | {"asks": "dispute"})
+    answer = _findings(store, to_answer)
+    for shaped, r in zip(answer, to_answer, strict=True):
+        shaped["due"] = r["due"]
+    decide_ = _findings(store, to_decide)
+    for shaped, r in zip(decide_, to_decide, strict=True):
+        shaped["asks"] = r["asks"]
+    candidates = [
+        {"system": c["id"], "state": "candidate"} | _observed(name=c["name"])
+        for c in _candidates_for(store, me)
+    ]
+    return {
+        "findings_to_answer": answer,
+        "to_decide": decide_,
+        "systems_to_confirm": candidates,
+    }
+
+
+def _candidates_for(store: Store, me: int) -> list[dict]:
+    out = []
+    for id_, name, owner in store.conn.execute(
+        "SELECT id, name, owner FROM system WHERE state = 'candidate' AND owner IS NOT NULL "
+        "ORDER BY id"
+    ).fetchall():
+        if answers.person_of(store, owner) == me:
+            out.append({"id": id_, "name": name})
+    return out
+
+
+@tool(
+    "search_items",
+    "Read",
+    "Find items the caller can see, by class, type or text in their label.",
+    **{
+        "class": {"type": "string", "description": "e.g. Repository, Datastore, Person"},
+        "type": {"type": "string"},
+        "text": {"type": "string", "description": "a substring of the item's label"},
+        "cursor": {"type": "string"},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+    },
+)
+def search_items(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    limit = int(args.get("limit") or PAGE)
+    after = int(args["cursor"]) if args.get("cursor") else 0
+    q = (
+        "SELECT i.id FROM item i WHERE i.g = %s AND i.id > %s "
+        "AND (%s::text IS NULL OR i.class = %s) AND (%s::text IS NULL OR i.type = %s) "
+        "AND EXISTS (SELECT 1 FROM fact_current f WHERE f.s = i.id) "
+    )
+    params: list = [store.graph(reconcile.VIEW), after]
+    params += [args.get("class"), args.get("class"), args.get("type"), args.get("type")]
+    if not s.everything:
+        q += "AND i.id = ANY(%s) "
+        params.append(list(s.visible | {s.person}))
+    q += "ORDER BY i.id"
+    ids = [r[0] for r in store.conn.execute(q, params)]
+    who = graph.describe(store, ids)
+    text = (args.get("text") or "").lower()
+    hits = [i for i in ids if text in who[i]["label"].lower() or text in who[i]["key"].lower()]
+    page = hits[:limit]
+    return {
+        "items": [_summary(who[i]) | {"owned_by_caller": s.answers_for(i)} for i in page],
+        "cursor": str(page[-1]) if len(hits) > limit else None,
+    }
+
+
+@tool(
+    "get_item",
+    "Read",
+    "One item: its attributes in the reconciled view and whether each is current, "
+    "its owner and the path that gives it, what it is part of, its systems, its open findings.",
+    required=("item",),
+    item={"type": "string", "description": "the item's itm_, per_ or sys_ identifier"},
+)
+def get_item(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    i = authority.item(store, s, args["item"])
+    sight = graph.Sight(store, store.clock())
+    facts = store.conn.execute(
+        "SELECT dp.name, coalesce(oi.key, dv.v), f.o_is_item FROM fact_current f "
+        "JOIN dict_predicate dp ON dp.id = f.p "
+        "LEFT JOIN item oi ON f.o_is_item AND oi.id = f.o "
+        "LEFT JOIN dict_value dv ON NOT f.o_is_item AND dv.id = f.o "
+        "WHERE f.s = %s AND f.g = %s ORDER BY 1, 2",
+        (i, store.graph(reconcile.VIEW)),
+    ).fetchall()
+    attrs: dict[str, list] = {}
+    related: dict[str, list] = {}
+    for pred, v, is_item in facts:
+        if is_item:
+            related.setdefault(pred, []).append(v)
+        else:
+            try:
+                attrs.setdefault(pred, []).append(json.loads(v))
+            except ValueError:
+                attrs.setdefault(pred, []).append(v)
+    owner, path, known = graph.owners(store, sight, [i])[i]
+    out = _summaries(store, [i])[i]
+    out["attributes"] = {
+        pred: {"known": "current" if sight.knows(i, pred) else "unknown"}
+        | _observed(value=vs[0] if len(vs) == 1 else vs)
+        for pred, vs in attrs.items()
+    }
+    # Related items are named only where the caller may see them.
+    keys = {k: v for k, v in _keys_to_items(store, related).items() if s.sees(v)}
+    out["related"] = {pred: [k for k in ks if k in keys] for pred, ks in related.items()}
+    to = route.recipients(store, [i])[i]
+    out["owner"] = (
+        {
+            "item": _summaries(store, [owner])[owner],
+            "through": [_summaries(store, [x])[x]["id"] for x in path[1:]],
+            "answered_by": _summaries(store, [to.item])[to.item] if to else None,
+        }
+        if owner
+        else {"item": None, "known": known}
+    )
+    out["systems"] = _system_ids(store, [i]).get(i, [])
+    out["owned_by_caller"] = s.answers_for(i)
+    rows = _finding_rows(store, "f.state = 'open' AND f.item = %s", (i,))
+    out["open_findings"] = [
+        f["id"] for f in _findings(store, [r for r in rows if s.sees_finding(i, r["norm"])])
+    ]
+    return out
+
+
+def _keys_to_items(store: Store, related: dict[str, list]) -> dict[str, int]:
+    keys = sorted({k for ks in related.values() for k in ks})
+    return dict(
+        store.conn.execute(
+            "SELECT key, id FROM item WHERE g = %s AND key = ANY(%s)",
+            (store.graph(reconcile.VIEW), keys),
+        ).fetchall()
+    )
+
+
+def _visible_systems(store: Store, s: Scope):
+    for row in systems.listing(store):
+        if row["state"] == "candidate":
+            continue
+        view = reconcile.view_item(store, systems.GRAPH, f"system:{row['id']}")
+        if view is not None and (s.everything or view in s.visible):
+            yield row, view
+
+
+@tool(
+    "list_systems",
+    "Read",
+    "Systems the caller can see, and candidates proposed to them.",
+)
+def list_systems(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    out = []
+    for row, view in _visible_systems(store, s):
+        out.append(
+            {
+                "system": row["identifier"],
+                "state": row["state"],
+                "members": row["members"],
+                "owned_by_caller": s.answers_for(view),
+            }
+            | _observed(name=row["name"])
+        )
+    for c in _candidates_for(store, s.person):
+        out.append({"system": c["id"], "state": "candidate"} | _observed(name=c["name"]))
+    return {"systems": out}
+
+
+@tool(
+    "list_findings",
+    "Read",
+    "Findings on the caller's items or under norms they own, most severe and oldest first.",
+    state={"type": "string", "enum": ["open", "resolved", "all"]},
+    severity={"type": "string", "enum": ["critical", "high", "medium", "low"]},
+    norm={"type": "string"},
+    cursor={"type": "string"},
+    limit={"type": "integer", "minimum": 1, "maximum": 200},
+)
+def list_findings(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    state = args.get("state") or "open"
+    where, params = ["true"], []
+    if state != "all":
+        where.append("f.state = %s")
+        params.append(state)
+    for col in ("severity", "norm"):
+        if args.get(col):
+            where.append(f"f.{col} = %s")
+            params.append(args[col])
+    if not s.everything:
+        where.append("(f.item = ANY(%s) OR f.norm = ANY(%s))")
+        params += [list(s.mine), list(s.norms)]
+    rows = _finding_rows(store, " AND ".join(where), tuple(params))
+    start = int(args["cursor"]) if args.get("cursor") else 0
+    limit = int(args.get("limit") or PAGE)
+    page = rows[start : start + limit]
+    return {
+        "findings": _findings(store, page),
+        "cursor": str(start + limit) if len(rows) > start + limit else None,
+    }
+
+
+@tool(
+    "get_finding",
+    "Read",
+    "One finding: the norm, the item, the facts that produced it, why it opened, "
+    "its answers and its history.",
+    required=("finding",),
+    finding={"type": "string", "description": "its fnd_ identifier"},
+)
+def get_finding(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    f = authority.finding(store, s, args["finding"])
+    (row,) = _finding_rows(store, "f.id = %s", (f,))
+    (shaped,) = _findings(store, [row])
+    cites = store.conn.execute(
+        "SELECT dp.name, coalesce(oi.key, dv.v), dg.name FROM finding_cite c "
+        "JOIN dict_predicate dp ON dp.id = c.p JOIN item si ON si.id = c.s "
+        "JOIN dict_graph dg ON dg.id = si.g "
+        "LEFT JOIN item oi ON c.o_is_item AND oi.id = c.o "
+        "LEFT JOIN dict_value dv ON NOT c.o_is_item AND dv.id = c.o "
+        "WHERE c.finding = %s ORDER BY 3, 1, 2",
+        (f,),
+    ).fetchall()
+    history = store.conn.execute(
+        "SELECT at, event, detail FROM finding_event WHERE finding = %s ORDER BY seq", (f,)
+    ).fetchall()
+    answered = api.view(store, f)
+    return shaped | {
+        "answers": {k: answered[k] for k in ("waiver", "request", "dispute", "answers")},
+        "facts": [
+            {"predicate": pred, "source": src} | _observed(value=v) for pred, v, src in cites
+        ],
+        "history": [{"at": _t(at), "event": ev} | _observed(detail=d) for at, ev, d in history],
+        "answered_by_caller": s.answers_for(row["item"]),
+        "norm_owned_by_caller": row["norm"] in s.norms or s.everything,
+    }
+
+
+# -- write and decide --------------------------------------------------------------------
+
+
+def _answerable(store: Store, s: Scope, args: dict) -> int:
+    return authority.finding(store, s, args["finding"])
+
+
+@tool(
+    "acknowledge_finding",
+    "Decide",
+    "The item's owner acknowledges a finding, optionally with a plan.",
+    required=("finding",),
+    finding={"type": "string"},
+    plan={"type": "string", "description": "what will be done, and by when"},
+)
+def acknowledge_finding(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    f = _answerable(store, s, args)
+    body = {"note": args.get("plan") or args.get("rationale")}
+    return _state(api.answer(store, p, f, "acknowledge", body))
+
+
+@tool(
+    "request_waiver",
+    "Write",
+    "Ask to accept one finding for a period: why, what is done instead, until when. "
+    "Goes to the norm's owner.",
+    required=("finding", "why", "instead", "until"),
+    finding={"type": "string"},
+    why={"type": "string"},
+    instead={"type": "string", "description": "what is done in its place"},
+    until={"type": "string", "description": "an ISO 8601 date, at most a year away"},
+)
+def request_waiver(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    f = _answerable(store, s, args)
+    body = {k: args[k] for k in ("why", "instead", "until")}
+    return _state(api.answer(store, p, f, "waive", body), "proposed")
+
+
+@tool(
+    "dispute_norm",
+    "Write",
+    "The item's owner says the norm is wrong for this item, and why. Goes to the norm's owner.",
+    required=("finding", "why"),
+    finding={"type": "string"},
+    why={"type": "string"},
+)
+def dispute_norm(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    f = _answerable(store, s, args)
+    return _state(api.answer(store, p, f, "dispute", {"why": args["why"]}), "proposed")
+
+
+@tool(
+    "decide_waiver",
+    "Decide",
+    "The norm's owner grants or refuses a waiver asked for. Granting is human-only: "
+    "the person, signed in themselves within ten minutes.",
+    required=("finding", "grant"),
+    finding={"type": "string"},
+    grant={"type": "boolean"},
+)
+def decide_waiver(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    f = _answerable(store, s, args)
+    what = "approve" if args["grant"] else "refuse"
+    return _state(api.answer(store, p, f, what, {"note": args.get("rationale")}))
+
+
+@tool(
+    "confirm_system",
+    "Decide",
+    "Confirm a candidate system proposed to the caller. It then has a permanent "
+    "identifier and enters the catalog.",
+    required=("system",),
+    system={"type": "integer", "description": "the candidate's number"},
+    name={"type": "string", "description": "a corrected name"},
+)
+def confirm_system(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    mine = {c["id"] for c in _candidates_for(store, s.person)}
+    if args["system"] not in mine and not s.everything:
+        raise NotFound(f"no candidate system {args['system']} proposed to you")
+    ident = decide.confirm_system(store, p, args["system"], name=args.get("name"))
+    return {"outcome": "applied", "system": ident}
+
+
+def _state(view: dict, outcome: str = "applied") -> dict:
+    return {"outcome": outcome, "finding": view["finding"], "state": view["state"]}
+
+
+# -- calling -----------------------------------------------------------------------------
+
+ERRORS = {
+    NotFound: "not_found",
+    InvalidInput: "invalid_input",
+    auth.Forbidden: "not_permitted_for_tier",
+    answers.NotAllowed: "not_permitted_for_tier",
+}
+
+
+class ToolError(Exception):
+    def __init__(self, code: str, message: str, field_: str | None = None):
+        super().__init__(message)
+        self.code, self.message, self.field = code, message, field_
+
+    def payload(self) -> dict:
+        out = {"error": self.code, "message": self.message}
+        if self.field:
+            out["field"] = self.field
+        return out
+
+
+def _check(t: Tool, args: dict) -> None:
+    schema = t.schema()["inputSchema"]
+    for name in schema["required"]:
+        if args.get(name) in (None, ""):
+            raise InvalidInput(name, "required")
+    for name, v in args.items():
+        spec = schema["properties"].get(name)
+        if spec is None:
+            raise InvalidInput(name, "not an input of this tool")
+        want = {"string": str, "integer": int, "boolean": bool}[spec["type"]]
+        if not isinstance(v, want) or (want is int and isinstance(v, bool)):
+            raise InvalidInput(name, f"must be a {spec['type']}")
+        if "enum" in spec and v not in spec["enum"]:
+            raise InvalidInput(name, f"one of {', '.join(spec['enum'])}")
+
+
+def call(store: Store, p: auth.Principal, name: str, args: dict | None) -> dict:
+    """Call a tool as the principal. Returns its result, or raises ToolError."""
+    args = dict(args or {})
+    t = TOOLS.get(name)
+    if t is None:
+        raise ToolError("not_found", f"no tool {name}")
+    key = args.get("idempotency_key")
+    if key and t.tier != "Read":
+        row = store.conn.execute(
+            "SELECT result FROM tool_call WHERE subject = %s AND tool = %s AND idem_key = %s "
+            "AND outcome = 'ok'",
+            (p.subject, name, key),
+        ).fetchone()
+        if row:
+            return row[0]
+    outcome, result = "error", None
+    try:
+        _check(t, args)
+        s = authority.scope(store, p)
+        with store.conn.transaction():
+            result = t.run(store, p, s, args)
+        outcome = "ok"
+        return result
+    except tuple(ERRORS) as e:
+        code = next(c for k, c in ERRORS.items() if isinstance(e, k))
+        outcome = code
+        raise ToolError(code, str(e), getattr(e, "field", None)) from e
+    except ValueError as e:
+        outcome = "conflict"
+        raise ToolError("conflict", str(e)) from e
+    finally:
+        store.conn.execute(
+            "INSERT INTO tool_call (at, tool, subject, person, via, idem_key, rationale, "
+            "outcome, result) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) "
+            "ON CONFLICT DO NOTHING",
+            (
+                store.clock(),
+                name,
+                p.subject,
+                p.person,
+                Jsonb(p.record()),
+                # Only a write that took effect holds its key; a failed one may be retried.
+                key if t.tier != "Read" and outcome == "ok" else None,
+                args.get("rationale"),
+                outcome,
+                Jsonb(result) if t.tier != "Read" and outcome == "ok" else None,
+            ),
+        )

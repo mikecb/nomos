@@ -1,4 +1,4 @@
-"""Command line: the schema, one collector, norms, evaluation and findings."""
+"""Command line: the schema, collectors, norms, evaluation, findings and the server."""
 
 from __future__ import annotations
 
@@ -97,7 +97,9 @@ def _main(argv: list[str] | None = None) -> int:
     fd = sub.add_parser("feed", help="print a feed's snapshot, or its changes after a cursor")
     fd.add_argument("name", choices=feeds.FEEDS)
     fd.add_argument("--after", help="a cursor; without it, the snapshot")
-    sv = sub.add_parser("serve", aliases=["serve-feeds"], help="serve feeds and answers over HTTP")
+    sv = sub.add_parser(
+        "serve", aliases=["serve-feeds"], help="serve feeds, answers and the tools (MCP) over HTTP"
+    )
     sv.add_argument("--host", default="127.0.0.1")
     sv.add_argument("--port", type=int, default=8480)
     args = ap.parse_args(argv)
@@ -282,7 +284,7 @@ def _main(argv: list[str] | None = None) -> int:
         readers = feeds.tokens_from_env() or auth.feed_readers(
             store, verifier, auth.readers_from_env()
         )
-        print(f"serving feeds and answers on http://{args.host}:{args.port}/")
+        print(f"serving feeds, answers and /mcp on http://{args.host}:{args.port}/")
         make_server(args.host, args.port, api.app(store, verifier, readers)).serve_forever()
     return 0
 
