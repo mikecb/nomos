@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.9 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.10 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -804,6 +804,8 @@ scope it is in now; an item that has moved scope is read under the new one.
 12. **The feeds beyond the first three** (18): `control-results`, service
     identities in place of static tokens, publication that does not
     recompute every record, and a reader.
+13. **Routing beyond sending** (19): acknowledgement, disputes, and
+    reporting upward after a deadline (DESIGN 8.3); a channel per owner.
 
 ## 15. The first slice, 2026-12-02
 
@@ -1036,3 +1038,63 @@ Short of FEEDS.md, and known to be:
   and class so a reader can tell.
 - **No reader has been written**, so nothing has tested that the records
   carry what Pallas and Aletheia need.
+
+## 19. Routing, 2026-12-03
+
+`nomos/route.py` sends each open finding to whoever can act on it, as
+DESIGN 8.3 begins.
+
+**Who.** The owner of the finding's item, found by the walk of section 17:
+the item's own owner, or the owner of what it is part of. A placed item is
+part of its system, so its findings go to the system's owner. An owner that
+is not a person, such as an account or a team, is followed by its own owners
+to the person behind it, for up to three steps. Where no owner is found, a
+finding goes to a named default, or is held until one turns up.
+
+**People.** The GitHub collector now reads each user that a repository
+names as an owner (in CODEOWNERS, or as the user behind a personal
+account) as a Person, with their name and, when it signs in as that user,
+their verified primary email. GitHub shows that email to nobody else, so for
+anyone else it is uncovered, not absent. The email is what the existing
+identity rule links people by, so a directory read later joins these
+records rather than duplicating them. The catalog's `owner.person` and
+`owner.email` now follow an owning account to its person too.
+
+**What is sent, and when.** `route_log` is append-only, and a finding's
+routing is its latest line: sent, held, failed or closed. A finding is sent
+once to each recipient, and again only if its recipient changes. A failure
+is logged and tried again at the next run. When a finding that was sent
+resolves, the channel is told, so an issue opened for it is closed. A
+finding that comes back after resolving is a new finding, and is sent
+saying so. Routing is not run by evaluation: it is its own step
+(`nomos route`), because it reaches outside Nomos, and `--dry-run` shows
+what it would do.
+
+**Channels.** Two: `print`, which writes each notice out, and
+`github-issues`, which opens an issue per finding in one named repository,
+labelled `nomos`, assigned to the recipient's GitHub login, and closes it
+on resolution. A channel is a class with `send` and `close`, so email or
+chat is a small addition.
+
+On this repository, all four open findings go to the GitHub user behind
+the account, by repository → system → account → person. They have been
+sent to `print`. No issue has been opened: that writes to the repository,
+and is for its owner to turn on.
+
+Short of DESIGN 8.3, and known to be:
+
+- **Nothing comes back.** An owner cannot acknowledge, dispute or ask for
+  a waiver through Nomos; closing the issue by hand does nothing to the
+  finding.
+- **Nothing escalates.** There are no deadlines by severity and no
+  reporting upward along the ownership path. Severity never changes after
+  a finding opens, so there is nothing to re-send for either.
+- **One channel per run**, for everyone. There is no per-person preference,
+  no digest, and an issue per finding will be too many at any size.
+- **Issues go to one repository**, not the one the finding is about, and a
+  login that cannot be assigned there is silently not assigned.
+- **A team is a dead end.** Its members are not read, so a finding owned by
+  a team is sent to the team, and no one is assigned.
+- **The path shown names a system by its record** (`system:2`), not its
+  name.
+- **Nothing runs it on a schedule.**

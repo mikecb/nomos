@@ -7,7 +7,7 @@ import json
 import os
 import sys
 
-from nomos import feeds, reconcile, rules, systems
+from nomos import feeds, reconcile, route, rules, systems
 from nomos.store import Store
 
 
@@ -39,6 +39,12 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("results", help="every norm's current result for every item")
     f = sub.add_parser("findings", help="list findings")
     f.add_argument("--all", action="store_true", help="resolved ones too")
+    ro = sub.add_parser("route", help="send open findings to their owners; close resolved ones")
+    ro.add_argument("--channel", choices=["print", "github-issues"], default="print")
+    ro.add_argument("--repo", help="for github-issues: owner/repository to open issues in")
+    ro.add_argument("--default", nargs=2, metavar=("GRAPH", "KEY"), help="who gets the unowned")
+    ro.add_argument("--dry-run", action="store_true", help="say what would be sent; send nothing")
+    sub.add_parser("routing", help="where each routed finding went")
     fd = sub.add_parser("feed", help="print a feed's snapshot, or its changes after a cursor")
     fd.add_argument("name", choices=feeds.FEEDS)
     fd.add_argument("--after", help="a cursor; without it, the snapshot")
@@ -119,6 +125,31 @@ def main(argv: list[str] | None = None) -> int:
             print(f"   opened {f['opened_at']:%Y-%m-%d %H:%M} because {f['why_opened']}")
             if f["state"] == "resolved":
                 print(f"   resolved {f['resolved_at']:%Y-%m-%d %H:%M}: {f['why_resolved']}")
+    elif args.cmd == "route":
+        if args.channel == "github-issues" and not args.repo:
+            print("--repo is needed for github-issues")
+            return 1
+        channel = (
+            route.GitHubIssues(args.repo) if args.channel == "github-issues" else route.Printed()
+        )
+        default = None
+        if args.default:
+            default = reconcile.view_item(store, *args.default)
+            if default is None:
+                print(f"no record {args.default[1]} in {args.default[0]}")
+                return 1
+        counts = route.route(store, channel, default, dry_run=args.dry_run)
+        for event, notice, *_ in counts.pop("plan", []):
+            to = notice.to.label if notice.to else "nobody"
+            print(f"would {event:6} [{notice.severity}] {notice.title} on {notice.item} -> {to}")
+        for what, n in counts.items():
+            print(f"{what:10} {n}")
+    elif args.cmd == "routing":
+        for r in route.routing(store):
+            print(
+                f"#{r['finding']} {r['state']:8} {r['event']:6} {r['recipient'] or '-':12} "
+                f"{r['basis'] or '':7} {r['channel']} {r['ref'] or ''}"
+            )
     elif args.cmd == "feed":
         lines = (
             feeds.changes(store, args.name, args.after)

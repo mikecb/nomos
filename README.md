@@ -34,16 +34,18 @@ Building has started. What exists:
   rule.
 - `nomos/rules.py`: adoption, three-valued evaluation, and findings that
   open and resolve with a reason.
+- `nomos/route.py`: findings sent to the person who owns the item, through
+  its system and account where need be, and closed when they resolve.
 - `nomos/feeds.py`: three of the feeds of FEEDS.md (`catalog`, `findings`,
   system events), as an append-only log read by snapshot and by cursor.
 
 Runs at full design size are written up in STACK 13, with the raw results
 in `docs/loadtest/`. The slice from GitHub to findings is STACK 15, with
 what it leaves out; the reconciler is STACK 16, ownership and systems STACK 17,
-the feeds STACK 18.
+the feeds STACK 18, routing STACK 19.
 
-Not yet: the `control-results` feed, the other collectors, routing and
-waivers, tools, agents, the actuator.
+Not yet: the `control-results` feed, the other collectors, answers to
+findings and waivers, tools, agents, the actuator.
 
 ## Running it
 
@@ -67,6 +69,14 @@ uv run nomos results
 uv run nomos findings
 uv run nomos systems suggest
 uv run nomos systems confirm 1 --by YOUR-NAME --owner GRAPH KEY
+```
+
+Who each finding goes to, first without sending anything:
+
+```bash
+uv run nomos route --dry-run
+uv run nomos route --channel github-issues --repo OWNER/REPOSITORY
+uv run nomos routing
 ```
 
 What Nomos publishes, printed and served:

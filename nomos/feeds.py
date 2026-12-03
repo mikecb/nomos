@@ -39,7 +39,7 @@ _RESOLVED = {
 }
 
 
-def _b32(n: int) -> str:
+def b32(n: int) -> str:
     out = ""
     while n:
         n, r = divmod(n, 32)
@@ -112,9 +112,14 @@ def _owner(store: Store, record: int | None, since) -> dict | None:
     if not row:
         return None
     item, key, class_ = row
-    email = store.attributes([item], ["verified_email"]).get(item, {}).get("verified_email")
+    # An account or a team is followed to the person behind it, where known.
+    person, _ = graph.person_behind(store, graph.Sight(store, store.clock()), item)
+    person = graph.describe(store, [person])[person]
+    found = person["class"] == "Person"
+    email = store.attributes([person["id"]], ["verified_email"]).get(person["id"], {})
+    email = email.get("verified_email") if found else None
     return {
-        "person": key if class_ == "Person" else None,
+        "person": person["key"] if found else None,
         "item": key,
         "class": class_,
         "email": json.loads(email[0][0]) if email else None,
@@ -138,14 +143,14 @@ def _findings(store: Store) -> dict[str, tuple]:
         id_, kind, state, severity, opened_at, why_opened, resolved_at, why_resolved,
         item, class_, type_, title, meta, norm_id, norm_version, system,
     ) in rows:  # fmt: skip
-        key = f"fnd_{_b32(id_)}"
+        key = f"fnd_{b32(id_)}"
         record = {
             "kind": kind,
             "state": state,
             "state_since": _t(resolved_at or opened_at),
             "opened_at": _t(opened_at),
             "norm": {
-                "id": f"nrm_{_b32(norm_id)}",
+                "id": f"nrm_{b32(norm_id)}",
                 "version": norm_version,
                 "title": title,
                 "origin": meta.get("origin", "person"),
@@ -253,7 +258,7 @@ def publish(store: Store) -> dict[str, int]:
                 if feed == "catalog":
                     for e in _events(was[1] if was else None, record, ident):
                         n = conn.execute("SELECT nextval('feed_event_seq')").fetchone()[0]
-                        ekey = f"evt_{_b32(n)}"
+                        ekey = f"evt_{b32(n)}"
                         write("inventory-changes", {"event": ekey}, e, now, False)
                 write(feed, key, record, effective_at, ended)
     return counts

@@ -235,11 +235,61 @@ def account_reading(repository: dict) -> Reading:
     return out
 
 
+def person_reading(fetch: Fetch, login: str) -> Reading:
+    """A GitHub user as a person. Their verified email is shown only to
+    themselves, so it is read only when the collector signs in as them;
+    for anyone else it is uncovered, not absent."""
+    key = f"github:user:{login}"
+    out = Reading(scope=key)
+
+    def say(pred, value):
+        out.assertions.append(
+            Assertion("+", key, "Person", "github_user", key, pred, False, lit(value))
+        )
+
+    say("login", login)
+    status, body = fetch(f"users/{login}")
+    if status == 200:
+        if body.get("name"):
+            say("name", body["name"])
+    else:
+        out.uncovered.add("name")
+        if status == 403:
+            out.refused.append(f"users/{login}")
+    status, me = fetch("user")
+    emails = fetch("user/emails") if status == 200 and me.get("login") == login else (403, None)
+    if emails[0] == 200:
+        for e in emails[1]:
+            if e.get("verified") and e.get("primary"):
+                say("verified_email", e["email"].lower())
+    else:
+        out.uncovered.add("verified_email")
+    return out
+
+
+def people(*readings: Reading) -> list[str]:
+    """The users that readings name as owners: the ones worth reading as people."""
+    return sorted(
+        {
+            a.o.removeprefix("github:user:")
+            for r in readings
+            for a in r.assertions
+            if a.p == "owned_by" and a.o_is_item and a.o.startswith("github:user:")
+        }
+    )
+
+
 def collect(store: Store, fetch: Fetch, owner: str, name: str) -> tuple[RunStats, Reading]:
     reading = read_repository(fetch, owner, name)
     stats = store.collect(GRAPH, [reading.scope], reading.assertions, uncovered=reading.uncovered)
+    found = [reading]
     status, repository = fetch(f"repos/{owner}/{name}")
     if status == 200:
         account = account_reading(repository)
         store.collect(GRAPH, [account.scope], account.assertions, uncovered=account.uncovered)
+        found.append(account)
+    for login in people(*found):
+        person = person_reading(fetch, login)
+        store.collect(GRAPH, [person.scope], person.assertions, uncovered=person.uncovered)
+        reading.refused.extend(person.refused)
     return stats, reading
