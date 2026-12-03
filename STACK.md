@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.16 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.17 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -801,9 +801,9 @@ scope it is in now; an item that has moved scope is read under the new one.
 10. **A bulk path for profiles** (13.4).
 11. **Kubernetes at scale.** One reader per cluster is simple; the number of
    clusters is not known.
-12. **The feeds beyond the first three** (18): `control-results`, service
-    identities in place of static tokens, publication that does not
-    recompute every record, and a reader.
+12. **The feeds** (18, 26): service identities in place of static tokens,
+    publication that does not recompute every record, a reader, and
+    Pallas's own specification of expected controls.
 13. **Routing beyond sending** (19, 20): a channel per owner, digests,
     answers from where a finding was sent, and remediating as a state.
 14. **Directories** (23, 24): a directory's own API where it is not SCIM,
@@ -1485,4 +1485,99 @@ Short of the design, and known to be:
 - **Draft tools** and the web page where a person commits a human-only
   action are not built. An agent asked to grant a waiver is refused, with
   the reason.
+
+## 26. Expected controls, bindings and control results, 2026-12-03
+
+Pallas says which sub-controls it expects of each system. Nomos says, for
+each, whether the system meets it (DESIGN 11.2). Between the two is a
+**binding**: which of Nomos's norms check a sub-control on one class of
+item.
+
+**Reading Pallas** (`nomos/collect/pallas.py`). Pallas has not specified
+its feeds yet, so the reader takes what FEEDS 8 assumes: Nomos's own feed
+convention, one line per system and sub-control, read as a snapshot. Each
+expectation is an ExpectedControl item in `observed/pallas`, in one scope
+read whole, so one Pallas stops expecting is closed. A snapshot without its
+trailer, or shorter than the trailer counts, is refused outright. Read as
+it stood, it would close every expectation it lost, and the next
+publication would retire their results. This module is the only code that
+knows Pallas's format.
+
+**Bindings** (`nomos/controls.py`). A binding is one sub-control and one
+class, with the norms that check it. Each change is a new version:
+- **Proposing:** anyone signed in may propose, an agent included.
+- **Deciding:** the sub-control's owner, as Pallas names them by email,
+  approves or refuses, or a Nomos owner does. They must be a person, not an
+  agent.
+- **Versions:** the newest approved version is the one in force.
+- **Checks on a proposal:** every norm must be adopted and must look at the
+  bound class; a binding has one proposal waiting at a time.
+- **Unbound sub-controls:** the sub-control's owner can record why one
+  stays unbound: `too_vague` or `no_source`.
+- **Ledger:** every step is recorded in it.
+
+**Results**, per FEEDS 4. For a system and a sub-control, a binding
+applies where the system has members of its class. Each binding's result
+comes from its norms' results on those members. The overall result is the
+first of these that holds:
+- **deviates:** a binding deviates;
+- **unknown:** a binding is unknown;
+- **partial:** every binding conforms, and the system has a class the
+  sub-control names as relevant that has no binding;
+- **conforms:** every binding conforms;
+- **unbound:** no binding applies.
+
+A binding whose norms evaluated nothing in the system, or one of whose
+norms is retired, is unknown and not conforms: nothing was checked. An
+expectation not yet in effect, or of a system Nomos has not confirmed,
+has no result. A Pallas exception is named while it lasts, and the result
+is sent as it is.
+
+**The feed.** `control-results` joins the others in `feeds.publish`:
+- **When a line is written:** only when something other than the time of
+  checking changes. A control that never changes adds no lines, as FEEDS 4
+  promises.
+- **`since`:** carried over while the result holds.
+- **Retirement:** a pair Pallas stops expecting, or whose system goes, is
+  retired.
+- **Findings:** the `findings` feed's `sub_controls` now names the expected
+  sub-controls each finding's norm is bound to for its item's class and
+  system.
+
+Commands: `nomos collect pallas --url BASE | --file PATH`, `nomos bind
+SUB-CONTROL CLASS NORM... --why TEXT`, `nomos binding approve|refuse|retire
+BND`, `nomos bindings`, `nomos unbindable SUB-CONTROL REASON`, and `nomos
+controls`.
+
+**Tested:**
+- **Reading:** the reader, a malformed key skipped, a short snapshot
+  refused, and an expectation closed when Pallas drops it.
+- **Results:**
+  - unbound, then partial once one class is bound, then conforms once both
+    are;
+  - a deviation winning and naming its finding, and the finding naming the
+    sub-control;
+  - a retired norm making the result unknown;
+  - an exception that lasts and one that has ended;
+  - an expectation not yet in effect, and one for an unknown system.
+- **Decisions:** a proposal by an agent; refusals of approval by someone
+  else and by an agent; a refusal and an unbound reason; a new version
+  replacing the old; retirement.
+- **The feed:** no line when nothing changes; a coverage change keeping
+  `since`; a result change moving it; retirement.
+
+Not run against Pallas: it has no feed yet.
+
+Short of the design, and known to be:
+
+- **The raising rule** (DESIGN 8.1, FEEDS 5): a finding's severity does not
+  yet rise for a sub-control that is an outside obligation.
+- **No tools** for bindings: `list_bindings`, `propose_binding`,
+  `get_control_result` and `decide_proposal` are not built.
+- **No proposals by agent**: the Norm agent of DESIGN 10 does not exist,
+  so bindings are proposed by people.
+- **Read by snapshot only.** The reader does not yet follow Pallas's
+  changes by cursor.
+- **Sub-controls about people** (DESIGN 6.7) need the acknowledgements
+  feed, which is not read.
 

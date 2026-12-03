@@ -523,3 +523,37 @@ END $$ LANGUAGE plpgsql;
 DROP TRIGGER IF EXISTS tool_call_no_update ON tool_call;
 CREATE TRIGGER tool_call_no_update BEFORE UPDATE OR DELETE ON tool_call
     FOR EACH ROW EXECUTE FUNCTION tool_call_append_only();
+
+-- Bindings: which norms check a sub-control on which class of item (DESIGN
+-- 11.2, STACK 26). A binding is one sub-control and one class; each change
+-- is a new version, proposed by anyone and approved or refused by the
+-- sub-control's owner. The approved version with the highest number is the
+-- one in force.
+CREATE TABLE IF NOT EXISTS binding (
+    id          bigserial PRIMARY KEY,
+    sub_control text NOT NULL,
+    class       text NOT NULL,
+    UNIQUE (sub_control, class)
+);
+
+CREATE TABLE IF NOT EXISTS binding_version (
+    binding     bigint NOT NULL REFERENCES binding,
+    version     int NOT NULL,
+    norms       text[] NOT NULL,         -- norm package names
+    state       text NOT NULL CHECK (state IN ('proposed', 'approved', 'refused', 'retired')),
+    rationale   text NOT NULL,
+    proposed_by text NOT NULL,
+    proposed_at timestamptz NOT NULL,
+    decided_by  bigint REFERENCES item,  -- a person's view item
+    decided_at  timestamptz,
+    PRIMARY KEY (binding, version)
+);
+
+-- Why a sub-control stays unbound, where someone has said (FEEDS 4).
+CREATE TABLE IF NOT EXISTS unbindable (
+    sub_control text PRIMARY KEY,
+    reason      text NOT NULL CHECK (reason IN ('too_vague', 'no_source')),
+    said_by     bigint REFERENCES item,
+    said_at     timestamptz NOT NULL
+);
+
