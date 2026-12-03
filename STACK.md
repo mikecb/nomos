@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.19 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.20 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -311,10 +311,11 @@ deviation contains d if {
 - `severity` is the owner's base severity; `persist` is how long a result
   must last before a finding opens or closes.
 - `needs` names the neighbourhood assembled into `input` beside the item.
-  Three forms are built: `{owner: true}`, the item's owner and the path to
-  them; `{systems: true}`, the confirmed systems it is in; and `{follow:
+  Four forms are built: `{owner: true}`, the item's owner and the path to
+  them; `{systems: true}`, the confirmed systems it is in; `{follow:
   [...], direction, depth, class, reads}`, what lies along named
-  relationships. Each arrives with whether it is known, and a deviation
+  relationships; and `{steps: [...], reads}`, several such follows one after
+  another, each step able to name the predicates it `joins_on` (29). Each arrives with whether it is known, and a deviation
   cites one as `needs.<name>`.
 - `paths` names path questions, answered from the projection.
 - A module yields a set `deviation`. Empty means no deviation on what it was
@@ -814,11 +815,10 @@ scope it is in now; an item that has moved scope is read under the new one.
 16. **The severity rule's amounts** (27, DESIGN 16 item 8): one step per
     reason is a default pending a decision, not a decided rule. Aletheia is
     expected to inform it in time.
-17. **People against systems** (28): a sub-control such as "everyone with
-    production access has accepted the access policy" needs the join from a
-    system to the people with access to it, and from them to their
-    acknowledgements. Neither is built, so an acknowledgement does not yet
-    count towards any system's control result.
+17. **People against systems** (28, 29): access is read only from GitHub's
+    collaborators, which name each person who can reach a repository,
+    directly or through a team. Cloud roles and access granted through a
+    directory's groups are not read yet.
 
 ## 15. The first slice, 2026-12-02
 
@@ -1743,3 +1743,62 @@ Short of the design, and known to be:
   the catalog) is not used; Nomos matches on email alone.
 - **Pallas's own output differs from its file in one field:** its
   acknowledgement records have no `since_cursor`. Nomos does not need it.
+
+## 29. Access to a system, checked against what its holders accepted, 2026-12-03
+
+This closes the gap left in 28: an acknowledgement now counts towards a
+system's control result, through the access held to it.
+
+**Grants are members.** A system's members were what lies under its root
+along `part_of`. Now a grant `on` a member is a member too
+(`systems._members`): who has access to a system is part of it. GitHub's
+collector already reads each collaborator as an Entitlement, `grants_to` a
+person and `on` the repository, so every collaborator's grant on a
+repository in a system is in that system. That puts grants where control
+results look, in the catalog's composition, and under the system's owner.
+
+**Needs of several steps.** A norm's need may now be `steps`: follows one
+after another, each with its own predicates, direction, depth and class
+(`rules._walk`). A step may name `joins_on`: predicates every item it
+reaches must have, known. They are what the next step joins on, and an item
+without them leaves the walk unknown, not empty, because Nomos cannot say
+that nothing lies beyond it. This keeps the third value Nomos's to decide
+(7.3), not the rule's.
+
+**The norm**, `nomos.norms.people.access_accepted` (severity medium): for
+each grant, its holder has accepted every document Pallas requires of them,
+within fourteen days.
+
+```yaml
+needs:
+  required:
+    steps:
+      - {follow: [grants_to], class: Person, joins_on: [verified_email]}
+      - {follow: [owned_by], direction: in, class: Acknowledgement}
+    reads: {met: one, document: one, required_version: one, required_since: one}
+```
+
+Pallas decides who must accept what, from each document's audience; the
+norm does not name a document. A sub-control such as "everyone with access
+to this system has accepted the access policy" is bound to it on the class
+Entitlement. A holder with no verified email, such as a GitHub user no
+directory has linked, is unknown, so the control result is never a pass
+on people Nomos cannot name.
+
+A finding on a grant is the system owner's: they hold the access and can
+remove it. The holder's own acceptance stays a finding of theirs under
+`people.acknowledged` (28).
+
+**Tested:** a system whose repository has three grants: one to a person who
+has not accepted the access policy, one to a person who has, and one to a
+code host user nobody can name. The grants are members. Results: deviates,
+conforms, unknown. The control result deviates, with coverage 3 in scope, 2
+evaluated, 1 deviating and 1 unknown. The finding is the system owner's and
+not the holder's. With the unnamed grant removed and the policy accepted, the
+control conforms and the finding closes.
+
+Short of the design, and known to be:
+
+- **Only GitHub's collaborators** are read as access (14, item 17).
+- **The fourteen days** are written in both people norms, not set in one
+  place.

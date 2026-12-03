@@ -148,3 +148,71 @@ def test_tiers_are_worded_by_pallas_and_an_owner_asserts_against_a_version(
     pallas.collect(store, tiers_snapshot(tmp_path, version=2), "criticality-tiers")
     assert systems.tiers(store)["tier_2"]["version"] == 2
     assert systems.listing(store)[0]["attributes"]["criticality"]["tier_version"] == 1
+
+
+ACCESS = "nomos.norms.people.access_accepted"
+
+
+def grant(key, holder):
+    return thing(key, "Entitlement", role="write", grants_to=(holder,), on=("repo",))
+
+
+def test_access_is_checked_against_what_holders_accepted(store, tmp_path, issuer, opa):  # noqa: F811
+    from tests.test_controls import bind, expectation, read
+
+    # lee has not accepted the access policy, dana has; nobody knows who
+    # `ghost` is, a code host's user with no email and no directory record.
+    people = [
+        thing("ana", "Person", verified_email="ana@example.org"),
+        thing("bob", "Person", verified_email="bob@example.org"),
+        thing("lee", "Person", verified_email="lee@example.org"),
+        thing("dana", "Person", verified_email="dana@example.org"),
+        thing("ghost", "Person"),
+    ]
+    store.collect(G, ["s1"], estate(*people, grant("g-lee", "lee"), grant("g-dana", "dana"),
+                                    grant("g-ghost", "ghost")))  # fmt: skip
+    # Required since long enough ago to be past the fourteen days.
+    lines = [json.loads(x) for x in ACKS.read_text().splitlines()]
+    for x in lines:
+        if x["type"] == "record":
+            x["required_since"] = "2026-11-01"
+    path = tmp_path / "acks.ndjson"
+    path.write_text("".join(json.dumps(x) + "\n" for x in lines))
+    pallas.collect(store, pallas.file_fetch(str(path)), "acknowledgements")
+
+    rules.adopt(store, rules.load_norms(NORMS, opa), "ana")
+    id_ = systems.propose(store, "shop", REPO, by="t")
+    shop = systems.confirm(store, id_, by="ana", owner=store.item_id(G, "ana"))
+    systems.place(store)
+    from tests.test_systems import members
+
+    assert {"g-lee", "g-dana", "g-ghost"} <= members(store, id_)  # grants on a member
+
+    read(store, tmp_path, expectation(shop, "CC-ACC", relevant=("Entitlement",)))
+    bind(store, issuer, "CC-ACC", "Entitlement", ACCESS)
+    rules.evaluate(store, opa)
+    got = {k: r for n, k, r, _ in rules.results(store) if n == ACCESS}
+    assert got == {"g-lee": "deviates", "g-dana": "conforms", "g-ghost": "unknown"}
+
+    from nomos import controls
+
+    r = controls.results(store)[(shop, "CC-ACC")]
+    assert r["result"] == "deviates"
+    assert r["coverage"] == {"in_scope": 3, "evaluated": 2, "deviating": 1, "unknown": 1}
+    # The finding is the system owner's to answer: they hold the access.
+    (f,) = use(store, issuer, "ana@example.org", "list_my_actions")["findings_to_answer"]
+    assert "has not accepted version 1 of doc_pol_access_policy" in json.dumps(f)
+    # lee answers for their own acceptance, not for the grant.
+    lees = use(store, issuer, "lee@example.org", "list_my_actions")["findings_to_answer"]
+    assert "access_accepted" not in json.dumps(lees)
+
+    # ghost's access is removed and lee accepts: the control conforms.
+    store.collect(G, ["s1"], estate(*people, grant("g-lee", "lee"), grant("g-dana", "dana")))
+    for x in lines:
+        if x.get("person", {}).get("email") == "lee@example.org":
+            x |= {"met": True, "met_since": "2026-12-01"}
+    path.write_text("".join(json.dumps(x) + "\n" for x in lines))
+    pallas.collect(store, pallas.file_fetch(str(path)), "acknowledgements")
+    rules.evaluate(store, opa)
+    assert controls.results(store)[(shop, "CC-ACC")]["result"] == "conforms"
+    assert not [f for f in rules.findings(store) if f["norm"] == ACCESS]
