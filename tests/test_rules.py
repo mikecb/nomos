@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from nomos import rules
+from nomos import reconcile, rules
 from nomos.collect import lit
 from nomos.store import Assertion
 
@@ -75,8 +75,8 @@ def test_a_deviation_opens_a_finding_and_a_fix_resolves_it(store, opa, tmp_path)
     (f,) = rules.findings(store)
     assert (f["item"], f["severity"], f["why_opened"]) == ("db1", "high", "first evaluated")
     assert f["deviations"] == [{"reason": "not encrypted", "cites": ["encrypted"]}]
-    # The finding cites the fact it rests on.
-    assert store.conn.execute("SELECT count(*) FROM finding_cite").fetchone()[0] == 1
+    # The finding cites the fact it rests on, in the view and in its source.
+    assert store.conn.execute("SELECT count(*) FROM finding_cite").fetchone()[0] == 2
 
     assert rules.evaluate(store, opa)["unchanged"] == 2
 
@@ -196,15 +196,15 @@ def test_thinning_keeps_a_fact_a_finding_cites(store, opa, tmp_path):
     rules.adopt(store, norm(tmp_path, opa), "ana")
     store.mark_churn("encrypted")
     store.collect(G, ["s1"], db("db1", False))
-    rules.evaluate(store, opa)  # the finding cites this version
-    store.collect(G, ["s1"], db("db1", True))  # closed within the hour
-    store.collect(G, ["s1"], db("db1", False))
-    store.collect(G, ["s1"], db("db1", True))  # an uncited version, as short
-    assert store.counts()["fact_history"] == 3
+    rules.evaluate(store, opa)  # the finding cites this version, in source and view
+    for encrypted in (True, False, True):  # each closed within the hour
+        store.collect(G, ["s1"], db("db1", encrypted))
+        reconcile.reconcile(store)
+    assert store.counts()["fact_history"] == 6
     store.thin(store.clock() + timedelta(days=62))
     kept = store.conn.execute(
         "SELECT count(*) FROM fact_history h JOIN finding_cite c "
-        "ON c.s = h.s AND c.p = h.p AND c.valid_from = h.valid_from"
+        "ON c.s = h.s AND c.p = h.p AND c.valid_from = h.valid_from AND c.o = h.o"
     ).fetchone()[0]
-    assert kept == 1
-    assert store.counts()["fact_history"] < 3
+    assert kept == 2
+    assert store.counts()["fact_history"] == 2

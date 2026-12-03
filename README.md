@@ -25,14 +25,17 @@ Building has started. What exists:
 
 - `nomos/collect/github.py`: the first collector. One repository per run.
 - `norms/github`: nine norms in Rego, with tests.
+- `nomos/reconcile.py`: the reconciler. Identity rules and links between
+  source records, one reconciled item per thing, precedence between
+  sources, and where they disagree.
 - `nomos/rules.py`: adoption, three-valued evaluation, and findings that
   open and resolve with a reason.
 
 Runs at full design size are written up in STACK 13, with the raw results
 in `docs/loadtest/`. The slice from GitHub to findings is STACK 15, with
-what it leaves out.
+what it leaves out; the reconciler is STACK 16.
 
-Not yet: the reconciler and identity, the other collectors, rules across
+Not yet: ownership findings and systems, the other collectors, rules across
 relationships, routing and waivers, feeds, tools, agents, the actuator.
 
 ## Running it

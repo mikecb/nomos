@@ -1,6 +1,6 @@
 # Nomos — Inventory and Configuration Monitoring Design
 
-Status: draft v0.11 · 2026-12-02 · see also [STACK.md](STACK.md) and
+Status: draft v0.12 · 2026-12-02 · see also [STACK.md](STACK.md) and
 [FEEDS.md](FEEDS.md)
 
 ## 1. Summary
@@ -1155,9 +1155,12 @@ sought while Nomos is open source and non-commercial.
    reads under two milliseconds. A second (STACK 13.5) replayed a simulated
    year of change: 8 GB of history, reads of the past in milliseconds and
    none wrong. Still open: 10^9, real churn, and history of relationships.
-2. **The projection.** Nomos's own in-memory arrays were enough in the same
+2. **The reconciler at this size.** Built and measured to a tenth of full
+   size (STACK 16): a pass costs what changed. Open: the first pass over
+   everything, and identity rules that match at volume.
+3. **The projection.** Nomos's own in-memory arrays were enough in the same
    test by a wide margin, on a synthetic graph shallower than a real one.
-3. **CIS's terms.** Read at first hand (STACK 7.6). The repository holds
+4. **CIS's terms.** Read at first hand (STACK 7.6). The repository holds
    nothing of CIS's, so it does not turn on them. Not being pursued while
    Nomos is open source and non-commercial; two points would want a
    lawyer's reading before any commercial use: how the
@@ -1165,20 +1168,20 @@ sought while Nomos is open source and non-commercial.
    derivative works, and how far the bar on claiming "a particular level of
    compliance" reaches inside a company. The product-vendor terms could not
    be read.
-4. **Rules to write.** No published Rego exists for osquery or Okta, and
+5. **Rules to write.** No published Rego exists for osquery or Okta, and
    the cloud sets that exist need an adapter. STACK 7.6 ranks what is worth
    adapting.
-5. **Products behind the interfaces.** The osquery manager (Fleet is the
+6. **Products behind the interfaces.** The osquery manager (Fleet is the
    suggestion), HR and training, and whether change records stay in GitHub. None
    blocks the design; each decides one adapter.
-6. **Enabling by scope.** When to let agents propose an action for a scope
+7. **Enabling by scope.** When to let agents propose an action for a scope
    and that scope's owner permit it, and what record of runs should come
    first.
-7. **The severity rule.** How far an outside obligation and criticality each
+8. **The severity rule.** How far an outside obligation and criticality each
    raise a base severity, and who sets that.
-8. **Unconfirmed systems.** How long a candidate system may wait for an owner
+9. **Unconfirmed systems.** How long a candidate system may wait for an owner
    before it is escalated, and to whom when no likely owner can be found.
-9. **Aletheia's intake.** Its readers and its concept of an expected control
+10. **Aletheia's intake.** Its readers and its concept of an expected control
    are still to be designed there.
 
 ## 17. Prior art and what was taken from it

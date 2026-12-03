@@ -25,6 +25,7 @@ from pathlib import Path
 
 from psycopg.types.json import Jsonb
 
+from nomos import reconcile
 from nomos.store import Store
 
 BATCH = 1000
@@ -196,8 +197,9 @@ def _ask_opa(opa: str, norm: Norm, inputs: list[dict]) -> list[list[dict]]:
 def _evaluate_norm(store: Store, opa: str, norm: Norm, coverage, now, counts) -> None:
     reads = norm.reads
     sel = norm.select
-    items = store.select_items(sel.get("class"), sel.get("type"))
+    items = store.select_items(reconcile.VIEW, sel.get("class"), sel.get("type"))
     attrs = store.attributes([i[0] for i in items], list(reads))
+    behind = reconcile.records(store, [i[0] for i in items])
     old = {
         r[0]: r[1:]
         for r in store.conn.execute(
@@ -208,10 +210,14 @@ def _evaluate_norm(store: Store, opa: str, norm: Norm, coverage, now, counts) ->
 
     pending = []  # (item id, input, hash, unknown predicates, facts by predicate)
     selected = set()
-    for id_, key, class_, type_, scope, g in items:
-        seen = coverage.get((g, scope))
-        fresh = seen is not None and now - seen[0] <= STALE_AFTER
-        blind = set(seen[1]) if seen else set()
+    for id_, key, class_, type_, _scope, _g in items:
+        # A predicate is known if any source record behind the item was read
+        # recently by a run that could see it.
+        sighted: list[set[str]] = []
+        for _rid, _graph, _rkey, scope, g in behind.get(id_, []):
+            seen = coverage.get((g, scope))
+            if seen is not None and now - seen[0] <= STALE_AFTER:
+                sighted.append(set(seen[1]))
         facts = attrs.get(id_, {})
         shown, unknown = {}, []
         for pred, mode in reads.items():
@@ -222,14 +228,15 @@ def _evaluate_norm(store: Store, opa: str, norm: Norm, coverage, now, counts) ->
                 shown[pred] = values[0] if len(values) == 1 else None
             # Not known: never read, read too long ago, refused, or more than
             # one value where the rule expects one.
-            if not fresh or pred in blind or (mode == "one" and len(values) > 1):
+            covered = any(pred not in blind for blind in sighted)
+            if not covered or (mode == "one" and len(values) > 1):
                 unknown.append(pred)
         where = sel.get("where", {})
         if any(p not in unknown and shown[p] != v for p, v in where.items()):
             continue  # known not to be in the norm's scope
         selected.add(id_)
         doc = {
-            "item": {"key": key, "class": class_, "type": type_, "scope": scope, "attrs": shown},
+            "item": {"key": key, "class": class_, "type": type_, "attrs": shown},
             "known": {"attrs": {p: p not in unknown for p in reads}},
         }
         digest = hashlib.sha256(
@@ -354,7 +361,8 @@ def _settle(store, norm, item, result, standing, facts, cause, now, counts, wait
 
 
 def _cite(store, finding, item, standing, facts, norm) -> None:
-    """Record the facts the standing deviations rest on."""
+    """Record the facts the standing deviations rest on: the view's, and the
+    source facts behind them."""
     store.conn.execute("DELETE FROM finding_cite WHERE finding = %s", (finding,))
     cited = {p for d in standing for p in (d.get("cites") or norm.reads)}
     for pred in sorted(cited):
@@ -363,6 +371,17 @@ def _cite(store, finding, item, standing, facts, norm) -> None:
                 "INSERT INTO finding_cite (finding, s, p, o_is_item, o, valid_from) "
                 "SELECT %s, %s, id, %s, %s, %s FROM dict_predicate WHERE name = %s",
                 (finding, item, is_item, o, valid_from, pred),
+            )
+            # And the source facts the view took it from.
+            store.conn.execute(
+                "INSERT INTO finding_cite (finding, s, p, o_is_item, o, valid_from) "
+                "SELECT %(finding)s, f.s, f.p, f.o_is_item, f.o, f.valid_from "
+                "FROM view_of v JOIN fact_current f ON f.s = v.source "
+                "JOIN dict_predicate dp ON dp.id = f.p AND dp.name = %(pred)s "
+                "WHERE v.view = %(item)s AND f.o_is_item = %(is_item)s AND %(o)s = CASE "
+                "  WHEN f.o_is_item THEN (SELECT view FROM view_of WHERE source = f.o) "
+                "  ELSE f.o END",
+                {"finding": finding, "item": item, "pred": pred, "is_item": is_item, "o": o},
             )
 
 
@@ -385,8 +404,10 @@ def _event(store, finding, at, event, detail) -> None:
 
 
 def evaluate(store: Store, opa: str | None = None) -> dict[str, int]:
-    """Evaluate every adopted norm against current facts and settle findings."""
+    """Reconcile what has changed, evaluate every adopted norm against the
+    view, and settle findings."""
     opa = opa or find_opa()
+    reconcile.reconcile(store)
     now = store.clock()
     coverage = store.coverage()
     counts = dict.fromkeys(
@@ -406,9 +427,19 @@ def evaluate(store: Store, opa: str | None = None) -> dict[str, int]:
     return counts
 
 
+# A view item is shown by the key of its oldest source record, which is what
+# a person recognises; its own identifier is in `item.key`.
+_LABEL = (
+    "coalesce((SELECT r.key FROM view_anchor a JOIN item r ON r.id = a.anchor "
+    "WHERE a.view = i.id), i.key)"
+)
+
+
 def findings(store: Store, state: str | None = "open") -> list[dict]:
     q = (
-        "SELECT f.id, f.norm, n.title, i.key, f.severity, f.state, f.opened_at, f.why_opened, "
+        "SELECT f.id, f.norm, n.title, "
+        + _LABEL
+        + ", f.severity, f.state, f.opened_at, f.why_opened, "
         "f.deviations, f.resolved_at, f.why_resolved FROM finding f JOIN item i ON i.id = f.item "
         "JOIN norm n ON n.name = f.norm AND n.version = f.norm_version"
     )
@@ -424,8 +455,8 @@ def findings(store: Store, state: str | None = "open") -> list[dict]:
 
 
 def results(store: Store) -> list[tuple]:
-    """Every current result: (norm, item key, result, unknown predicates)."""
+    """Every current result: (norm, item, result, unknown predicates)."""
     return store.conn.execute(
-        "SELECT e.norm, i.key, e.result, e.unknown FROM evaluation e "
+        "SELECT e.norm, " + _LABEL + ", e.result, e.unknown FROM evaluation e "
         "JOIN item i ON i.id = e.item ORDER BY 1, 2"
     ).fetchall()

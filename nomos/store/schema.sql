@@ -225,3 +225,107 @@ CREATE TABLE IF NOT EXISTS finding_event (
     event   text NOT NULL,
     detail  jsonb NOT NULL DEFAULT '{}'
 );
+
+-- Reconciliation (DESIGN 6.3, 6.4) ------------------------------------------
+
+-- Source records whose facts changed since the reconciler last ran. Written
+-- by ingest, emptied by the reconciler.
+CREATE TABLE IF NOT EXISTS dirty_item (
+    item bigint PRIMARY KEY
+);
+
+-- A source's standing. The lower rank wins a disagreement; graphs with no
+-- row rank equally, below every graph that has one. Inferred sources rank last.
+CREATE TABLE IF NOT EXISTS source (
+    g        int PRIMARY KEY REFERENCES dict_graph,
+    rank     int NOT NULL,
+    inferred boolean NOT NULL DEFAULT false
+);
+
+-- An exception to rank for one predicate of one class: these graphs, in
+-- this order, before any other.
+CREATE TABLE IF NOT EXISTS precedence (
+    class     text NOT NULL,
+    predicate text NOT NULL,
+    graphs    text[] NOT NULL,
+    PRIMARY KEY (class, predicate)
+);
+
+-- Which keys, held together, establish that two records of a class are one
+-- thing. Tried in order of rank.
+CREATE TABLE IF NOT EXISTS identity_rule (
+    id    serial PRIMARY KEY,
+    name  text NOT NULL UNIQUE,
+    class text NOT NULL,
+    rank  int NOT NULL,
+    keys  text[] NOT NULL
+);
+INSERT INTO identity_rule (name, class, rank, keys) VALUES
+    ('person-by-verified-email', 'Person', 10, '{verified_email}'),
+    ('host-by-serial-number', 'Host', 10, '{serial_number}'),
+    ('host-by-hostname-and-mac', 'Host', 20, '{hostname,mac_address}')
+ON CONFLICT (name) DO NOTHING;
+
+-- Each record's value under each rule it satisfies, so that "who else has
+-- this serial number" is an index lookup.
+CREATE TABLE IF NOT EXISTS identity_key (
+    item  bigint NOT NULL REFERENCES item,
+    rule  int NOT NULL REFERENCES identity_rule ON DELETE CASCADE,
+    value text NOT NULL,
+    g     int NOT NULL,
+    PRIMARY KEY (item, rule)
+);
+CREATE INDEX IF NOT EXISTS identity_key_value ON identity_key (rule, value);
+
+-- A judgement that two source records are the same thing, or are not. A
+-- link is withdrawn, never deleted. `rule` is set when a rule made it.
+CREATE TABLE IF NOT EXISTS identity_link (
+    id           bigserial PRIMARY KEY,
+    a            bigint NOT NULL REFERENCES item,
+    b            bigint NOT NULL REFERENCES item,
+    same         boolean NOT NULL,
+    rule         int REFERENCES identity_rule,
+    made_by      text NOT NULL,
+    evidence     jsonb NOT NULL DEFAULT '{}',
+    made_at      timestamptz NOT NULL,
+    withdrawn_at timestamptz,
+    withdrawn_by text,
+    blocked      boolean NOT NULL DEFAULT false,  -- a not-same link stands in its way
+    CHECK (a < b)
+);
+CREATE INDEX IF NOT EXISTS identity_link_a ON identity_link (a) WHERE withdrawn_at IS NULL;
+CREATE INDEX IF NOT EXISTS identity_link_b ON identity_link (b) WHERE withdrawn_at IS NULL;
+
+-- A key that should name one thing and names several in one source. No
+-- link is made from it; it is a finding about the inventory.
+CREATE TABLE IF NOT EXISTS identity_doubt (
+    rule  int NOT NULL REFERENCES identity_rule ON DELETE CASCADE,
+    value text NOT NULL,
+    items bigint[] NOT NULL,
+    since timestamptz NOT NULL,
+    PRIMARY KEY (rule, value)
+);
+
+-- A reconciled item belongs to its oldest source record for ever, so its
+-- identifier survives links being made and undone.
+CREATE TABLE IF NOT EXISTS view_anchor (
+    anchor bigint PRIMARY KEY REFERENCES item,
+    view   bigint NOT NULL UNIQUE REFERENCES item
+);
+
+-- Which reconciled item each source record is part of now.
+CREATE TABLE IF NOT EXISTS view_of (
+    source bigint PRIMARY KEY REFERENCES item,
+    view   bigint NOT NULL REFERENCES item
+);
+CREATE INDEX IF NOT EXISTS view_of_view ON view_of (view);
+
+-- Sources that disagree about a value.
+CREATE TABLE IF NOT EXISTS view_conflict (
+    view   bigint NOT NULL REFERENCES item,
+    p      int NOT NULL,
+    detail jsonb NOT NULL,   -- {graph: [values]}
+    tied   boolean NOT NULL, -- the best sources rank equally, so none won
+    since  timestamptz NOT NULL,
+    PRIMARY KEY (view, p)
+);

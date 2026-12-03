@@ -91,7 +91,9 @@ class Store:
 
     def drop_schema(self) -> None:
         self.conn.execute(
-            "DROP TABLE IF EXISTS finding_event, finding_cite, finding, evaluation, norm, "
+            "DROP TABLE IF EXISTS view_conflict, view_of, view_anchor, identity_doubt, "
+            "identity_link, identity_key, identity_rule, precedence, source, dirty_item, "
+            "finding_event, finding_cite, finding, evaluation, norm, "
             "thinning_log, stage, profile_member, profile, fact_history, "
             "fact_current, scope_seen, run, item, dict_value, dict_predicate, "
             "dict_graph CASCADE"
@@ -243,13 +245,17 @@ class Store:
             cur.execute("ANALYZE resolved")
 
             # Open what is new.
-            cur.execute(
-                "INSERT INTO fact_current (s, p, g, o_is_item, o, valid_from, recorded_at, run) "
-                "SELECT r.s, r.p, %s, r.o_is_item, r.o, %s, %s, %s FROM resolved r "
-                "WHERE r.op = '+' ON CONFLICT DO NOTHING",
+            # Every record a run changes is queued for the reconciler.
+            stats.opened = cur.execute(
+                "WITH opened AS ("
+                "  INSERT INTO fact_current (s, p, g, o_is_item, o, valid_from, recorded_at, run) "
+                "  SELECT r.s, r.p, %s, r.o_is_item, r.o, %s, %s, %s FROM resolved r "
+                "  WHERE r.op = '+' ON CONFLICT DO NOTHING RETURNING s), "
+                "queued AS (INSERT INTO dirty_item SELECT DISTINCT s FROM opened "
+                "  ON CONFLICT DO NOTHING) "
+                "SELECT count(*) FROM opened",
                 (g, observed_at, now, run),
-            )
-            stats.opened = cur.rowcount
+            ).fetchone()[0]
 
             # Close what is gone.
             cur.execute("SET LOCAL enable_seqscan = off")
@@ -260,7 +266,9 @@ class Store:
                     "WITH gone AS ("
                     "  DELETE FROM fact_current f USING resolved r "
                     "  WHERE r.op = '-' AND f.g = %s AND f.s = r.s AND f.p = r.p "
-                    "    AND f.o_is_item = r.o_is_item AND f.o = r.o RETURNING f.*) "
+                    "    AND f.o_is_item = r.o_is_item AND f.o = r.o RETURNING f.*), "
+                    "queued AS (INSERT INTO dirty_item SELECT DISTINCT s FROM gone "
+                    "  ON CONFLICT DO NOTHING) "
                     "INSERT INTO fact_history SELECT s, p, g, o_is_item, o, valid_from, "
                     "  %s, %s, recorded_at, %s, run, %s FROM gone",
                     (g, observed_at, observed_at, now, run),
@@ -288,7 +296,9 @@ class Store:
                     "  WHERE f.g = %(g)s AND f.s = i.id AND f.p <> ALL(%(blind)s) "
                     "    AND NOT EXISTS (SELECT 1 FROM resolved r WHERE r.s = f.s AND r.p = f.p "
                     "                    AND r.o_is_item = f.o_is_item AND r.o = f.o) "
-                    "  RETURNING f.*, i.scope) "
+                    "  RETURNING f.*, i.scope), "
+                    "queued AS (INSERT INTO dirty_item SELECT DISTINCT s FROM gone "
+                    "  ON CONFLICT DO NOTHING) "
                     "INSERT INTO fact_history SELECT gone.s, gone.p, gone.g, gone.o_is_item, "
                     "  gone.o, gone.valid_from, "
                     "  greatest(gone.valid_from, coalesce(ss.last_seen, gone.valid_from)), "
@@ -476,14 +486,16 @@ class Store:
             facts.sort()
         return out
 
-    def select_items(self, class_: str | None = None, type_: str | None = None) -> list[tuple]:
-        """Items of a class or type that have any fact now:
+    def select_items(
+        self, graph: str, class_: str | None = None, type_: str | None = None
+    ) -> list[tuple]:
+        """Items of one graph, of a class or type, that have any fact now:
         (id, key, class, type, scope, graph id)."""
         q = (
             "SELECT i.id, i.key, i.class, i.type, i.scope, i.g FROM item i "
-            "WHERE EXISTS (SELECT 1 FROM fact_current f WHERE f.s = i.id)"
+            "WHERE i.g = %s AND EXISTS (SELECT 1 FROM fact_current f WHERE f.s = i.id)"
         )
-        args: list = []
+        args: list = [self.graph(graph)]
         if class_:
             q += " AND i.class = %s"
             args.append(class_)

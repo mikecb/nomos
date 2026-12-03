@@ -1,13 +1,13 @@
 # Nomos — Stack
 
-Status: draft v0.6 · 2026-12-02 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.7 · 2026-12-02 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
 test exist (sections 4, 6 and 13), and so does a first slice from a real
 source to a finding: the GitHub collector, norms in Rego, three-valued
-evaluation and the finding lifecycle (section 15). Everything else is still
-to build. The choices
+evaluation and the finding lifecycle (section 15), with the reconciler
+between them (section 16). Everything else is still to build. The choices
 marked *provisional* have now had two tests, reported in 13.4 to 13.6; they stay
 provisional for what that test could not reach.
 
@@ -786,12 +786,15 @@ scope it is in now; an item that has moved scope is read under the new one.
    questions, incremental evaluation, OPA as a server, results per profile.
 7. **A GitHub App** for the collector, and a listing of an owner's
    repositories.
-8. **Skipping unchanged scopes.** A re-read that changes nothing still costs
+8. **The reconciler at full size** (16): the first pass over 5.6 million
+    records, and linking at volume, which the synthetic estate cannot test
+    because its records share no identifying keys.
+9. **Skipping unchanged scopes.** A re-read that changes nothing still costs
    as much as a load, because every assertion is resolved and compared. A
    collector that sends a hash of a scope's content could let ingest skip
    the scope outright.
-9. **A bulk path for profiles** (13.4).
-10. **Kubernetes at scale.** One reader per cluster is simple; the number of
+10. **A bulk path for profiles** (13.4).
+11. **Kubernetes at scale.** One reader per cluster is simple; the number of
    clusters is not known.
 
 ## 15. The first slice, 2026-12-02
@@ -826,11 +829,79 @@ Short of the design, and known to be:
 - **OPA is a process per batch**, not the server of 7.1. Section 13.4's
   rate was measured that way, so it stands.
 - **Staleness is one number** (two days) and not a property of the source.
-- **No reconciler.** Norms read a source's own graph. There is no view, so
-  nothing yet joins a GitHub user to a person.
+- **No reconciler** when this was written. There is one now (16), and norms
+  are evaluated against the view.
 - **No routing, waivers, grouping or severity raising.** A finding has the
   norm's base severity and no owner.
 - **One repository at a time, through `gh`.** Listing an owner's
   repositories is refused to this session, so that path is untested.
 - **Persistence is measured from when Nomos saw the result change**, not
   from when the fact did.
+
+## 16. The reconciler, 2026-12-03
+
+`nomos/reconcile.py`. It turns source records into one reconciled item per
+thing, in the graph `view`, which is what norms are evaluated against.
+
+| Part | How it is done |
+|---|---|
+| Identity rules | Rows in `identity_rule`: a class and the keys that together identify it. Seeded with a person's verified email, a host's serial number, and a host's hostname with its MAC address. Each record's value under each rule is kept in `identity_key`, so "who else has this serial number" is an index lookup |
+| Links | `identity_link`: same or not-same, made by a rule or a named person, with evidence, withdrawn and never deleted. A rule's link is withdrawn when the key behind it changes |
+| Not-same | A person's not-same stops any link, direct or through other records, from joining the two. The link it stopped is marked blocked |
+| Doubt | A key that one source holds twice links nothing, and is listed in `identity_doubt`. Linking on it would hide a record |
+| The item | A reconciled item belongs to its oldest source record for ever (`view_anchor`). Its identifier is therefore the same before a link is made and after it is undone. Identifiers are `per_` for a person and `itm_` otherwise, with an opaque suffix |
+| Values | From the best-ranking source that gives one. Rank is per source (`source`), with exceptions per class and predicate (`precedence`) |
+| Relationships | The union of what every source says, each object replaced by its own reconciled item |
+| Disagreement | Every case of sources giving different values is listed in `view_conflict`. Where the best sources rank equally the view holds every value they gave, so a rule that expects one value is unknown |
+| Who won | A view fact's `run` is the source run it was taken from |
+| Ownership | `reconcile.owner` walks from an item to its own owner, or failing that the owner of what it is part of or contained by, and returns the path |
+
+A pass is incremental. Ingest queues every record a run changes
+(`dirty_item`); the pass takes the queue, widens it to the records whose
+identity or relationships those could affect, and rewrites only their view.
+A full pass takes every record instead and must change nothing. That is a
+property test (after any sequence of runs, links, separations and
+withdrawals), and the test that a link made and undone leaves the view
+exactly as it was is another.
+
+Measured on the synthetic estate, on the machine of 13.3:
+
+| | Result |
+|---|---|
+| First pass, one tenth of full size (556,000 records, 7.4 million facts) | 114 seconds; 65,000 facts a second |
+| First pass, one hundredth | 10 seconds |
+| A pass with nothing to do | 30 milliseconds |
+| A pass after 1,000 records changed, in the tenth-size store | 0.28 seconds |
+| A pass after 10,000 records changed | 2.0 seconds |
+| Current facts after the first pass | Exactly doubled: the view is a second copy |
+
+What these do and do not show:
+
+- **An incremental pass costs what changed**, not what is held, which was
+  the thing to establish. Two queries had to be taken out of the planner's
+  hands to get there, as section 5 predicted.
+- **The view doubles current facts**, as 13.4 warned. At full size that is
+  about 21 GB of current facts where the load test measured 10.6.
+- **The first pass at full size was not run.** In proportion it is about
+  twenty minutes. It also holds every record in the memory of one Python
+  process while it works out which belong together, and that has not been
+  measured at 5.6 million records.
+- **Linking at volume is untested.** The synthetic records share no
+  identifying keys, so every record became its own item. The cost of rules
+  that actually match is unknown.
+
+Short of the design, and known to be:
+
+- **Rules match exact keys only.** No agent proposes links yet, and there
+  is no command for a person's link; both are functions without a front.
+- **Undoing a link re-derives the view, not the past.** DESIGN 6.3 asks for
+  findings and their history to be re-derived from that point. Findings
+  follow at the next evaluation; history is left as it was recorded.
+- **Disagreements and doubts are listed, not yet findings** (DESIGN 8.1,
+  the Inventory kind).
+- **Ownership is a function.** Nothing yet raises an unowned item, and
+  systems are not built.
+- **Inferred sources** are marked in `source` but nothing yet forces them
+  to rank last.
+- **A reconciled item is never retired.** One whose records have all been
+  linked elsewhere keeps its row and holds no facts.

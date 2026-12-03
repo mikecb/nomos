@@ -6,7 +6,7 @@ import argparse
 import os
 import sys
 
-from nomos import rules
+from nomos import reconcile, rules
 from nomos.store import Store
 
 
@@ -23,6 +23,9 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--by", required=True, help="the person adopting them")
     r = sub.add_parser("retire", help="retire a norm by its package name")
     r.add_argument("name")
+    rc = sub.add_parser("reconcile", help="bring the view up to date with the sources")
+    rc.add_argument("--full", action="store_true", help="from every record, not only changes")
+    sub.add_parser("disagreements", help="where sources differ, and keys that are in doubt")
     sub.add_parser("evaluate", help="evaluate adopted norms and settle findings")
     sub.add_parser("results", help="every norm's current result for every item")
     f = sub.add_parser("findings", help="list findings")
@@ -56,6 +59,15 @@ def main(argv: list[str] | None = None) -> int:
         if not rules.retire(store, args.name):
             print(f"no adopted norm named {args.name}", file=sys.stderr)
             return 1
+    elif args.cmd == "reconcile":
+        for what, n in reconcile.reconcile(store, full=args.full).items():
+            print(f"{what.replace('_', ' '):16} {n}")
+    elif args.cmd == "disagreements":
+        for item, pred, detail, tied, _since in reconcile.conflicts(store):
+            said = "; ".join(f"{g}: {', '.join(v)}" for g, v in sorted(detail.items()))
+            print(f"{'undecided' if tied else 'decided':10} {item} {pred}: {said}")
+        for rule, value, keys, _since in reconcile.doubts(store):
+            print(f"{'in doubt':10} {rule} {value}: {', '.join(keys)}")
     elif args.cmd == "evaluate":
         for what, n in rules.evaluate(store).items():
             print(f"{what:10} {n}")
