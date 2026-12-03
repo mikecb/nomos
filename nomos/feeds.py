@@ -1,0 +1,382 @@
+"""What Nomos publishes to its siblings (FEEDS.md).
+
+A feed is a projection of what Nomos holds. `publish` works out every
+record as it stands now, compares it with the last line published for the
+same key, and appends a line where they differ. Lines are never changed, and
+all feeds draw their cursors from one sequence.
+
+Built: `catalog`, `findings`, and the system events of `inventory-changes`.
+Not built: `control-results`, which needs Pallas's expected controls.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from datetime import datetime, timedelta
+from urllib.parse import parse_qs
+
+from psycopg.types.json import Jsonb
+
+from nomos import graph, systems
+from nomos.store import Store
+
+V = 1
+FEEDS = ("catalog", "findings", "inventory-changes")
+EVENT_WINDOW = timedelta(days=90)
+_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+_CAUSE = {
+    "a fact changed": "fact_change",
+    "the norm changed": "norm_change",
+    "coverage arrived": "coverage_arrived",
+    "first evaluated": "first_evaluation",
+}
+_RESOLVED = {
+    "conforms": "world_changed",
+    "the item left the norm's scope": "world_changed",
+    "the norm changed": "norm_changed",
+    "the norm was retired": "norm_changed",
+}
+
+
+def _b32(n: int) -> str:
+    out = ""
+    while n:
+        n, r = divmod(n, 32)
+        out = _ALPHABET[r] + out
+    return out.rjust(4, "0")
+
+
+def _t(at: datetime | None) -> str | None:
+    return at.strftime("%Y-%m-%dT%H:%M:%SZ") if at else None
+
+
+# -- the records as they stand ---------------------------------------------------
+
+
+def _catalog(store: Store) -> dict[str, tuple]:
+    """{system identifier: (key, record, effective_at, ended)}."""
+    out = {}
+    rows = store.conn.execute(
+        "SELECT id, name, state, owner, attributes, confirmed_at, retired_at FROM system "
+        "WHERE state <> 'candidate' ORDER BY id"
+    ).fetchall()
+    for id_, name, state, owner, attributes, confirmed_at, retired_at in rows:
+        key = systems.identifier(store, id_)
+        if key is None:
+            continue
+        members = [
+            r[0]
+            for r in store.conn.execute("SELECT view FROM system_member WHERE system = %s", (id_,))
+        ]
+        who = graph.describe(store, members)
+        classes: dict[str, int] = {}
+        for m in members:
+            classes[who[m]["class"]] = classes.get(who[m]["class"], 0) + 1
+        # The accounts, organisations and tenants the members sit in.
+        parents = graph.edges(store, members, [graph.UP_OUT], "out")
+        seen = graph.describe(store, {p for ps in parents.values() for p in ps})
+        sits: dict[tuple, int] = {}
+        for m in members:
+            for p in parents.get(m, []):
+                if seen[p]["class"] == "Account":
+                    k = (seen[p]["type"], seen[p]["label"].rsplit(":", 1)[-1])
+                    sits[k] = sits.get(k, 0) + 1
+        attrs = {}
+        for a in systems.ATTRIBUTES:
+            attrs[a] = attributes.get(a) or {"value": None, "basis": "absent"}
+        record = {
+            "name": name,
+            "status": "retired" if state == "retired" else "active",
+            "confirmed_at": _t(confirmed_at),
+            "retired_at": _t(retired_at),
+            "owner": _owner(store, owner, confirmed_at),
+            "attributes": attrs,
+            "composition": [{"class": c, "count": n} for c, n in sorted(classes.items())],
+            "operator_evidence": [
+                {"kind": kind, "id": ident, "items": n} for (kind, ident), n in sorted(sits.items())
+            ],
+        }
+        out[key] = ({"system": key}, record, retired_at or confirmed_at, state == "retired")
+    return out
+
+
+def _owner(store: Store, record: int | None, since) -> dict | None:
+    """The owner as the feeds name people: Nomos's identifier, and a verified
+    email where one is held. `person` is null for an owner that is not a person."""
+    row = store.conn.execute(
+        "SELECT i.id, i.key, i.class FROM view_of v JOIN item i ON i.id = v.view "
+        "WHERE v.source = %s",
+        (record,),
+    ).fetchone()
+    if not row:
+        return None
+    item, key, class_ = row
+    email = store.attributes([item], ["verified_email"]).get(item, {}).get("verified_email")
+    return {
+        "person": key if class_ == "Person" else None,
+        "item": key,
+        "class": class_,
+        "email": json.loads(email[0][0]) if email else None,
+        "basis": "asserted",
+        "since": _t(since),
+    }
+
+
+def _findings(store: Store) -> dict[str, tuple]:
+    out = {}
+    rows = store.conn.execute(
+        "SELECT f.id, f.kind, f.state, f.severity, f.opened_at, f.why_opened, f.resolved_at, "
+        "  f.why_resolved, i.key, i.class, i.type, n.title, n.meta, "
+        "  (SELECT min(id) FROM norm WHERE name = f.norm), "
+        "  (SELECT count(*) FROM norm o WHERE o.name = f.norm AND o.id <= n.id), "
+        "  (SELECT min(m.system) FROM system_member m WHERE m.view = f.item) "
+        "FROM finding f JOIN item i ON i.id = f.item "
+        "JOIN norm n ON n.name = f.norm AND n.version = f.norm_version ORDER BY f.id"
+    ).fetchall()
+    for (
+        id_, kind, state, severity, opened_at, why_opened, resolved_at, why_resolved,
+        item, class_, type_, title, meta, norm_id, norm_version, system,
+    ) in rows:  # fmt: skip
+        key = f"fnd_{_b32(id_)}"
+        record = {
+            "kind": kind,
+            "state": state,
+            "state_since": _t(resolved_at or opened_at),
+            "opened_at": _t(opened_at),
+            "norm": {
+                "id": f"nrm_{_b32(norm_id)}",
+                "version": norm_version,
+                "title": title,
+                "origin": meta.get("origin", "person"),
+            },
+            # The raising rule needs Pallas's expected controls, which are not read yet.
+            "severity": {"base": severity, "effective": severity, "raised_for": []},
+            "system": systems.identifier(store, system) if system else None,
+            "items": [{"item": item, "class": class_, "type": type_}],
+            "sub_controls": [],
+            "cause": {
+                "kind": _CAUSE.get(why_opened, "fact_change"),
+                "at": _t(opened_at),
+                "actor_kind": "unknown",
+            },
+            "group": None,
+            "waiver": None,
+            "remediation": None,
+            "resolved_at": _t(resolved_at),
+            "resolved_by": _RESOLVED.get(why_resolved) if resolved_at else None,
+        }
+        out[key] = ({"finding": key}, record, resolved_at or opened_at, state == "resolved")
+    return out
+
+
+def _events(before: dict | None, after: dict, system: str) -> list[dict]:
+    """The inventory events that the difference between two catalog records is."""
+
+    def event(type_, **detail):
+        return {"type": type_, "system": system, "subject": None, "sources": []} | detail
+
+    if before is None:
+        return [event("system.confirmed")]
+    if after["status"] == "retired":
+        return [event("system.retired")] if before["status"] != "retired" else []
+    out = []
+    if (before["owner"] or {}).get("item") != (after["owner"] or {}).get("item"):
+        out.append(event("system.owner_changed"))
+    for name in systems.ATTRIBUTES:
+        b, a = before["attributes"][name], after["attributes"][name]
+        if (b["value"], b["basis"]) != (a["value"], a["basis"]):
+            out.append(event("system.attribute_changed", attribute=name))
+    classes = lambda r: {c["class"] for c in r["composition"]}  # noqa: E731
+    if classes(before) != classes(after):
+        out.append(
+            event(
+                "system.composition_changed",
+                added=sorted(classes(after) - classes(before)),
+                removed=sorted(classes(before) - classes(after)),
+            )
+        )
+    if before["operator_evidence"] != after["operator_evidence"]:
+        out.append(event("system.operator_evidence_changed"))
+    return out
+
+
+# -- publishing ------------------------------------------------------------------
+
+
+def publish(store: Store) -> dict[str, int]:
+    """Append a line for every record that differs from what was last
+    published for its key. Publishing twice in a row adds nothing."""
+    conn = store.conn
+    now = store.clock()
+    counts = dict.fromkeys(FEEDS, 0)
+    with conn.transaction():
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext('nomos.feeds'))")
+
+        def last(feed):
+            return {
+                k: (op, rec)
+                for k, op, rec in conn.execute(
+                    "SELECT DISTINCT ON (key_text) key_text, op, record FROM feed_log "
+                    "WHERE feed = %s ORDER BY key_text, cursor DESC",
+                    (feed,),
+                )
+            }
+
+        def write(feed, key, record, effective_at, ended):
+            conn.execute(
+                "INSERT INTO feed_log (feed, v, op, key, key_text, record, recorded_at, "
+                "effective_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                (
+                    feed,
+                    V,
+                    "retire" if ended else "upsert",
+                    Jsonb(key),
+                    next(iter(key.values())),
+                    Jsonb(record),
+                    now,
+                    effective_at or now,
+                ),
+            )
+            counts[feed] += 1
+
+        for feed, current in (("catalog", _catalog(store)), ("findings", _findings(store))):
+            before = last(feed)
+            for ident, (key, record, effective_at, ended) in current.items():
+                was = before.get(ident)
+                if feed == "catalog" and ended and was:
+                    # A retired system has no members; its record keeps what it last had.
+                    for part in ("composition", "operator_evidence"):
+                        record[part] = was[1][part]
+                if was and was[1] == record:
+                    continue
+                if feed == "catalog":
+                    for e in _events(was[1] if was else None, record, ident):
+                        n = conn.execute("SELECT nextval('feed_event_seq')").fetchone()[0]
+                        ekey = f"evt_{_b32(n)}"
+                        write("inventory-changes", {"event": ekey}, e, now, False)
+                write(feed, key, record, effective_at, ended)
+    return counts
+
+
+# -- reading -----------------------------------------------------------------------
+
+
+def _line(row) -> dict:
+    cursor, feed, v, op, key, record, recorded_at, effective_at = row
+    return {
+        "feed": feed,
+        "v": v,
+        "cursor": str(cursor),
+        "op": op,
+        "recorded_at": _t(recorded_at),
+        "effective_at": _t(effective_at),
+        "key": key,
+        "record": record,
+    }
+
+
+_COLS = "cursor, feed, v, op, key, record, recorded_at, effective_at"
+
+
+def changes(store: Store, feed: str, after: str = "0") -> list[dict]:
+    """Every line of a feed after a cursor, in order. The cursor may have
+    come from any of Nomos's feeds."""
+    _known(feed)
+    rows = store.conn.execute(
+        f"SELECT {_COLS} FROM feed_log WHERE feed = %s AND cursor > %s ORDER BY cursor",
+        (feed, _cursor(after)),
+    )
+    return [_line(r) for r in rows]
+
+
+def snapshot(store: Store, feed: str, as_of: datetime | None = None) -> list[dict]:
+    """The latest line for every key, then a trailer naming the cursor the
+    snapshot is consistent with. `as_of` is in recorded time."""
+    _known(feed)
+    conn = store.conn
+    with conn.transaction():
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        # The last cursor of any feed, so that snapshots of two feeds line up.
+        at = conn.execute(
+            "SELECT coalesce(max(cursor), 0) FROM feed_log WHERE recorded_at <= %s",
+            (as_of or datetime.max.replace(tzinfo=store.clock().tzinfo),),
+        ).fetchone()[0]
+        rows = conn.execute(
+            f"SELECT {_COLS} FROM (SELECT DISTINCT ON (key_text) * FROM feed_log "
+            "WHERE feed = %s AND cursor <= %s ORDER BY key_text, cursor DESC) x ORDER BY cursor",
+            (feed, at),
+        ).fetchall()
+    lines = [_line(r) for r in rows]
+    if feed == "inventory-changes":
+        # Events do not change; the snapshot is the last ninety days of them.
+        end = as_of or store.clock()
+        lines = [x for x in lines if x["recorded_at"] >= _t(end - EVENT_WINDOW)]
+    return [*lines, {"feed": feed, "v": V, "trailer": True, "cursor": str(at), "count": len(lines)}]
+
+
+def _known(feed: str) -> None:
+    if feed not in FEEDS:
+        raise KeyError(feed)
+
+
+def _cursor(text: str) -> int:
+    if not text.isdigit():
+        raise ValueError("not a cursor")
+    return int(text)
+
+
+# -- over HTTP ---------------------------------------------------------------------
+
+
+def tokens_from_env() -> dict[str, set[str]]:
+    """NOMOS_FEED_TOKENS is `token=feed,feed;token=feed`. A stand-in for the
+    service identities of FEEDS 2.3: a reader is granted one feed at a time."""
+    out: dict[str, set[str]] = {}
+    for part in filter(None, os.environ.get("NOMOS_FEED_TOKENS", "").split(";")):
+        token, _, names = part.partition("=")
+        out[token.strip()] = {n.strip() for n in names.split(",") if n.strip()}
+    return out
+
+
+def app(store: Store, tokens: dict[str, set[str]]):
+    """A WSGI application serving the two endpoints of every feed, and
+    nothing else. It accepts no writes."""
+
+    def respond(start, status, body=b"", kind="text/plain"):
+        start(status, [("Content-Type", kind), ("Content-Length", str(len(body)))])
+        return [body]
+
+    def handle(environ, start):
+        if environ["REQUEST_METHOD"] != "GET":
+            return respond(start, "405 Method Not Allowed")
+        parts = environ.get("PATH_INFO", "").strip("/").split("/")
+        if len(parts) != 4 or parts[:2] != ["feeds", f"v{V}"]:
+            return respond(start, "404 Not Found")
+        _, _, feed, what = parts
+        scheme, _, token = environ.get("HTTP_AUTHORIZATION", "").partition(" ")
+        if scheme != "Bearer" or token not in tokens:
+            return respond(start, "401 Unauthorized")
+        if feed not in FEEDS or what not in ("snapshot", "changes"):
+            return respond(start, "404 Not Found")
+        if feed not in tokens[token]:
+            return respond(start, "403 Forbidden")
+        query = parse_qs(environ.get("QUERY_STRING", ""))
+        allowed = {"as_of"} if what == "snapshot" else {"after"}
+        if set(query) - allowed:
+            return respond(start, "400 Bad Request", b"unknown parameter\n")
+        try:
+            if what == "changes":
+                lines = changes(store, feed, query.get("after", ["0"])[0])
+            else:
+                as_of = query.get("as_of", [None])[0]
+                when = datetime.fromisoformat(as_of.replace("Z", "+00:00")) if as_of else None
+                if when and when.tzinfo is None:
+                    when = when.replace(tzinfo=store.clock().tzinfo)
+                lines = snapshot(store, feed, when)
+        except ValueError:
+            return respond(start, "400 Bad Request", b"bad cursor or date\n")
+        body = "".join(json.dumps(x, sort_keys=True) + "\n" for x in lines).encode()
+        return respond(start, "200 OK", body, "application/x-ndjson")
+
+    return handle

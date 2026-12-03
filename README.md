@@ -34,13 +34,16 @@ Building has started. What exists:
   rule.
 - `nomos/rules.py`: adoption, three-valued evaluation, and findings that
   open and resolve with a reason.
+- `nomos/feeds.py`: three of the feeds of FEEDS.md (`catalog`, `findings`,
+  system events), as an append-only log read by snapshot and by cursor.
 
 Runs at full design size are written up in STACK 13, with the raw results
 in `docs/loadtest/`. The slice from GitHub to findings is STACK 15, with
-what it leaves out; the reconciler is STACK 16, ownership and systems STACK 17.
+what it leaves out; the reconciler is STACK 16, ownership and systems STACK 17,
+the feeds STACK 18.
 
-Not yet: the catalog and other feeds, the other collectors, rules across
-relationships, routing and waivers, feeds, tools, agents, the actuator.
+Not yet: the `control-results` feed, the other collectors, routing and
+waivers, tools, agents, the actuator.
 
 ## Running it
 
@@ -64,6 +67,14 @@ uv run nomos results
 uv run nomos findings
 uv run nomos systems suggest
 uv run nomos systems confirm 1 --by YOUR-NAME --owner GRAPH KEY
+```
+
+What Nomos publishes, printed and served:
+
+```bash
+uv run nomos feed catalog
+uv run nomos feed findings --after 0
+NOMOS_FEED_TOKENS='SECRET=catalog,findings' uv run nomos serve-feeds
 ```
 
 The load test, at one hundredth of full size:

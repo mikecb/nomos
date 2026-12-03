@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.8 · 2026-12-02 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.9 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -801,6 +801,9 @@ scope it is in now; an item that has moved scope is read under the new one.
 10. **A bulk path for profiles** (13.4).
 11. **Kubernetes at scale.** One reader per cluster is simple; the number of
    clusters is not known.
+12. **The feeds beyond the first three** (18): `control-results`, service
+    identities in place of static tokens, publication that does not
+    recompute every record, and a reader.
 
 ## 15. The first slice, 2026-12-02
 
@@ -960,8 +963,76 @@ Short of the design, and known to be:
   per repository, from the one piece of evidence a code host gives.
 - **Membership is recomputed whole** for every confirmed system at every
   evaluation. That is not how it can stay at this size.
-- **Attributes are stored with their basis and not yet published.** The
-  catalog feed is next.
+- **Attributes are stored with their basis**, and published in the catalog
+  (section 18). Nothing infers one yet.
 - **Findings are still not routed** to the owner that can now be found.
 - **Inward knowledge is coarse:** one stale scope of a source makes every
   inward answer for that relationship unknown.
+
+## 18. The feeds, 2026-12-03
+
+`nomos/feeds.py` publishes three of the four feeds of [FEEDS.md](FEEDS.md):
+`catalog`, `findings`, and the system events of `inventory-changes`.
+
+**One log.** `feed_log` holds every line ever published, for all feeds. Its
+key is the cursor, drawn from one sequence, so a cursor from one feed is a
+position in every other. A trigger refuses any update or delete. Publishing
+takes one lock, so lines are written, and cursors issued, in one order.
+
+**Publishing is a comparison.** At the end of every evaluation Nomos works
+out each record as it stands, compares it with the last line published for
+the same key, and appends a line where they differ. So a feed is a
+projection that can be rebuilt, publishing twice adds nothing, and a line
+is written only when something a reader would see has changed. A retired
+system and a resolved finding are published with `op: retire` and stay in
+the snapshot.
+
+**Events are derived from the catalog.** A system event is the difference
+between two consecutive catalog records for one system: confirmed, retired,
+owner changed, an attribute changed, the classes it is made of changed, the
+accounts its members sit in changed. Retiring is one event, and the retired
+record keeps the composition it last had.
+
+**Reading.** A snapshot is the latest line for each key at or before one
+cursor, read in one transaction, with a trailer naming that cursor: the
+last one of any feed at that time. `as_of` takes a recorded time. Changes
+are the lines of one feed after a cursor. Both are served over HTTP by a
+small WSGI application that accepts GET and nothing else
+(`nomos serve-feeds`), and printed by `nomos feed NAME [--after CURSOR]`.
+
+**Tested** as properties, on a system taken through confirmation, an
+attribute, a new member and retirement: the same request has the same
+answer; a reader who stopped at any cursor of any feed and applies the
+changes after it holds what the snapshot holds; cursors and recorded times
+rise together across feeds; publishing again adds nothing; a line cannot be
+changed.
+
+Two corrections to the collector came out of reading this repository's own
+ruleset. A status-checks rule that names no check was read as requiring
+checks; it requires none, and is now read so. And the account a repository
+is in is now an item of its own: a personal account is owned by its user,
+and who owns an organisation is left unknown, since the repository's
+description does not say.
+
+Short of FEEDS.md, and known to be:
+
+- **`control-results` is not built**, and answers 404. It needs the
+  expected controls Pallas publishes and the bindings from them to norms.
+- **Authentication is a static bearer token** per reader, from the
+  environment, granted feed by feed. FEEDS 2.3 asks for service identities
+  from the identity provider. There is no TLS; it belongs behind something
+  that provides it.
+- **Effective severity equals base severity.** Raising a finding for what
+  it touches needs the expected controls too. `sub_controls` is empty.
+- **`group`, `waiver` and `remediation` are always null**, and
+  `cause.actor_kind` is always `unknown`: none of them exists yet.
+- **Only system events are published.** Items appearing and disappearing,
+  and new kinds of thing, are not.
+- **Every record is recomputed at every evaluation.** Fine for one
+  repository; not how it can stay.
+- **A whole response is built in memory**, not streamed.
+- **An owner need not be a person** (section 17), so `owner.person` is
+  often null and `owner.email` with it. The record gives the owner's item
+  and class so a reader can tell.
+- **No reader has been written**, so nothing has tested that the records
+  carry what Pallas and Aletheia need.

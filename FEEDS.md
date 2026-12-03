@@ -1,6 +1,6 @@
 # Nomos — Feeds
 
-Status: draft v0.5 · 2026-12-02 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.6 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
 [STACK.md](STACK.md)
 
 This file specifies what Nomos publishes, so that readers can be written
@@ -13,9 +13,14 @@ The three siblings publish feeds in one shape, set out in Pallas's
 Section 2 is that convention as Nomos implements it. What the records
 contain (sections 3 to 6) is Nomos's to define.
 
-Nothing here is built, and no reader exists yet. The format is version 1 in
-draft: it can change freely until the first reader is written. The catalog,
-in Nomos's second phase, is the first feed built.
+No reader exists yet. The format is version 1 in draft: it can change
+freely until the first reader is written.
+
+Built, in `nomos/feeds.py` ([STACK.md](STACK.md) section 18): `catalog`,
+`findings`, and the system events of `inventory-changes`. Not built:
+`control-results`, which waits for Pallas's expected controls, and the
+other events of `inventory-changes`. Where what is built falls short of a
+section below, STACK 18 says so.
 
 ## 1. Feeds
 
@@ -349,7 +354,7 @@ One record per finding, at every change of state.
 | `system` | The system the items belong to; null for unplaced items |
 | `items` | Identifier, class and type. No names, no configuration |
 | `sub_controls` | The sub-controls this norm is bound to for this system, if any |
-| `cause.kind` | `fact_change`, `norm_change`, `coverage_arrived` |
+| `cause.kind` | `fact_change`, `norm_change`, `coverage_arrived`, `first_evaluation` (the norm was evaluated against the item for the first time, so when the deviation began is not known) |
 | `cause.actor_kind` | `person`, `pipeline`, `nomos`, `unknown`. Never who |
 | `group` | Findings with one cause share a group |
 | `waiver` | Nomos's own waiver and its end date, for norms no expected control stands behind |

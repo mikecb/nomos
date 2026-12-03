@@ -512,6 +512,9 @@ def evaluate(store: Store, opa: str | None = None) -> dict[str, int]:
         ).fetchall():
             _resolve(store, name, item, "the norm was retired", now, counts)
         store.conn.execute("DELETE FROM evaluation WHERE norm <> ALL(%s)", (names,))
+    from nomos import feeds
+
+    counts["published"] = sum(feeds.publish(store).values())
     return counts
 
 

@@ -91,7 +91,7 @@ class Store:
 
     def drop_schema(self) -> None:
         self.conn.execute(
-            "DROP TABLE IF EXISTS view_edge, system_member, system, predicate_source, "
+            "DROP TABLE IF EXISTS feed_log, view_edge, system_member, system, predicate_source, "
             "view_conflict, view_of, view_anchor, identity_doubt, "
             "identity_link, identity_key, identity_rule, precedence, source, dirty_item, "
             "finding_event, finding_cite, finding, evaluation, norm, "
@@ -99,6 +99,7 @@ class Store:
             "fact_current, scope_seen, run, item, dict_value, dict_predicate, "
             "dict_graph CASCADE"
         )
+        self.conn.execute("DROP SEQUENCE IF EXISTS feed_event_seq")
         # Staging tables left behind by runs that never finished.
         left = self.conn.execute(
             "SELECT relname FROM pg_class WHERE relkind = 'r' AND relname ~ '^stage_[0-9]+$'"

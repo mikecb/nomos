@@ -24,6 +24,24 @@ from nomos.collect import lit
 from nomos.store import Assertion, Store
 
 GRAPH = "declared/systems"
+ATTRIBUTES = ("data_kinds", "hosted_in", "serves", "customer_facing", "criticality", "contains_ai")
+TIERS = ("tier_1", "tier_2", "tier_3")
+
+
+def _stamp(store: Store, attributes: dict | None, by: str) -> dict:
+    """Check attributes, and record who said each and when."""
+    out = {}
+    for attr, v in (attributes or {}).items():
+        if attr not in ATTRIBUTES:
+            raise ValueError(f"{attr}: not a catalog attribute")
+        if v.get("basis") not in ("asserted", "inferred", "observed"):
+            raise ValueError(f"{attr}: basis must be asserted, observed or inferred")
+        if attr == "criticality" and (v["basis"] != "asserted" or v.get("value") not in TIERS):
+            raise ValueError("criticality is a tier, and only ever asserted")
+        out[attr] = {"by": by, "since": store.clock().isoformat()} | v
+    return out
+
+
 _DEPTH = 12
 
 
@@ -33,7 +51,7 @@ def _record(store: Store, id_: int) -> None:
         "SELECT name, state, attributes FROM system WHERE id = %s", (id_,)
     ).fetchone()
     key = f"system:{id_}"
-    facts = {"name": name, "state": state} | {k: v.get("value") for k, v in attributes.items()}
+    facts = {"name": name, "state": state}
     store.collect(
         GRAPH,
         [key],
@@ -77,9 +95,7 @@ def confirm(
     """
     if rule is not None:
         _check(rule)
-    for attr, v in (attributes or {}).items():
-        if v.get("basis") not in ("asserted", "inferred"):
-            raise ValueError(f"{attr}: basis must be asserted or inferred")
+    attributes = _stamp(store, attributes, by)
     row = store.conn.execute(
         "UPDATE system SET state = 'confirmed', confirmed_by = %s, confirmed_at = %s, "
         "owner = coalesce(%s, owner), name = coalesce(%s, name), rule = coalesce(%s, rule), "
@@ -116,6 +132,7 @@ def amend(
     identifier does not change."""
     if rule is not None:
         _check(rule)
+    attributes = _stamp(store, attributes, by)
     done = store.conn.execute(
         "UPDATE system SET owner = coalesce(%s, owner), name = coalesce(%s, name), "
         "rule = coalesce(%s, rule), attributes = attributes || %s, "

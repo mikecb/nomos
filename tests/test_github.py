@@ -112,6 +112,28 @@ def test_older_branch_protection_counts_too():
     assert repo["default_branch.requires_status_checks"] == [True]
 
 
+def test_a_checks_rule_that_names_no_check_requires_none():
+    rule = {"type": "required_status_checks", "parameters": {"required_status_checks": []}}
+    repo = said(
+        github.read_repository(api(**{"rules/branches/main": [rule]}), "acme", "shop"),
+        "github:repo:acme/shop",
+    )
+    assert repo["default_branch.requires_status_checks"] == [False]
+    empty = {"required_status_checks": {"contexts": [], "checks": []}}
+    over = {"rules/branches/main": [], "branches/main/protection": empty}
+    repo = said(github.read_repository(api(**over), "acme", "shop"), "github:repo:acme/shop")
+    assert repo["default_branch.requires_status_checks"] == [False]
+
+
+def test_a_personal_account_is_its_users_and_an_organisation_is_not_guessed():
+    mine = github.account_reading({"owner": {"login": "ana", "type": "User"}})
+    assert said(mine, "github:account:ana")["owned_by"] == ["github:user:ana"]
+    assert not mine.uncovered
+    theirs = github.account_reading({"owner": {"login": "acme", "type": "Organization"}})
+    assert "owned_by" not in said(theirs, "github:account:acme")
+    assert theirs.uncovered == {"owned_by"}
+
+
 def test_workflows_and_grants_are_items_of_their_own():
     reading = github.read_repository(api(), "acme", "shop")
     flow = said(reading, "github:workflow:acme/shop:.github/workflows/ci.yml")

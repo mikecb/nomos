@@ -146,10 +146,11 @@ def read_repository(fetch: Fetch, owner: str, name: str) -> Reading:
         )
         repo("default_branch.requires_pull_request", "pull_request" in kinds or bool(reviews))
         repo("default_branch.required_approvals", approvals)
-        repo(
-            "default_branch.requires_status_checks",
-            "required_status_checks" in kinds or bool((prot or {}).get("required_status_checks")),
-        )
+        # A rule that requires checks and names none requires nothing.
+        named = kinds.get("required_status_checks", {}).get("required_status_checks") or []
+        old = (prot or {}).get("required_status_checks") or {}
+        named = [*named, *old.get("contexts", []), *old.get("checks", [])]
+        repo("default_branch.requires_status_checks", bool(named))
 
     # CODEOWNERS is where ownership of code is declared. The owners of the
     # last line that covers everything are the repository's owners.
@@ -216,7 +217,29 @@ def read_repository(fetch: Fetch, owner: str, name: str) -> Reading:
     return out
 
 
+def account_reading(repository: dict) -> Reading:
+    """What a repository's own description says of the account it is in. A
+    personal account is its user's; who owns an organisation is not shown."""
+    login, kind = repository["owner"]["login"], repository["owner"].get("type", "User")
+    key = f"github:account:{login}"
+    out = Reading(scope=key)
+    type_ = "github_organization" if kind == "Organization" else "github_user_account"
+    for pred, value, is_item in (("login", login, False), ("kind", kind, False)):
+        out.assertions.append(Assertion("+", key, "Account", type_, key, pred, is_item, lit(value)))
+    if kind == "Organization":
+        out.uncovered.add("owned_by")
+    else:
+        out.assertions.append(
+            Assertion("+", key, "Account", type_, key, "owned_by", True, f"github:user:{login}")
+        )
+    return out
+
+
 def collect(store: Store, fetch: Fetch, owner: str, name: str) -> tuple[RunStats, Reading]:
     reading = read_repository(fetch, owner, name)
     stats = store.collect(GRAPH, [reading.scope], reading.assertions, uncovered=reading.uncovered)
+    status, repository = fetch(f"repos/{owner}/{name}")
+    if status == 200:
+        account = account_reading(repository)
+        store.collect(GRAPH, [account.scope], account.assertions, uncovered=account.uncovered)
     return stats, reading
