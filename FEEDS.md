@@ -1,6 +1,6 @@
 # Nomos — Feeds
 
-Status: draft v0.8 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.9 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
 [STACK.md](STACK.md)
 
 This file specifies what Nomos publishes, so that readers can be written
@@ -368,10 +368,22 @@ One record per finding, at every change of state.
 
 Findings about a person's own required items are not published.
 
-**OCSF.** The same findings are exported as OCSF Compliance Finding events
-for tools outside the family. The export is a separate representation and
-is not a feed in the sense of section 2. The field
-mapping is written with the exporter, against the OCSF version current then.
+**OCSF.** The same findings are exported as OCSF 1.4.0 Compliance Finding
+events (class 2003), one per finding in its current state, at
+`GET /exports/v1/ocsf[?as_of=]` for whoever may read this feed, or with
+`nomos export ocsf`. The export is built from this feed's snapshot, so it
+leaves out what the feed leaves out, and is not itself a feed in the sense
+of section 2: no cursor and no change log.
+
+| OCSF | From |
+|---|---|
+| `activity_id` | 1 Create while `open`, 3 Close once `resolved`, 2 Update otherwise |
+| `status_id` | `open` 1 New; `acknowledged`, `remediating` 2 In Progress; `waived` 3 Suppressed; `resolved` 4 Resolved |
+| `severity_id` | effective severity: low 2, medium 3, high 4, critical 5 |
+| `finding_info` | `uid` the finding, `title` the norm's, `types` its kind, created and modified times |
+| `compliance` | `standards` `nomos:<origin>`, `control` the norm, `requirements` the sub-controls, `status_id` 3 Fail, or 1 Pass once resolved |
+| `resources` | the items, and the system as a resource of type `System` |
+| `unmapped` | the severity with its reasons, the system, `resolved_by` |
 
 ## 6. `inventory-changes`
 
@@ -410,12 +422,28 @@ The set is open; readers ignore types they do not know.
 
 ## 7. OSCAL
 
-Control results are also exported as OSCAL assessment results, as of any
-date: one result per export, with an
-observation per evidence entry and a finding per deviating pair, the
-sub-control's identifier as the target. This is for tools outside the
-family and for audit packages; the siblings read the feeds above. Like the
-OCSF export it is a separate representation, outside the convention.
+Control results are also exported as one OSCAL 1.1.3 assessment-results
+document, as of any recorded time, at `GET /exports/v1/oscal[?as_of=]` for
+whoever may read `control-results`, or with `nomos export oscal`. It is
+built from that feed's snapshot and is for tools outside the family and for
+audit packages; the siblings read the feeds. Like the OCSF export it is a
+separate representation, outside the convention.
+
+- One result per export. Every sub-control expected of a system is a
+  reviewed control.
+- An observation per evidence entry: the norm, the sources, the findings
+  open under it.
+- A finding per system and sub-control that conforms (`satisfied`) or
+  deviates (`not-satisfied`), its target the sub-control, with the system,
+  coverage and any exception as properties.
+- One that is unknown, partial or unbound is not a finding, because OSCAL's
+  status has only two values and none of the three is a pass or a failure.
+  The result's remarks list them, and every pair's result is a property of
+  the result.
+
+Properties are in Nomos's namespace. Identifiers are derived from the feed's
+cursor, so the same position always gives the same document. Nomos keeps no
+assessment plan; `import-ap` points at none.
 
 ## 8. What Nomos reads
 

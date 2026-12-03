@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.20 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.21 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -1802,3 +1802,62 @@ Short of the design, and known to be:
 - **Only GitHub's collaborators** are read as access (14, item 17).
 - **The fourteen days** are written in both people norms, not set in one
   place.
+
+## 30. OSCAL and OCSF exports, 2026-12-03
+
+The last of DESIGN's phase 6: control results as OSCAL assessment results,
+and findings as OCSF Compliance Finding events (`nomos/exports.py`, FEEDS 5
+and 7).
+
+**Built from the feeds.** Each export is made from its feed's snapshot,
+never from the tables behind it, so it says no more than the feed says and
+can be taken as of any recorded time. Each is served next to the feeds, at
+`/exports/v1/oscal` and `/exports/v1/ocsf`, to whoever may read the feed it
+comes from, and printed by `nomos export oscal|ocsf [--as-of]`.
+
+**OSCAL 1.1.3.** One assessment-results document with one result. A
+finding is made for each pair that conforms or deviates. Unknown, partial and
+unbound pairs are not findings, because OSCAL has no third value. They are
+named in the result's remarks, and every pair's result is a property, so
+nothing is dropped. Identifiers are uuid5 values from the feed's cursor, and
+the document is stamped with the time of the last line it was built from,
+so the same position always gives the same document.
+
+**OCSF 1.4.0.** One Compliance Finding (class 2003) per finding in its
+current state. A resolved finding, which the feed retires, is exported as a
+Close. The mapping is in FEEDS 5.
+
+**A privacy fix in the findings feed.** FEEDS 5 says findings about a
+person's own required items are not published. The feed did not hold to it:
+since 28, an unaccepted acknowledgement was published as a finding.
+`feeds._findings` now leaves out findings on Acknowledgement items. They are
+still routed to the person. A test opens three such findings and checks
+that neither the feed nor the OCSF export has any. Without the fix it
+finds all three in the feed.
+
+**Tested:**
+- **OSCAL:** validated against NIST's published assessment-results schema
+  (1.1.3, kept in `tests/data`). Python's `re` lacks the Unicode classes
+  the schema uses, so the test writes `\p{L}` and `\p{N}` as their
+  nearest Python equivalents. Checked: one deviating, one conforming with
+  an exception, and one unbound pair; observations tied to their findings;
+  the same position giving the same document; an export from before
+  anything existed. The schema check caught one error, a property's `class`
+  that was not a token, which is fixed.
+- **OCSF:** the attributes OCSF 1.4.0 requires of class 2003, read from the
+  `ocsf-schema` repository at v1.4.0 (`base_event`, `finding`,
+  `compliance_finding`, and the objects they require), and its enumerations.
+  Checked: open, then acknowledged as an update, then resolved as a Close
+  with the compliance check passing. The OCSF schema server could not be
+  reached from here, so the events are checked against those attributes,
+  not validated by OCSF's own tooling.
+- **Over HTTP:** each export served to a reader of its feed, refused to a
+  reader of the other, to an unknown token, and for an unknown format.
+
+Short of the design, and known to be:
+
+- **No OCSF validation by OCSF's own tools**, as above.
+- **Every resolved finding** stays in the OCSF export, as it does in the
+  feed's snapshot. Nothing yet limits it to a period.
+- **No assessment plan.** `import-ap` points at none, which the schema
+  allows but some OSCAL tools may not.
