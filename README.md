@@ -26,8 +26,8 @@ Building has started. What exists:
 - `nomos/collect/github.py`: the first collector. One repository per run.
 - `nomos/collect/directory.py`: people and groups from any SCIM 2.0
   directory, or a SCIM export; linked to GitHub users by login.
-- `norms/`: eleven norms in Rego, with tests: nine for GitHub, and two
-  about the inventory itself (unowned, unplaced).
+- `norms/`: twelve norms in Rego, with tests: nine for GitHub, and three
+  about the inventory itself (unowned, unplaced, answered by nobody current).
 - `nomos/reconcile.py`: the reconciler. Identity rules and links between
   source records, one reconciled item per thing, precedence between
   sources, and where they disagree.
@@ -42,8 +42,11 @@ Building has started. What exists:
   owners decide; waivers lapse; unanswered findings go up the ownership path.
 - `nomos/auth.py`, `nomos/api.py`: sign-in by the identity provider's
   tokens; answers and feeds over HTTP, each limited to who may.
-- `nomos/decide.py`: adopting norms, naming norm owners, roles, and
-  confirming systems, each checked against who may and kept in a ledger.
+- `nomos/decide.py`: adopting norms, naming norm owners and team leads,
+  roles, and confirming systems, each checked against who may and kept in
+  a ledger.
+- `nomos/teams.py`: who answers for a team, so that what a team owns
+  reaches a person.
 - `nomos/feeds.py`: three of the feeds of FEEDS.md (`catalog`, `findings`,
   system events), as an append-only log read by snapshot and by cursor.
 
@@ -51,7 +54,7 @@ Runs at full design size are written up in STACK 13, with the raw results
 in `docs/loadtest/`. The slice from GitHub to findings is STACK 15, with
 what it leaves out; the reconciler is STACK 16, ownership and systems STACK 17,
 the feeds STACK 18, routing STACK 19,
-answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23.
+answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24.
 
 Not yet: the `control-results` feed, the other collectors, reads limited
 by ownership, tools, agents, the actuator.
@@ -101,6 +104,7 @@ Answering a finding, with the token as above:
 
 ```bash
 uv run nomos norm-owner nomos.norms.github.actions_pinned GRAPH KEY
+uv run nomos team-lead GRAPH TEAM-KEY --lead GRAPH PERSON-KEY
 uv run nomos answer 38 acknowledge
 ```
 

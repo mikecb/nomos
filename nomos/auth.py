@@ -213,6 +213,7 @@ HUMAN_ONLY = {
     "adopt_norms",
     "retire_norm",
     "set_norm_owner",
+    "set_team_lead",
     "grant_role",
     "revoke_role",
 }

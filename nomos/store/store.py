@@ -91,7 +91,7 @@ class Store:
 
     def drop_schema(self) -> None:
         self.conn.execute(
-            "DROP TABLE IF EXISTS decision, role, finding_answer, norm_owner, route_log, feed_log, view_edge, system_member, system, predicate_source, "
+            "DROP TABLE IF EXISTS team_lead, decision, role, finding_answer, norm_owner, route_log, feed_log, view_edge, system_member, system, predicate_source, "
             "view_conflict, view_of, view_anchor, identity_doubt, "
             "identity_link, identity_key, identity_rule, precedence, source, dirty_item, "
             "finding_event, finding_cite, finding, evaluation, norm, "

@@ -220,7 +220,8 @@ def _members(store: Store, rule: dict) -> set[int]:
 def place(store: Store) -> dict[str, int]:
     """Bring every confirmed system's membership into line with its rule,
     and say so in the view: each member is part of the system, and the
-    system is owned by its owner."""
+    system is owned by its owner. Team leads are placed here too: each team
+    is owned by its lead."""
     reconcile.reconcile(store)
     conn = store.conn
     now = store.clock()
@@ -250,10 +251,18 @@ def place(store: Store) -> dict[str, int]:
             ).fetchone()
             if owner_item:
                 want.add((item, preds[graph.OWN_OUT], owner_item[0], origin))
+        # A team is owned by its lead, so what the team owns reaches a person.
+        for team, lead in conn.execute(
+            "SELECT t.view, l.view FROM team_lead tl JOIN view_of t ON t.source = tl.team "
+            "JOIN view_of l ON l.source = tl.lead"
+        ).fetchall():
+            if team != lead:
+                want.add((team, preds[graph.OWN_OUT], lead, f"lead:{team}"))
         have = {
             tuple(r)
             for r in conn.execute(
-                "SELECT s, p, o, origin FROM view_edge WHERE origin LIKE 'system:%%'"
+                "SELECT s, p, o, origin FROM view_edge "
+                "WHERE origin LIKE 'system:%%' OR origin LIKE 'lead:%%'"
             )
         }
         if want != have:
