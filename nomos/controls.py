@@ -26,11 +26,22 @@ conforms: Nomos has not checked, which is not the same as passing.
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
 from nomos import auth, graph, reconcile, rules, systems
 from nomos.collect import pallas
 from nomos.store import Store
+
+
+def _when(text: str, end: bool = False) -> datetime:
+    """A date or timestamp from Pallas. Pallas gives dates (its FEEDS 1.7): a
+    date starts at midnight UTC, and as an end (an exception's `until`) it
+    holds through that day."""
+    if len(text) == 10:
+        day = datetime.fromisoformat(text).replace(tzinfo=UTC)
+        return day + timedelta(days=1) if end else day
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
 
 # How a reader that combines results ranks them, worst first (FEEDS 4).
 ORDER = ("deviates", "unbound", "unknown", "partial", "conforms")
@@ -60,7 +71,7 @@ def expected(store: Store) -> list[dict]:
     preds = [
         "system", "sub_control", "statement", "control_type", "common_control",
         "common_control_name", "relevant_to", "basis", "effective_from", "exception",
-        "exception_until", "owner_email",
+        "exception_until", "owner_email", "provisional",
     ]  # fmt: skip
     facts = store.attributes([i[0] for i in items], preds)
     out = []
@@ -247,10 +258,7 @@ def results(store: Store, now: datetime | None = None) -> dict[tuple[str, str], 
         system, sub = e["system"], e["sub_control"]
         if system not in members_of:
             continue  # not a confirmed system Nomos knows: nothing to say of it
-        if (
-            e["effective_from"]
-            and datetime.fromisoformat(e["effective_from"].replace("Z", "+00:00")) > now
-        ):
+        if e["effective_from"] and _when(e["effective_from"]) > now:
             continue
         members = members_of[system]
         who = graph.describe(store, members)
@@ -301,8 +309,7 @@ def results(store: Store, now: datetime | None = None) -> dict[tuple[str, str], 
             result = "conforms"
         exc = e["exception"]
         if exc and e["exception_until"]:
-            until = datetime.fromisoformat(e["exception_until"].replace("Z", "+00:00"))
-            exc = exc if until > now else None
+            exc = exc if _when(e["exception_until"], end=True) > now else None
         out[(system, sub)] = {
             "result": result,
             "exception": exc,

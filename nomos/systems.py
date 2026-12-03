@@ -17,6 +17,8 @@ A rule is one of:
 
 from __future__ import annotations
 
+import json
+
 from psycopg.types.json import Jsonb
 
 from nomos import graph, reconcile
@@ -28,9 +30,29 @@ ATTRIBUTES = ("data_kinds", "hosted_in", "serves", "customer_facing", "criticali
 TIERS = ("tier_1", "tier_2", "tier_3")
 
 
-def _stamp(store: Store, attributes: dict | None, by: str) -> dict:
-    """Check attributes, and record who said each and when."""
+def tiers(store: Store) -> dict[str, dict]:
+    """What each criticality tier means, as Pallas's governance function last
+    worded it (Pallas's criticality-tiers feed). Empty until that is read."""
+    from nomos.collect import pallas
+
+    items = store.select_items(pallas.GRAPH, pallas.TIER)
+    preds = ["tier", "rank", "definition", "version", "effective_from", "rule"]
+    facts = store.attributes([i[0] for i in items], preds)
     out = {}
+    for id_, *_ in items:
+        f = {p: [json.loads(v) for v, *_ in facts.get(id_, {}).get(p, [])] for p in preds}
+        if f["tier"]:
+            one = {p: (v[0] if v else None) for p, v in f.items() if p not in ("tier", "rule")}
+            out[f["tier"][0]] = one | {"rules": sorted(f["rule"])}
+    return dict(sorted(out.items(), key=lambda t: t[1]["rank"] or 9))
+
+
+def _stamp(store: Store, attributes: dict | None, by: str) -> dict:
+    """Check attributes, and record who said each and when. A tier records
+    which version of its wording it was asserted against, where Pallas's
+    wording has been read."""
+    out = {}
+    worded = tiers(store) if "criticality" in (attributes or {}) else {}
     for attr, v in (attributes or {}).items():
         if attr not in ATTRIBUTES:
             raise ValueError(f"{attr}: not a catalog attribute")
@@ -39,6 +61,8 @@ def _stamp(store: Store, attributes: dict | None, by: str) -> dict:
         if attr == "criticality" and (v["basis"] != "asserted" or v.get("value") not in TIERS):
             raise ValueError("criticality is a tier, and only ever asserted")
         out[attr] = {"by": by, "since": store.clock().isoformat()} | v
+        if attr == "criticality" and v["value"] in worded:
+            out[attr]["tier_version"] = worded[v["value"]]["version"]
     return out
 
 

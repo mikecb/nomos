@@ -102,6 +102,8 @@ def load_norms(directory: str | Path, opa: str | None = None) -> list[Norm]:
         for need, spec in decl.get("needs", {}).items():
             if not ({"owner", "systems", "follow"} & set(spec)):
                 raise ValueError(f"{name}: need `{need}` asks for nothing Nomos can show")
+        if decl.get("today") not in (None, True):
+            raise ValueError(f"{name}: `today` is either declared true or left out")
         for pred, mode in decl["reads"].items():
             if mode not in ("one", "many"):
                 raise ValueError(f"{name}: {pred} must be read as `one` or `many`")
@@ -358,6 +360,10 @@ def _evaluate_norm(store: Store, opa: str, norm: Norm, sight, now, counts) -> No
                 "needs": {n: f"needs.{n}" not in unknown for n in around},
             },
         }
+        if norm.meta.get("today"):
+            # Only a norm that declares it is shown the date, and only it is
+            # evaluated afresh each day.
+            doc["today"] = now.date().isoformat()
         digest = hashlib.sha256(
             (norm.version + json.dumps(doc, sort_keys=True)).encode()
         ).hexdigest()

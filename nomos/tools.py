@@ -263,6 +263,15 @@ def list_my_actions(store: Store, p: auth.Principal, s: Scope, args: dict) -> di
         "to_decide": decide_,
         "systems_to_confirm": candidates,
         "bindings_to_decide": bindings,
+        # What each tier means, for an owner choosing one as they confirm.
+        **({"criticality_tiers": _tiers(store)} if candidates else {}),
+    }
+
+
+def _tiers(store: Store) -> dict:
+    return {
+        t: {"version": v["version"], "untrusted_definition": _cap(v["definition"])}
+        for t, v in systems.tiers(store).items()
     }
 
 
@@ -624,17 +633,26 @@ def decide_waiver(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict
     "confirm_system",
     "Decide",
     "Confirm a candidate system proposed to the caller. It then has a permanent "
-    "identifier and enters the catalog.",
+    "identifier and enters the catalog. A criticality tier may be asserted as it is "
+    "confirmed; list_my_actions shows what each tier means.",
     required=("system",),
     system={"type": "integer", "description": "the candidate's number"},
     name={"type": "string", "description": "a corrected name"},
+    criticality={"type": "string", "enum": list(systems.TIERS), "description": "its tier"},
 )
 def confirm_system(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
     mine = {c["id"] for c in _candidates_for(store, s.person)}
     if args["system"] not in mine and not s.everything:
         raise NotFound(f"no candidate system {args['system']} proposed to you")
-    ident = decide.confirm_system(store, p, args["system"], name=args.get("name"))
-    return {"outcome": "applied", "system": ident}
+    tier = args.get("criticality")
+    attributes = {"criticality": {"value": tier, "basis": "asserted"}} if tier else None
+    ident = decide.confirm_system(
+        store, p, args["system"], name=args.get("name"), attributes=attributes
+    )
+    out = {"outcome": "applied", "system": ident}
+    if tier:
+        out["criticality"] = {"tier": tier, "version": _tiers(store).get(tier, {}).get("version")}
+    return out
 
 
 @tool(

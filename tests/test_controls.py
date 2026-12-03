@@ -60,24 +60,40 @@ def facts(job_ok=True, private=True):
 
 
 def expectation(system, sub="CC-1", relevant=("Repository", "Workload"), **more):
-    record = {
-        "statement": "Things are checked",
-        "type": "technical",
+    """A record as Pallas's expected-controls feed gives it (its FEEDS 2.1)."""
+    return {
+        "type": "record",
+        "system_id": system,
+        "sub_control": {
+            "id": sub,
+            "statement": "Things are checked",
+            "type": "detective",
+            "relevant_kinds": list(relevant),
+            "owner": {"email": "Ana@Example.org", "person": None},
+        },
         "common_control": {"id": "CC", "name": "Checking"},
-        "relevant_to": list(relevant),
         "basis": "policy",
-        "effective_from": "2026-01-01T00:00:00Z",
+        "effective_from": "2026-01-01",
+        "provisional": False,
+        "provisional_because": None,
         "exception": None,
-        "owner": {"email": "Ana@Example.org"},
+        "system_owner": {"email": "ana@example.org", "person": None},
+        "provenance": [],
+        "since_cursor": "1",
     } | more
-    return {"feed": "expected-controls", "op": "upsert", "key": {"system": system,
-            "sub_control": sub}, "record": record}  # fmt: skip
+
+
+def snapshot(feed, *records, count=None):
+    head = {"type": "header", "feed": feed, "schema": 1, "kind": "snapshot", "cursor": "9",
+            "as_of": "2026-12-03", "generated_at": "2026-12-03T00:00:00Z"}  # fmt: skip
+    end = {"type": "end", "cursor": "9", "count": len(records) if count is None else count,
+           "more": False}  # fmt: skip
+    return [head, *records, end]
 
 
 def read(store, tmp_path, *lines):
     path = tmp_path / "expected.ndjson"
-    trailer = {"feed": "expected-controls", "trailer": True, "count": len(lines)}
-    path.write_text("".join(json.dumps(x) + "\n" for x in [*lines, trailer]))
+    path.write_text("".join(json.dumps(x) + "\n" for x in snapshot("expected-controls", *lines)))
     return pallas.collect(store, pallas.file_fetch(str(path)))
 
 
@@ -109,18 +125,32 @@ def bind(store, issuer, sub, class_, norm):  # noqa: F811
 
 
 def test_pallas_is_read_as_a_source(store, tmp_path):
-    lines = [expectation("sys_A"), {"key": {"system": "acme", "sub_control": "X"}, "record": {}}]
-    lines.append({"key": {"system": "nope", "sub_control": "X"}, "record": {"statement": "s"}})
+    lines = [expectation("sys_A"), expectation("acme", "X")]
     stats, reading = read(store, tmp_path, *lines)
     assert reading.expected == 1 and len(reading.skipped) == 1
     (e,) = controls.expected(store)
     assert e["owner_email"] == "ana@example.org" and e["relevant_to"] == ["Repository", "Workload"]
-    # A snapshot cut short is refused, and closes nothing.
+    assert (e["basis"], e["provisional"]) == ("policy", False)
+
+    # A snapshot cut short, or of another feed, is refused, and closes nothing.
     path = tmp_path / "short.ndjson"
-    path.write_text(json.dumps(expectation("sys_A")) + "\n")
+    path.write_text("".join(json.dumps(x) + "\n" for x in snapshot("expected-controls",
+                    expectation("sys_A"))[:-1]))  # fmt: skip
     with pytest.raises(pallas.Incomplete):
         pallas.collect(store, pallas.file_fetch(str(path)))
+    path.write_text("".join(json.dumps(x) + "\n" for x in snapshot("expected-controls",
+                    count=3)))  # fmt: skip
+    with pytest.raises(pallas.Incomplete):
+        pallas.collect(store, pallas.file_fetch(str(path)))
+    path.write_text("".join(json.dumps(x) + "\n" for x in snapshot("acknowledgements")))
+    with pytest.raises(pallas.Unreadable, match="not expected-controls"):
+        pallas.collect(store, pallas.file_fetch(str(path)))
     assert len(controls.expected(store)) == 1
+
+    # Pallas names no kinds: none is owed a binding.
+    read(store, tmp_path, expectation("sys_A", relevant=()) | {"sub_control": {"id": "CC-1",
+         "relevant_kinds": None, "owner": None}})  # fmt: skip
+    assert controls.expected(store)[0]["relevant_to"] == []
     # Pallas stops expecting it: its facts close.
     stats, _ = read(store, tmp_path)
     assert stats.closed > 0 and controls.expected(store) == []
@@ -174,21 +204,23 @@ def test_a_norm_retired_or_nothing_evaluated_is_unknown(store, tmp_path, shop, i
 
 
 def test_exceptions_and_dates(store, tmp_path, shop, issuer):  # noqa: F811
-    soon = (store.clock() + timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    past = (store.clock() - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    day = lambda n: (store.clock() + timedelta(days=n)).date().isoformat()  # noqa: E731
     read(
         store,
         tmp_path,
-        expectation(shop, "CC-1", exception={"id": "EXC-1", "until": soon}),
-        expectation(shop, "CC-2", exception={"id": "EXC-2", "until": past}),
-        expectation(shop, "CC-3", effective_from=soon),
+        expectation(shop, "CC-1", exception={"id": "EXC-1", "until": day(30)}),
+        expectation(shop, "CC-2", exception={"id": "EXC-2", "until": day(-1)}),
+        expectation(shop, "CC-4", exception={"id": "EXC-4", "until": day(0)}),
+        expectation(shop, "CC-3", effective_from=day(30)),
         expectation("sys_UNKNOWN", "CC-1"),
     )
     got = controls.results(store)
     assert got[(shop, "CC-1")]["exception"] == "EXC-1"
     assert got[(shop, "CC-2")]["exception"] is None
+    # An exception holds through the day it runs until.
+    assert got[(shop, "CC-4")]["exception"] == "EXC-4"
     # Not yet in effect, and a system Nomos does not have: nothing is said.
-    assert set(got) == {(shop, "CC-1"), (shop, "CC-2")}
+    assert set(got) == {(shop, "CC-1"), (shop, "CC-2"), (shop, "CC-4")}
 
 
 def test_only_the_sub_control_owner_decides(store, tmp_path, shop, issuer):  # noqa: F811

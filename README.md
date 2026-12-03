@@ -26,8 +26,9 @@ Building has started. What exists:
 - `nomos/collect/github.py`: the first collector. One repository per run.
 - `nomos/collect/directory.py`: people and groups from any SCIM 2.0
   directory, or a SCIM export; linked to GitHub users by login.
-- `norms/`: twelve norms in Rego, with tests: nine for GitHub, and three
-  about the inventory itself (unowned, unplaced, answered by nobody current).
+- `norms/`: thirteen norms in Rego, with tests: nine for GitHub, three
+  about the inventory itself (unowned, unplaced, answered by nobody current),
+  and one for people (required documents accepted).
 - `nomos/reconcile.py`: the reconciler. Identity rules and links between
   source records, one reconciled item per thing, precedence between
   sources, and where they disagree.
@@ -49,8 +50,9 @@ Building has started. What exists:
   reaches a person.
 - `nomos/authority.py`, `nomos/tools.py`, `nomos/mcp.py`: what each person
   may see, and sixteen of the tools of TOOLS.md over MCP, limited by it.
-- `nomos/collect/pallas.py`, `nomos/controls.py`: the controls Pallas
-  expects of each system, bindings from sub-controls to norms, and a result
+- `nomos/collect/pallas.py`, `nomos/controls.py`: Pallas's three feeds, as
+  Pallas specifies them (expected controls, acknowledgements, criticality
+  tiers); the controls Pallas expects of each system, bindings from sub-controls to norms, and a result
   for each system and sub-control. `nomos/severity.py`: a finding's
   severity raised for outside obligations and tier 1 systems.
 - `nomos/feeds.py`: the feeds of FEEDS.md (`catalog`, `control-results`,
@@ -61,7 +63,7 @@ Runs at full design size are written up in STACK 13, with the raw results
 in `docs/loadtest/`. The slice from GitHub to findings is STACK 15, with
 what it leaves out; the reconciler is STACK 16, ownership and systems STACK 17,
 the feeds STACK 18, routing STACK 19,
-answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24, reads and tools STACK 25, control results STACK 26, severity STACK 27.
+answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24, reads and tools STACK 25, control results STACK 26, severity STACK 27, Pallas's feeds STACK 28.
 
 Not yet: the other collectors, most of the tools, agents, the actuator.
 
@@ -109,7 +111,9 @@ uv run nomos routing
 Controls Pallas expects, bound to norms by their owner, and their results:
 
 ```bash
-uv run nomos collect pallas --file expected-controls.ndjson
+uv run nomos collect pallas --url https://pallas.example.com   # all three feeds
+uv run nomos collect pallas --file acknowledgements.ndjson     # one, as `pallas feed` prints it
+uv run nomos tiers
 uv run nomos bind CC-ENC-01.2 Repository nomos.norms.github.secret_scanning --why "..."
 uv run nomos binding approve bnd_0001
 uv run nomos controls

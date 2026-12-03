@@ -46,13 +46,16 @@ def _main(argv: list[str] | None = None) -> int:
     c = sub.add_parser("collect", help="read a source into its graph")
     c.add_argument("source", choices=["github", "directory", "pallas"])
     c.add_argument(
-        "target", nargs="*", help="for github: owner/repository; for a directory: its name"
+        "target",
+        nargs="*",
+        help="for github: owner/repository; for a directory: its name; for pallas with "
+        "--url: which feeds (all three if none)",
     )
     c.add_argument("--url", help="for pallas: its base URL (token in NOMOS_PALLAS_TOKEN)")
     c.add_argument("--scim", help="for a directory: its SCIM base URL (token in NOMOS_SCIM_TOKEN)")
     c.add_argument(
         "--file",
-        help="for a directory: a SCIM export; for pallas: a snapshot of expected controls",
+        help="for a directory: a SCIM export; for pallas: one feed's snapshot",
     )
     c.add_argument(
         "--github-attribute", help="for a directory: the attribute holding GitHub logins"
@@ -70,6 +73,7 @@ def _main(argv: list[str] | None = None) -> int:
     ub.add_argument("sub_control")
     ub.add_argument("reason", choices=["too_vague", "no_source", "clear"])
     sub.add_parser("controls", help="the result for every system and sub-control expected")
+    sub.add_parser("tiers", help="what each criticality tier means, as Pallas words it")
     sr = sub.add_parser("severity-rule", help="show, or set, how far each reason raises severity")
     sr.add_argument("reason", nargs="?", choices=["outside_obligation", "tier_1_system"])
     sr.add_argument("steps", nargs="?", type=int)
@@ -153,17 +157,29 @@ def _main(argv: list[str] | None = None) -> int:
         if bool(args.url) == bool(args.file):
             print("Pallas is read from --url BASE or --file PATH", file=sys.stderr)
             return 2
-        fetch = pallas.url_fetch(args.url) if args.url else pallas.file_fetch(args.file)
-        try:
-            stats, reading = pallas.collect(store, fetch)
-        except pallas.Incomplete as e:
-            print(e, file=sys.stderr)
+        if args.file:
+            # A file holds one snapshot, and its header says of which feed.
+            with open(args.file) as f:
+                first = json.loads(f.readline() or "{}")
+            fetch, feeds_ = pallas.file_fetch(args.file), [first.get("feed")]
+        else:
+            fetch, feeds_ = pallas.url_fetch(args.url), list(args.target or pallas.FEEDS)
+        failed = 0
+        for feed in feeds_:
+            try:
+                stats, reading = pallas.collect(store, fetch, feed)
+            except (pallas.Incomplete, pallas.Unreadable, ValueError, OSError) as e:
+                print(f"{feed}: {e}", file=sys.stderr)
+                failed = 1
+                continue
+            print(
+                f"{feed}: {reading.records} records; {stats.opened} facts new, "
+                f"{stats.closed} closed"
+            )
+            for key in reading.skipped:
+                print(f"  skipped, not readable as a record: {key}")
+        if failed:
             return 1
-        print(
-            f"{reading.expected} expected controls; {stats.opened} facts new, {stats.closed} closed"
-        )
-        for key in reading.skipped:
-            print(f"  skipped, not a system and sub-control: {key}")
     elif args.cmd == "collect" and not args.target:
         print("name what to read", file=sys.stderr)
         return 2
@@ -297,6 +313,15 @@ def _main(argv: list[str] | None = None) -> int:
                 f"{system} {sub:16} {r['result']}{note}{exc}  "
                 f"{c['evaluated']}/{c['in_scope']} evaluated, {c['deviating']} deviating"
             )
+    elif args.cmd == "tiers":
+        worded = systems.tiers(store)
+        if not worded:
+            print("no wording read from Pallas yet (nomos collect pallas criticality-tiers)")
+        for tier, t in worded.items():
+            print(f"{tier}  (version {t['version']}, from {t['effective_from']})")
+            print(f"  {t['definition']}")
+            for r in t["rules"]:
+                print(f"  - {r}")
     elif args.cmd == "severity-rule":
         from nomos import severity
 

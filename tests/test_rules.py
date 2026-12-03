@@ -62,7 +62,7 @@ def state(store):
 
 def test_the_norms_in_the_repository_load(opa):
     norms = rules.load_norms(NORMS, opa)
-    assert len(norms) == 12
+    assert len(norms) == 13
     hub = [n for n in norms if n.name.startswith("nomos.norms.github.")]
     assert len(hub) == 9
     assert all("archived" in n.reads or "state" in n.reads for n in hub)
@@ -305,3 +305,21 @@ def test_a_parent_never_read_leaves_ownership_unknown(store, opa):
     store.collect(G, ["s1"], thing("db1", part_of="account-7"))
     counts = rules.evaluate(store, opa)
     assert (counts["unknown"], counts["deviates"]) == (1, 0)
+
+
+def test_only_a_norm_that_declares_today_is_shown_it(store, opa, tmp_path):
+    rules.adopt(store, norm(tmp_path, opa), "ana")
+    store.collect(G, ["s1"], db("db1", False))
+    rules.evaluate(store, opa)
+    store.clock.now += timedelta(days=1)
+    store.collect(G, ["s1"], db("db1", False))
+    assert rules.evaluate(store, opa)["unchanged"] == 1  # the date is not part of its input
+
+    (tmp_path / "bad").mkdir()
+    (tmp_path / "bad" / "n.rego").write_text(
+        RULE.replace("PERSIST", "0s")
+        .replace("REASON", "x")
+        .replace("#     severity", "#     today: daily\n#     severity", 1)
+    )
+    with pytest.raises(ValueError, match="`today` is either declared true"):
+        rules.load_norms(tmp_path / "bad", opa)
