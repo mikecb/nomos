@@ -26,9 +26,10 @@ Building has started. What exists:
 - `nomos/collect/github.py`: the first collector. One repository per run.
 - `nomos/collect/directory.py`: people and groups from any SCIM 2.0
   directory, or a SCIM export; linked to GitHub users by login.
-- `norms/`: thirteen norms in Rego, with tests: nine for GitHub, three
+- `norms/`: fourteen norms in Rego, with tests: nine for GitHub, three
   about the inventory itself (unowned, unplaced, answered by nobody current),
-  and one for people (required documents accepted).
+  and two for people (required documents accepted, by each person and by
+  whoever holds access to a system).
 - `nomos/reconcile.py`: the reconciler. Identity rules and links between
   source records, one reconciled item per thing, precedence between
   sources, and where they disagree.
@@ -63,7 +64,7 @@ Runs at full design size are written up in STACK 13, with the raw results
 in `docs/loadtest/`. The slice from GitHub to findings is STACK 15, with
 what it leaves out; the reconciler is STACK 16, ownership and systems STACK 17,
 the feeds STACK 18, routing STACK 19,
-answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24, reads and tools STACK 25, control results STACK 26, severity STACK 27, Pallas's feeds STACK 28.
+answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24, reads and tools STACK 25, control results STACK 26, severity STACK 27, Pallas's feeds STACK 28, access against acknowledgements STACK 29.
 
 Not yet: the other collectors, most of the tools, agents, the actuator.
 

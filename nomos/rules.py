@@ -100,8 +100,11 @@ def load_norms(directory: str | Path, opa: str | None = None) -> list[Norm]:
             if required not in decl:
                 raise ValueError(f"{name}: the declaration has no `{required}`")
         for need, spec in decl.get("needs", {}).items():
-            if not ({"owner", "systems", "follow"} & set(spec)):
+            if not ({"owner", "systems", "follow", "steps"} & set(spec)):
                 raise ValueError(f"{name}: need `{need}` asks for nothing Nomos can show")
+            for step in spec.get("steps", []):
+                if not step.get("follow"):
+                    raise ValueError(f"{name}: each step of `{need}` follows something")
         if decl.get("today") not in (None, True):
             raise ValueError(f"{name}: `today` is either declared true or left out")
         for pred, mode in decl["reads"].items():
@@ -237,14 +240,17 @@ def _neighbourhoods(store: Store, sight, norm: Norm, ids: list[int]) -> dict[str
             # Membership is Nomos's own working-out, so it is always known.
             out[name] = {i: (placed[i], True) for i in ids}
         else:
-            found = graph.follow(
-                store,
-                sight,
-                ids,
-                spec["follow"],
-                spec.get("direction", "out"),
-                int(spec.get("depth", 1)),
-            )
+            if spec.get("steps"):
+                found = _walk(store, sight, ids, spec["steps"])
+            else:
+                found = graph.follow(
+                    store,
+                    sight,
+                    ids,
+                    spec["follow"],
+                    spec.get("direction", "out"),
+                    int(spec.get("depth", 1)),
+                )
             reached = {x for targets, _ in found.values() for x in targets}
             who = graph.describe(store, reached)
             reads = spec.get("reads", {})
@@ -274,6 +280,54 @@ def _neighbourhoods(store: Store, sight, norm: Norm, ids: list[int]) -> dict[str
                 shown[i] = (listed, known)
             out[name] = shown
     return out
+
+
+def _walk(store: Store, sight, ids: list[int], steps: list[dict]) -> dict[int, tuple]:
+    """A need of several steps, each a `follow` with its own predicates,
+    direction, depth and class: {item: (items reached at the end, known)}.
+
+    A step may name `joins_on`: predicates every item it reaches must have,
+    known, for the walk past it to be known. They are what the next step
+    joins on (a person's email, by which another source names them), so an
+    item without them leaves the walk unknown, not empty: Nomos cannot say
+    nothing lies beyond it."""
+    current = {i: ([i], True) for i in ids}
+    for step in steps:
+        starts = list({x for xs, _ in current.values() for x in xs})
+        found = graph.follow(
+            store,
+            sight,
+            starts,
+            step["follow"],
+            step.get("direction", "out"),
+            int(step.get("depth", 1)),
+        )
+        reached = {t for ts, _ in found.values() for t in ts}
+        who = graph.describe(store, reached)
+        joins = step.get("joins_on", [])
+        sight.load(reached)
+        attrs = store.attributes(list(reached), joins) if joins else {}
+        joined = {
+            t: all(sight.knows(t, p) and attrs.get(t, {}).get(p) for p in joins) for t in reached
+        }
+        nxt = {}
+        for i, (xs, known) in current.items():
+            targets: list[int] = []
+            for x in xs:
+                ts, k = found[x]
+                known = known and k
+                for t in ts:
+                    if who[t]["class"] == "Lead":
+                        known = False  # named and never described
+                        continue
+                    if step.get("class") and who[t]["class"] != step["class"]:
+                        continue
+                    known = known and joined[t]
+                    if t not in targets:
+                        targets.append(t)
+            nxt[i] = (targets, known)
+        current = nxt
+    return current
 
 
 def _person_behind(store: Store, sight, shown: dict) -> None:

@@ -62,7 +62,7 @@ def state(store):
 
 def test_the_norms_in_the_repository_load(opa):
     norms = rules.load_norms(NORMS, opa)
-    assert len(norms) == 13
+    assert len(norms) == 14
     hub = [n for n in norms if n.name.startswith("nomos.norms.github.")]
     assert len(hub) == 9
     assert all("archived" in n.reads or "state" in n.reads for n in hub)
@@ -322,4 +322,19 @@ def test_only_a_norm_that_declares_today_is_shown_it(store, opa, tmp_path):
         .replace("#     severity", "#     today: daily\n#     severity", 1)
     )
     with pytest.raises(ValueError, match="`today` is either declared true"):
+        rules.load_norms(tmp_path / "bad", opa)
+
+
+def test_a_step_that_follows_nothing_is_refused(opa, tmp_path):
+    (tmp_path / "bad").mkdir()
+    (tmp_path / "bad" / "n.rego").write_text(
+        RULE.replace("PERSIST", "0s")
+        .replace("REASON", "x")
+        .replace(
+            "#     severity",
+            "#     needs:\n#       x: {steps: [{class: Person}]}\n#     severity",
+            1,
+        )
+    )
+    with pytest.raises(ValueError, match="each step of `x` follows something"):
         rules.load_norms(tmp_path / "bad", opa)

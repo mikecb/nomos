@@ -28,6 +28,7 @@ from nomos.store import Assertion, Store
 GRAPH = "declared/systems"
 ATTRIBUTES = ("data_kinds", "hosted_in", "serves", "customer_facing", "criticality", "contains_ai")
 TIERS = ("tier_1", "tier_2", "tier_3")
+GRANT_ON = "on"
 
 
 def tiers(store: Store) -> dict[str, dict]:
@@ -225,6 +226,10 @@ def _members(store: Store, rule: dict) -> set[int]:
             if not frontier:
                 break
             found.update(frontier)
+        # Who has access to a system is part of it: a grant `on` a member is
+        # a member (an Entitlement, as GitHub's collaborators are read).
+        found.update(k for kids in graph.edges(store, list(found), [GRANT_ON], "in").values()
+                     for k in kids)  # fmt: skip
         return found
     items = store.select_items(reconcile.VIEW, rule.get("class"), rule.get("type"))
     ids = [i[0] for i in items]
