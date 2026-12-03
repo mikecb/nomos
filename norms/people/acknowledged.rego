@@ -22,7 +22,7 @@ grace_days := 14
 
 deviation contains d if {
 	input.item.attrs.met == false
-	waited := (time.parse_ns("2006-01-02", input.today) - time.parse_ns("2006-01-02", input.item.attrs.required_since)) / (24 * 60 * 60 * 1000000000)
+	waited := (time.parse_ns("2006-01-02", input.today) - time.parse_ns("2006-01-02", input.item.attrs.required_since)) / (((24 * 60) * 60) * 1000000000)
 	waited >= grace_days
 	d := {
 		"reason": sprintf("version %v of %v is not accepted, %v days after it was required", [input.item.attrs.required_version, input.item.attrs.document, waited]),
