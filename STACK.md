@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.24 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.25 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -2020,3 +2020,87 @@ Short of the design, and known to be:
 
 - **Only grants read as `on` an item.** Access held through a team, a group
   or a cloud role is not read yet (14 item 17), so it is not shown either.
+
+## 34. The first cloud collector, and the first cloud norms, 2026-12-03
+
+DESIGN's phases 1 and 2 put the AWS, GCP and Azure readers first, and the
+foundations benchmarks for them as the first norm set. Until now Nomos
+read only GitHub, a directory and Pallas. This is AWS, kept to what six
+norms need.
+
+**The reader** (`nomos/collect/aws.py`) reads one account, the one its
+credentials are for:
+
+| Read | From | As |
+|---|---|---|
+| Root user's keys and MFA | `iam:GetAccountSummary` | the account (`Account`, `aws_account`) |
+| Password policy | `iam:GetAccountPasswordPolicy` | the account; none is `password_policy: false` |
+| Account public access block | `s3control:GetPublicAccessBlock` | the account; none is every block off |
+| IAM users | `iam:ListUsers`, `GetLoginProfile`, `ListMFADevices` | `Account`, `aws_iam_user`, part of the account |
+| Access keys | `iam:ListAccessKeys` | `Credential`, `aws_access_key`, part of their user |
+| S3 buckets | `s3:ListBuckets`, `GetPublicAccessBlock`, `GetBucketPolicy` | `Datastore`, `aws_s3_bucket`, part of the account |
+
+Each account is three scopes read whole: its settings, its IAM, its S3. A
+refusal in one leaves the predicates behind that call uncovered in that
+scope only. A refused call is never taken as an answer; "there is no such
+thing" (no password policy, no block, no bucket policy) is one, and is
+recorded as one. Whether a bucket refuses plain HTTP is read from its
+policy: a Deny for everyone, on all of S3, when `aws:SecureTransport` is
+false. A policy that is not JSON leaves that unknown.
+
+The reader is given a `fetch(service, operation, **params)`:
+
+- `boto3_fetch` reads every page with boto3 and whatever credentials it
+  finds. boto3 is an optional extra (`aws`).
+- `file_fetch` reads responses recorded to a file.
+
+`nomos collect aws [--profile P | --file F]` runs it.
+
+The sources table (5) names the Config aggregator and Resource Explorer as the
+bulk path for AWS. This reads per service, which is what those lack for
+these settings anyway.
+
+**The norms** (`norms/aws`), each Nomos's own Rego and wording, with
+`origin: cis` and a reference by benchmark, version and number only (7.6).
+The numbers are those of the CIS AWS Foundations Benchmark v3.0.0. They
+were checked against Prowler's published mapping of that version (Apache
+2.0), reading only the numbers and Prowler's check names, not CIS's text.
+
+| Norm | Severity | Recommendations |
+|---|---|---|
+| `root_account`: the root user has no access keys and has MFA | critical | 1.4, 1.5 |
+| `password_policy`: at least 14 characters, the last 24 refused | medium | 1.8, 1.9 |
+| `console_mfa`: users with a console password have MFA | high | 1.10 |
+| `access_key_age`: active keys made within 90 days (`today`) | medium | 1.14 |
+| `bucket_transport`: the bucket's policy refuses plain HTTP | medium | 2.1.1 |
+| `bucket_public_access`: each block on, for the bucket or its account (a `need` along `part_of`) | high | 2.1.4 |
+
+**Tested:**
+
+- **Reading:** a recorded account read as facts; "not there" recorded as
+  an answer; a refusal uncovered in its own scope only, and a call not
+  recorded taken as refused; the TLS rule against seven policy shapes; a
+  recording read from a file.
+- **The boto3 path, against botocore's stubs, not AWS:** two pages of
+  users joined; `NoSuchEntity` an answer; `AccessDenied` a refusal; any
+  other error raised.
+- **The norms on one account:** which users and keys are selected, each
+  result, a bucket covered by its account's block until the account turns
+  it off; a refused re-read leaving results unknown, the earlier facts
+  held, and an open finding open. `opa test` on each norm. Every AWS norm
+  is checked to carry its reference.
+- **The command:** `nomos collect aws --file`, run against a recording
+  with one call refused, prints that refusal.
+
+Short of the design, and known to be:
+
+- **Never run against AWS.** No AWS account can be reached from here. The
+  boto3 path is tested only against botocore's stubs. Bucket calls go to
+  the session's region; a bucket elsewhere may need a client for its own
+  region, which is not handled.
+- **One account, and only these settings.** No organisation, regions,
+  other services, the credential report (keys' last use, 1.12), roles,
+  policies or `can_access` relationships, so nothing for `reach` yet. GCP
+  and Azure are not started.
+- **Coarse uncovering within a scope.** A refused call for one user
+  uncovers that predicate for every user in the account.

@@ -44,7 +44,7 @@ def _main(argv: list[str] | None = None) -> int:
     sub.add_parser("init-db", help="create the tables")
     sub.add_parser("counts", help="row counts of the main tables")
     c = sub.add_parser("collect", help="read a source into its graph")
-    c.add_argument("source", choices=["github", "directory", "pallas"])
+    c.add_argument("source", choices=["github", "directory", "pallas", "aws"])
     c.add_argument(
         "target",
         nargs="*",
@@ -52,10 +52,12 @@ def _main(argv: list[str] | None = None) -> int:
         "--url: which feeds (all three if none)",
     )
     c.add_argument("--url", help="for pallas: its base URL (token in NOMOS_PALLAS_TOKEN)")
+    c.add_argument("--profile", help="for aws: the credentials profile boto3 should use")
     c.add_argument("--scim", help="for a directory: its SCIM base URL (token in NOMOS_SCIM_TOKEN)")
     c.add_argument(
         "--file",
-        help="for a directory: a SCIM export; for pallas: one feed's snapshot",
+        help="for a directory: a SCIM export; for pallas: one feed's snapshot; for aws: "
+        "responses recorded to a file",
     )
     c.add_argument(
         "--github-attribute", help="for a directory: the attribute holding GitHub logins"
@@ -183,6 +185,18 @@ def _main(argv: list[str] | None = None) -> int:
                 print(f"  skipped, not readable as a record: {key}")
         if failed:
             return 1
+    elif args.cmd == "collect" and args.source == "aws":
+        from nomos.collect import aws
+
+        # One account: the one the credentials (or the recording) are for.
+        fetch = aws.file_fetch(args.file) if args.file else aws.boto3_fetch(args.profile)
+        for stats, reading in aws.collect(store, fetch):
+            print(
+                f"{reading.scope}: {stats.staged} facts read, {stats.opened} new, "
+                f"{stats.closed} closed"
+            )
+            for call in reading.refused:
+                print(f"  refused: {call}")
     elif args.cmd == "collect" and not args.target:
         print("name what to read", file=sys.stderr)
         return 2
