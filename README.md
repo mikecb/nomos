@@ -40,6 +40,8 @@ Building has started. What exists:
   owners decide; waivers lapse; unanswered findings go up the ownership path.
 - `nomos/auth.py`, `nomos/api.py`: sign-in by the identity provider's
   tokens; answers and feeds over HTTP, each limited to who may.
+- `nomos/decide.py`: adopting norms, naming norm owners, roles, and
+  confirming systems, each checked against who may and kept in a ledger.
 - `nomos/feeds.py`: three of the feeds of FEEDS.md (`catalog`, `findings`,
   system events), as an append-only log read by snapshot and by cursor.
 
@@ -47,10 +49,10 @@ Runs at full design size are written up in STACK 13, with the raw results
 in `docs/loadtest/`. The slice from GitHub to findings is STACK 15, with
 what it leaves out; the reconciler is STACK 16, ownership and systems STACK 17,
 the feeds STACK 18, routing STACK 19,
-answers STACK 20, sign-in STACK 21.
+answers STACK 20, sign-in STACK 21, decisions STACK 22.
 
-Not yet: the `control-results` feed, the other collectors, sign-in for
-systems and norms, tools, agents, the actuator.
+Not yet: the `control-results` feed, the other collectors, reads limited
+by ownership, tools, agents, the actuator.
 
 ## Running it
 
@@ -62,18 +64,26 @@ uv run pytest -q
 ```
 
 From a repository to findings. It needs `opa` on the path (or `NOMOS_OPA`)
-and a `gh` that is signed in:
+and a `gh` that is signed in. Decisions (adopting norms, confirming
+systems, answering findings) take a token from the identity provider in
+`NOMOS_TOKEN`; without a provider, a development issuer on disk stands in.
+The person a token names is found by their verified email, so they must be
+in the inventory with one.
 
 ```bash
 export NOMOS_DATABASE_URL=postgresql://nomos:nomos@localhost/nomos
+export NOMOS_ISSUER=file:.nomos/dev-issuer.pem NOMOS_AUDIENCE=nomos
 uv run nomos init-db
 uv run nomos collect github OWNER/REPOSITORY
-uv run nomos adopt norms --by YOUR-NAME
+uv run nomos bootstrap GRAPH YOUR-PERSON-KEY   # the first Nomos owner, once
+export NOMOS_TOKEN=$(uv run nomos dev-token --email YOU@EXAMPLE.ORG)
+uv run nomos adopt norms
 uv run nomos evaluate
 uv run nomos results
 uv run nomos findings
 uv run nomos systems suggest
-uv run nomos systems confirm 1 --by YOUR-NAME --owner GRAPH KEY
+uv run nomos systems confirm 1 --owner GRAPH KEY
+uv run nomos decisions
 ```
 
 Who each finding goes to, first without sending anything:
@@ -84,13 +94,11 @@ uv run nomos route --channel github-issues --repo OWNER/REPOSITORY
 uv run nomos routing
 ```
 
-Answering a finding takes a token from the identity provider. Without one,
-a development issuer on disk stands in:
+Answering a finding, with the token as above:
 
 ```bash
-export NOMOS_ISSUER=file:.nomos/dev-issuer.pem NOMOS_AUDIENCE=nomos
-uv run nomos norm-owner nomos.norms.github.actions_pinned GRAPH KEY --by YOUR-NAME
-NOMOS_TOKEN=$(uv run nomos dev-token --email YOU@EXAMPLE.ORG) uv run nomos answer 38 acknowledge
+uv run nomos norm-owner nomos.norms.github.actions_pinned GRAPH KEY
+uv run nomos answer 38 acknowledge
 ```
 
 What Nomos publishes, printed and served:

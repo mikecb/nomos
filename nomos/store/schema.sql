@@ -458,3 +458,31 @@ END $$ LANGUAGE plpgsql;
 DROP TRIGGER IF EXISTS finding_answer_no_update ON finding_answer;
 CREATE TRIGGER finding_answer_no_update BEFORE UPDATE OR DELETE ON finding_answer
     FOR EACH ROW EXECUTE FUNCTION finding_answer_append_only();
+
+-- Who holds which of Nomos's own roles (DESIGN 12.3). The decisions that
+-- granted and revoked them are in `decision`.
+CREATE TABLE IF NOT EXISTS role (
+    person     bigint NOT NULL REFERENCES item,   -- a person's view item
+    role       text NOT NULL CHECK (role IN ('nomos_owner')),
+    granted_at timestamptz NOT NULL,
+    PRIMARY KEY (person, role)
+);
+
+-- What people decided, who, and how they signed in (DESIGN 12.1). Append-only.
+CREATE TABLE IF NOT EXISTS decision (
+    seq     bigserial PRIMARY KEY,
+    at      timestamptz NOT NULL,
+    action  text NOT NULL,
+    subject text NOT NULL,          -- what it was about: a norm, a system, a person
+    by_item bigint REFERENCES item, -- the person's view item; null at bootstrap
+    via     jsonb NOT NULL,         -- how they signed in, never the token
+    detail  jsonb NOT NULL DEFAULT '{}'
+);
+
+CREATE OR REPLACE FUNCTION decision_append_only() RETURNS trigger AS $$
+BEGIN
+    RAISE EXCEPTION 'decision is append-only';
+END $$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS decision_no_update ON decision;
+CREATE TRIGGER decision_no_update BEFORE UPDATE OR DELETE ON decision
+    FOR EACH ROW EXECUTE FUNCTION decision_append_only();
