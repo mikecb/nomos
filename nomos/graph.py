@@ -182,6 +182,24 @@ def person_behind(store: Store, sight: Sight, owner: int, climb: int = 3) -> tup
     return owner, passed
 
 
+def stand_in(store: Store, person: int, climb: int = 5) -> tuple[int, list[int]]:
+    """Who answers for a person: themselves while active, else the manager
+    they report to, and so on up. A directory marks people who have left as
+    inactive; their findings go to whoever they reported to. Returns where
+    the climb stopped and the people passed on the way."""
+    passed: list[int] = []
+    for _ in range(climb):
+        facts = store.attributes([person], ["active"]).get(person, {})
+        if [v for v, *_ in facts.get("active", [])] != ["false"]:
+            break
+        up = edges(store, [person], ["reports_to"], "out").get(person, [])
+        if not up or up[0] in passed or up[0] == person:
+            break
+        passed.append(person)
+        person = up[0]
+    return person, passed
+
+
 def owner_chain(store: Store, sight: Sight, item: int, depth: int = 6) -> list[int]:
     """Every owner above an item, nearest first: the owners of the item, then
     of what it is part of, and so on up, each followed to the person behind
@@ -197,6 +215,7 @@ def owner_chain(store: Store, sight: Sight, item: int, depth: int = 6) -> list[i
         for node in sorted(level):
             for o in sorted(set(own.get(node, []))):
                 person, _ = person_behind(store, sight, o)
+                person, _ = stand_in(store, person)
                 if person not in out:
                     out.append(person)
         up = edges(store, level, [UP_OUT], "out")

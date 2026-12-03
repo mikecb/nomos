@@ -24,6 +24,8 @@ Building has started. What exists:
   measurements in STACK 13.
 
 - `nomos/collect/github.py`: the first collector. One repository per run.
+- `nomos/collect/directory.py`: people and groups from any SCIM 2.0
+  directory, or a SCIM export; linked to GitHub users by login.
 - `norms/`: eleven norms in Rego, with tests: nine for GitHub, and two
   about the inventory itself (unowned, unplaced).
 - `nomos/reconcile.py`: the reconciler. Identity rules and links between
@@ -49,7 +51,7 @@ Runs at full design size are written up in STACK 13, with the raw results
 in `docs/loadtest/`. The slice from GitHub to findings is STACK 15, with
 what it leaves out; the reconciler is STACK 16, ownership and systems STACK 17,
 the feeds STACK 18, routing STACK 19,
-answers STACK 20, sign-in STACK 21, decisions STACK 22.
+answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23.
 
 Not yet: the `control-results` feed, the other collectors, reads limited
 by ownership, tools, agents, the actuator.
@@ -75,6 +77,7 @@ export NOMOS_DATABASE_URL=postgresql://nomos:nomos@localhost/nomos
 export NOMOS_ISSUER=file:.nomos/dev-issuer.pem NOMOS_AUDIENCE=nomos
 uv run nomos init-db
 uv run nomos collect github OWNER/REPOSITORY
+uv run nomos collect directory corp --scim https://SCIM-BASE --github-attribute githubLogin
 uv run nomos bootstrap GRAPH YOUR-PERSON-KEY   # the first Nomos owner, once
 export NOMOS_TOKEN=$(uv run nomos dev-token --email YOU@EXAMPLE.ORG)
 uv run nomos adopt norms

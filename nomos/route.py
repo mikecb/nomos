@@ -101,6 +101,8 @@ def recipients(store: Store, items, default: int | None = None) -> dict[int, Rec
             out[item] = None
             continue
         owner, passed = graph.person_behind(store, sight, owner, _CLIMB)
+        owner, left = graph.stand_in(store, owner)
+        passed += left
         who |= graph.describe(store, [owner, *passed])
         via = [who[p]["label"] for p in [*path, *passed]]
         out[item] = _recipient(store, owner, "owner", via, who[owner])
