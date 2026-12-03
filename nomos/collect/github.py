@@ -248,6 +248,8 @@ def person_reading(fetch: Fetch, login: str) -> Reading:
         )
 
     say("login", login)
+    # The same login as a directory may record it, for the identity rule.
+    say("github_login", login.lower())
     status, body = fetch(f"users/{login}")
     if status == 200:
         if body.get("name"):

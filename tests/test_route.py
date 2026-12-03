@@ -194,6 +194,7 @@ def test_a_user_is_read_as_a_person_and_their_email_only_by_themselves():
     ana = github.person_reading(fetch, "ana")
     assert said(ana, "github:user:ana") == {
         "login": ["ana"],
+        "github_login": ["ana"],
         "name": ["Ana"],
         "verified_email": ["ana@x.org"],
     }

@@ -263,7 +263,9 @@ CREATE TABLE IF NOT EXISTS identity_rule (
 INSERT INTO identity_rule (name, class, rank, keys) VALUES
     ('person-by-verified-email', 'Person', 10, '{verified_email}'),
     ('host-by-serial-number', 'Host', 10, '{serial_number}'),
-    ('host-by-hostname-and-mac', 'Host', 20, '{hostname,mac_address}')
+    ('host-by-hostname-and-mac', 'Host', 20, '{hostname,mac_address}'),
+    -- A directory that records someone's GitHub login, and GitHub's own user.
+    ('person-by-github-login', 'Person', 20, '{github_login}')
 ON CONFLICT (name) DO NOTHING;
 
 -- Each record's value under each rule it satisfies, so that "who else has

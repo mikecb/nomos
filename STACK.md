@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.13 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.14 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -806,6 +806,8 @@ scope it is in now; an item that has moved scope is read under the new one.
     recompute every record, and a reader.
 13. **Routing beyond sending** (19, 20): a channel per owner, digests,
     answers from where a finding was sent, and remediating as a state.
+14. **Directories** (23): a directory's own API where it is not SCIM,
+    who answers for a team, and a norm that owners are current people.
 
 ## 15. The first slice, 2026-12-02
 
@@ -957,8 +959,8 @@ for the repository with an owner, all four results conform.
 Short of the design, and known to be:
 
 - **An owner can be any record.** Nothing checks that it is a person or a
-  team, or that they are still active. With no directory read there are no
-  people yet; the owner used above is a GitHub account.
+  team. Since section 23 an owner the directory marks inactive is stood in
+  for by their manager when a finding is routed, but no norm says so.
 - **Confirmation is checked since section 22**: a system is confirmed by
   the signed-in person who will own it.
 - **Suggestion is a stand-in for the agent of DESIGN 6.5**: one candidate
@@ -1089,8 +1091,9 @@ Short of DESIGN 8.3, and known to be:
   no digest, and an issue per finding will be too many at any size.
 - **Issues go to one repository**, not the one the finding is about, and a
   login that cannot be assigned there is silently not assigned.
-- **A team is a dead end.** Its members are not read, so a finding owned by
-  a team is sent to the team, and no one is assigned.
+- **A team is a dead end.** Its members are read since section 23, but a
+  finding owned by a team is still sent to the team, and no one is
+  assigned: which member answers for a team is not decided.
 - **The path shown names a system by its record** (`system:2`), not its
   name.
 - **Nothing runs it on a schedule.**
@@ -1270,7 +1273,7 @@ a token for someone not in the inventory are both refused.
 
 Not run on this repository: its one person, the GitHub user behind the
 account, has no verified email this session can read, so no token can be
-matched to them here. Reading people from a directory is what fixes that.
+matched to them here. A directory read (section 23) is what fixes that.
 
 Short of the design, and known to be:
 
@@ -1282,3 +1285,63 @@ Short of the design, and known to be:
 - **The operator who bootstraps is trusted** as anyone with the database
   must be.
 - **Roles are one**: there is no auditor or source owner yet (DESIGN 12.3).
+
+## 23. The directory, 2026-12-03
+
+`nomos/collect/directory.py` reads a company's people and groups, so that
+people have the verified emails sign-in finds them by, and owners have
+managers.
+
+**SCIM 2.0.** One reader for every directory that speaks SCIM (RFC 7643,
+7644) or can export to it: Okta, Entra ID, Google Workspace and most HR
+systems do one or the other. It reads `/Users` and `/Groups` page by page
+with a bearer token, or a file holding a SCIM export. Each directory is
+its own source, `observed/directory/<name>`, read whole in one scope, so a
+person who has left it has their facts closed.
+
+**What a person is.** Their user name, name, `active`, title, department
+and employee number; `reports_to` their manager; `member_of` each group,
+a group being a Team, and a group within a group part of it. Their
+directory's primary (else work) email is read as `verified_email`: the
+directory is where a work address is issued, so its word is taken as
+verification. Nothing else about a person is read.
+
+**Linking to GitHub.** Where the directory records someone's GitHub login
+(an attribute named by `--github-attribute`, found at the top of a user or
+in any extension), it is read as `github_login`. GitHub's collector now
+reads each user's own login the same way, and a new identity rule,
+*person-by-github-login*, makes the two records one person. So a GitHub
+account's owner, followed to the GitHub user, is the directory person, and
+their sign-in by work email is recognised as the owner of what that
+account holds. Two directories with one email are one person by the
+existing email rule.
+
+**People who have left.** An owner the directory marks inactive is stood in
+for by the manager they reported to, and so on up: their findings are
+routed to the manager, and the manager is who may answer them. Escalation
+skips them the same way.
+
+**Tested** with exports: names, emails in any case, a manager, a GitHub
+login from an extension, a blank one ignored, an inactive person, a member
+who is not a user left out, nested groups; 250 people over three pages;
+refusals leaving predicates uncovered, users or only groups; someone
+leaving closed; and end to end, a directory person with a GitHub login
+becoming the GitHub user behind an account, signing in by work email,
+recognised as the repository's owner, and confirming its system; an
+inactive owner's finding going to their manager; two directories with one
+email making one person.
+
+Not run against a real directory: none is reachable from this session.
+
+Short of the design, and known to be:
+
+- **SCIM only.** A directory with its own API and no SCIM needs its own
+  reader, or an export.
+- **The primary email is trusted as verified.** Right for a company
+  directory that issues addresses; wrong for one that lets people type
+  their own.
+- **Who answers for a team** is not decided, so team-owned findings still
+  reach no person.
+- **No norm** yet says that owners are current people.
+- **Reading is not a decision yet** (section 22): adding a directory is
+  done by whoever runs the collector.

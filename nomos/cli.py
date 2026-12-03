@@ -20,7 +20,7 @@ def signed_in(store: Store, token_file: str | None = None) -> auth.Principal:
 def main(argv: list[str] | None = None) -> int:
     try:
         return _main(argv)
-    except (auth.Unauthenticated, auth.Forbidden, ValueError) as e:
+    except (auth.Unauthenticated, auth.Forbidden, ValueError, OSError) as e:
         print(e, file=sys.stderr)
         return 1
 
@@ -31,8 +31,15 @@ def _main(argv: list[str] | None = None) -> int:
     sub.add_parser("init-db", help="create the tables")
     sub.add_parser("counts", help="row counts of the main tables")
     c = sub.add_parser("collect", help="read a source into its graph")
-    c.add_argument("source", choices=["github"])
-    c.add_argument("target", nargs="+", help="for github: owner/repository")
+    c.add_argument("source", choices=["github", "directory"])
+    c.add_argument(
+        "target", nargs="+", help="for github: owner/repository; for a directory: its name"
+    )
+    c.add_argument("--scim", help="for a directory: its SCIM base URL (token in NOMOS_SCIM_TOKEN)")
+    c.add_argument("--file", help="for a directory: a SCIM export, {Users: [...], Groups: [...]}")
+    c.add_argument(
+        "--github-attribute", help="for a directory: the attribute holding GitHub logins"
+    )
     a = sub.add_parser("adopt", help="adopt the norms under a directory")
     a.add_argument("directory")
     r = sub.add_parser("retire", help="retire a norm by its package name")
@@ -99,6 +106,21 @@ def _main(argv: list[str] | None = None) -> int:
     elif args.cmd == "counts":
         for name, n in store.counts().items():
             print(f"{name:16} {n}")
+    elif args.cmd == "collect" and args.source == "directory":
+        from nomos.collect import directory
+
+        if bool(args.scim) == bool(args.file):
+            print("a directory is read from --scim URL or --file PATH", file=sys.stderr)
+            return 2
+        fetch = directory.scim_fetch(args.scim) if args.scim else directory.file_fetch(args.file)
+        for name in args.target:
+            stats, reading = directory.collect(store, fetch, name, args.github_attribute)
+            print(
+                f"{name}: {reading.people} people, {reading.groups} groups; "
+                f"{stats.opened} facts new, {stats.closed} closed"
+            )
+            for what in reading.refused:
+                print(f"  refused: {what}")
     elif args.cmd == "collect":
         from nomos.collect import github
 
