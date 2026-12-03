@@ -512,8 +512,9 @@ def evaluate(store: Store, opa: str | None = None) -> dict[str, int]:
         ).fetchall():
             _resolve(store, name, item, "the norm was retired", now, counts)
         store.conn.execute("DELETE FROM evaluation WHERE norm <> ALL(%s)", (names,))
-    from nomos import feeds
+    from nomos import answers, feeds
 
+    counts["lapsed"] = answers.lapse(store)
     counts["published"] = sum(feeds.publish(store).values())
     return counts
 
@@ -542,7 +543,13 @@ def findings(store: Store, state: str | None = "open") -> list[dict]:
     cols = (
         "id norm title item severity state opened_at why_opened deviations resolved_at why_resolved"
     ).split()
-    return [dict(zip(cols, r, strict=True)) for r in store.conn.execute(q, (state,))]
+    from nomos import answers
+
+    out = [dict(zip(cols, r, strict=True)) for r in store.conn.execute(q, (state,))]
+    standing = answers.standing(store, [f["id"] for f in out])
+    for f in out:
+        f["answered"] = standing[f["id"]]
+    return out
 
 
 def results(store: Store) -> list[tuple]:
