@@ -439,6 +439,16 @@ CREATE TABLE IF NOT EXISTS norm_owner (
     set_at timestamptz NOT NULL
 );
 
+-- Who answers for each team (STACK 24). Both are source records, as a
+-- system's owner is; placement turns each into the team being owned by its
+-- lead in the view, so a finding owned by a team reaches a person.
+CREATE TABLE IF NOT EXISTS team_lead (
+    team     bigint PRIMARY KEY REFERENCES item,
+    lead     bigint NOT NULL REFERENCES item,
+    named_by text NOT NULL,
+    named_at timestamptz NOT NULL
+);
+
 -- What people said to a finding, and what lapsed on its own (DESIGN 8.3, 8.4).
 -- Append-only: a finding's answered state is worked out from these in order.
 CREATE TABLE IF NOT EXISTS finding_answer (

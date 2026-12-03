@@ -7,7 +7,7 @@ import json
 import os
 import sys
 
-from nomos import answers, api, auth, decide, feeds, reconcile, route, rules, systems
+from nomos import answers, api, auth, decide, feeds, graph, reconcile, route, rules, systems, teams
 from nomos.store import Store
 
 
@@ -62,6 +62,12 @@ def _main(argv: list[str] | None = None) -> int:
     no.add_argument("name", help="the norm's package name")
     no.add_argument("graph")
     no.add_argument("key")
+    tl = sub.add_parser("team-lead", help="name who answers for a team")
+    tl.add_argument("graph", help="a source record of the team")
+    tl.add_argument("key")
+    tl.add_argument("--lead", nargs=2, metavar=("GRAPH", "KEY"), help="the person's source record")
+    tl.add_argument("--clear", action="store_true", help="leave the team without a lead")
+    sub.add_parser("teams", help="team leads, and teams that own things with no lead")
     bs = sub.add_parser("bootstrap", help="name the first Nomos owner, while there is none")
     bs.add_argument("graph")
     bs.add_argument("key")
@@ -192,6 +198,19 @@ def _main(argv: list[str] | None = None) -> int:
     elif args.cmd == "norm-owner":
         record = answers.record(store, args.graph, args.key)
         decide.set_norm_owner(store, signed_in(store), args.name, record)
+    elif args.cmd == "team-lead":
+        if bool(args.lead) == args.clear:
+            print("name a lead with --lead GRAPH KEY, or --clear")
+            return 2
+        lead = answers.record(store, *args.lead) if args.lead else None
+        decide.set_team_lead(
+            store, signed_in(store), answers.record(store, args.graph, args.key), lead
+        )
+    elif args.cmd == "teams":
+        for t in teams.leads(store):
+            print(f"{t['team']:40} led by {t['lead']}  (named by {t['named_by']})")
+        for t in teams.unled(store):
+            print(f"{graph.describe(store, [t])[t]['label']:40} owns things and has no lead")
     elif args.cmd == "bootstrap":
         import getpass
 

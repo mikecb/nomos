@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.14 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.15 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -806,8 +806,8 @@ scope it is in now; an item that has moved scope is read under the new one.
     recompute every record, and a reader.
 13. **Routing beyond sending** (19, 20): a channel per owner, digests,
     answers from where a finding was sent, and remediating as a state.
-14. **Directories** (23): a directory's own API where it is not SCIM,
-    who answers for a team, and a norm that owners are current people.
+14. **Directories** (23, 24): a directory's own API where it is not SCIM,
+    and leads read from a directory that records them.
 
 ## 15. The first slice, 2026-12-02
 
@@ -1341,7 +1341,62 @@ Short of the design, and known to be:
   directory that issues addresses; wrong for one that lets people type
   their own.
 - **Who answers for a team** is not decided, so team-owned findings still
-  reach no person.
-- **No norm** yet says that owners are current people.
+  reach no person. Decided in section 24.
+- **No norm** yet says that owners are current people. Added in section 24.
 - **Reading is not a decision yet** (section 22): adding a directory is
   done by whoever runs the collector.
+
+## 24. Team leads and current owners, 2026-12-03
+
+A team owns things: a directory group named as a repository's owner, a team
+named as a system's owner. Until now a finding owned by a team stopped at
+the team, which has no email and cannot sign in. And an owner who had left
+was stood in for by their manager (section 23), but nothing said so as a
+finding, so the gap stayed open for as long as nobody noticed.
+
+**A team's lead** (`nomos/teams.py`) is the person who answers for it. A
+lead is named by a decision, `decide.set_team_lead`, and recorded in the
+ledger. A Nomos owner may name one, and so may whoever answers for the team
+now (its lead, or the manager standing in for a lead who has left), to hand
+it on. It needs a person signed in themselves and recently, as naming a
+norm's owner does. Leads are not read from the directory, because SCIM has
+no field for one.
+
+In the view a team is owned by its lead: placement writes the edge, as it
+writes a system's owner (`systems.place`). So routing, answering and
+escalation, which already follow an owner that is not a person to the
+person who owns it, reach the lead with nothing changed in them. A lead
+who leaves is stood in for by their manager like any other owner.
+
+**The norm** `inventory.answered`: everything that runs, holds data or
+holds code is answered for by a current person. It deviates when the owner
+is a team or account that no person answers for, and when the person
+behind the owner has left. It is shown, beside the owner, the person behind
+it and whether the directory says they are active (`needs: {owner: {owner:
+true, person: true}}`). An item with no owner at all is `inventory.owned`'s
+finding, not this one.
+
+Whether someone is current is known only where a directory says so. A
+person only a code host knows about is not known to be current, however
+recently the code host was read, because a code host does not say. So
+without a directory this norm's results are unknown, not conforming.
+
+`nomos teams` lists leads, and teams that own things and have none;
+`nomos team-lead GRAPH KEY --lead GRAPH KEY` names one.
+
+**Tested:** a team-owned repository reaching only the team and deviating;
+a Nomos owner naming a lead, after which the finding goes to the lead and
+resolves; someone else and an agent refused; the lead handing on and then
+refused; a lead who leaves, after which the finding goes to their manager,
+the norm deviates, and the manager names the next lead; a person no
+directory knows giving unknown; a non-team and a non-person refused.
+
+Short of the design, and known to be:
+
+- **One lead per team.** A deputy, or a rota, is not modelled.
+- **A team in a team** does not take its parent's lead; each is named.
+- **Leads are not read** from directories that do record a group's owner
+  (Entra's group owners, Google's group managers), which would need each
+  directory's own API.
+- **Custody** (DESIGN 6.5) is not built, so "in the custody of someone who
+  has left" is not checked yet.

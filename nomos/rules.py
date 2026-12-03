@@ -221,6 +221,8 @@ def _neighbourhoods(store: Store, sight, norm: Norm, ids: list[int]) -> dict[str
                 )
                 for i, (o, path, known) in found.items()
             }
+            if spec.get("person"):
+                _person_behind(store, sight, out[name])
         elif spec.get("systems"):
             rows = store.conn.execute(
                 "SELECT m.view, s.id, s.name FROM system_member m JOIN system s "
@@ -270,6 +272,40 @@ def _neighbourhoods(store: Store, sight, norm: Norm, ids: list[int]) -> dict[str
                 shown[i] = (listed, known)
             out[name] = shown
     return out
+
+
+def _person_behind(store: Store, sight, shown: dict) -> None:
+    """Add to each owner shown the person who answers for it: the owner
+    itself if a person, else the person who owns it (a team's lead, an
+    account's holder), and whether that person is active.
+
+    Whether someone is active is known only where a directory says so. A
+    person no directory has read is not known to be current, however
+    recently their code host was read, because a code host does not say.
+    No person behind the owner is known only if the climb was."""
+    behind: dict[int, tuple] = {}  # owners are few beside what they own
+    for i, (owner, known) in list(shown.items()):
+        if owner is None:
+            continue
+        o = owner["item"]["id"]
+        if o not in behind:
+            behind[o] = _behind(store, sight, o)
+        person, through, sure = behind[o]
+        shown[i] = (owner | {"person": person, "through_owners": through}, known and sure)
+
+
+def _behind(store: Store, sight, o: int) -> tuple:
+    """(the person behind an owner or None, the owners passed, known)."""
+    stop, passed = graph.person_behind(store, sight, o)
+    through = [graph.describe(store, [x])[x]["label"] for x in passed]
+    if graph.describe(store, [stop])[stop]["class"] != "Person":
+        return None, through, graph.owners(store, sight, [stop], depth=0)[stop][2]
+    said = [
+        _decode(v, False)
+        for v, *_ in store.attributes([stop], ["active"]).get(stop, {}).get("active", [])
+    ]
+    active = said[0] if len(said) == 1 else None
+    return graph.describe(store, [stop])[stop] | {"active": active}, through, active is not None
 
 
 def _evaluate_norm(store: Store, opa: str, norm: Norm, sight, now, counts) -> None:

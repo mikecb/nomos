@@ -3,6 +3,8 @@ may make it and recorded with how they signed in (DESIGN 10.3, 12.1, 12.3).
 
     adopting and retiring norms        a Nomos owner, signed in recently
     naming a norm's owner              a Nomos owner, signed in recently
+    naming a team's lead               a Nomos owner, or whoever answers for
+                                       the team now, signed in recently
     granting and revoking roles        a Nomos owner, signed in recently
     proposing a system                 anyone signed in, an agent included
     confirming a system                the person who will own it
@@ -20,7 +22,7 @@ from __future__ import annotations
 
 from psycopg.types.json import Jsonb
 
-from nomos import answers, auth, rules, systems
+from nomos import answers, auth, graph, rules, systems, teams
 from nomos.auth import Forbidden, Principal
 from nomos.store import Store
 
@@ -148,6 +150,32 @@ def set_norm_owner(store: Store, p: Principal, name: str, record: int) -> None:
         answers.set_norm_owner(store, name, record, _key(store, me))
         owner = answers.person_of(store, record)
         _record(store, "set_norm_owner", name, me, p.record(), owner=_key(store, owner))
+
+
+# -- teams ------------------------------------------------------------------------------
+
+
+def set_team_lead(store: Store, p: Principal, team_record: int, lead_record: int | None) -> None:
+    """Name who answers for a team, or clear it. A Nomos owner may, and so
+    may the team's lead, to hand it on."""
+    me = auth.require_person(p, "set_team_lead")
+    team = teams.team_of(store, team_record)
+    current = teams.lead(store, team)
+    # A lead who has left is stood in for, here as for their findings.
+    answerable = current is not None and me in (current, graph.stand_in(store, current)[0])
+    if not answerable and not holds(store, me):
+        raise Forbidden("only the team's lead, or a Nomos owner, can name its lead")
+    with store.conn.transaction():
+        teams.set_lead(store, team_record, lead_record, _key(store, me))
+        lead = teams.lead(store, team)
+        _record(
+            store,
+            "set_team_lead",
+            _key(store, team),
+            me,
+            p.record(),
+            lead=_key(store, lead) if lead else None,
+        )
 
 
 # -- systems ----------------------------------------------------------------------------
