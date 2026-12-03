@@ -1,12 +1,13 @@
 # Nomos — Tool Interface
 
-Status: draft v0.2 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md),
+Status: draft v0.3 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md),
 [STACK.md](STACK.md) and [FEEDS.md](FEEDS.md)
 
 The tool interface is how every agent, a person's or the platform's, works
 with Nomos. It is served over the Model Context Protocol. There are 60
-tools, each named for a task someone actually has. Sixteen are built
-(STACK 25, 27): `whoami`, `list_my_actions`, `search_items`, `get_item`,
+tools, each named for a task someone actually has. Seventeen are built
+(STACK 25, 27, 32): `whoami`, `list_my_actions`, `search_items`, `get_item`,
+`reach`,
 `list_systems`, `list_findings`, `get_finding`, `acknowledge_finding`,
 `request_waiver`, `dispute_norm`, `decide_waiver`, `confirm_system`,
 `list_bindings`, `get_control_result`, `propose_binding`, and
@@ -242,6 +243,25 @@ Rules
 - `stopped_at_authority` says the search met items the caller may not see.
   It does not say how many or what.
 - With `as_of`, the answer is built from history and is slow.
+
+As built (STACK 32):
+
+- `along` takes `^verb` to walk a relationship backwards, as a norm's path
+  question does. `from` (direction `to`) or `to` (direction `from`) names
+  the far end, `{class, type, where}`; without it every item reached is
+  counted. `avoiding` takes `class` and `system` (`sys_` identifiers).
+  `max_depth` defaults to 8, at most 12; `paths` to 3, at most 20.
+- The count is `reachable_from` for direction `to` and `reaches` for
+  `from`. Each path lists its items, from its `from` end to its `to` end,
+  the far item, and each hop's verb, the sources that state it, how well it
+  is known (`current`, `stale` or `uncovered`) and when it was last read.
+- `known` is the worst hop of the paths returned. Where nothing is found it
+  is `current` if the search had no gaps and `unknown` if it had. `complete`
+  and `gaps` say what the search could not see past, as norms' path
+  questions judge it (STACK 31): a relationship some source has not read
+  recently, a lead, an item of the far end's kind with what `where` tests
+  unknown.
+- `as_of` is not built.
 
 ### 3.2 `what_if`
 

@@ -140,21 +140,25 @@ class Projection:
         self,
         start: int,
         steps: Iterable[tuple[str, str]],
-        goals: Iterable[int],
+        goals: Iterable[int] | None,
         avoiding: np.ndarray | None = None,
         max_depth: int | None = None,
-    ) -> tuple[dict[int, list[int]], np.ndarray]:
-        """A shortest path from `start` to each of `goals` it reaches.
+        stop: np.ndarray | None = None,
+    ) -> tuple[dict[int, list[int]], np.ndarray, bool]:
+        """A shortest path from `start` to each of `goals` it reaches, or to
+        every node it reaches if `goals` is None.
 
         `steps` are (verb, direction) pairs: 'out' walks an edge the way it
         was stated, 'in' walks it backwards. A path may use them in any
         order. `avoiding` is a boolean mask of nodes a path may not pass
-        through or end at. Returns {goal: [start, ..., goal]} and every node
-        the search visited, the start included, which is what a caller needs
-        to say whether "no path" can be believed.
+        through or end at. `stop` is another such mask, for nodes the
+        search may not enter for a reason of its own (what a caller may
+        not see); the third value returned says whether the search met one.
+        Also returns every node the search visited, the start included,
+        which is what a caller needs to say whether "no path" can be believed.
         """
         if not 0 <= start < self.n:
-            return {}, np.asarray([start], dtype=np.int64)
+            return {}, np.asarray([start], dtype=np.int64), False
         steps = list(steps)
         sides = []
         for side, direction in ((self._fwd, "out"), (self._rev, "in")):
@@ -165,7 +169,7 @@ class Projection:
         visited[start] = True
         parent: dict[int, int] = {}
         frontier = np.asarray([start], dtype=np.int64)
-        depth = 0
+        depth, stopped = 0, False
         while len(frontier) and (max_depth is None or depth < max_depth):
             nbs, pars = [], []
             for (indptr, indices, labels), ok in sides:
@@ -185,6 +189,9 @@ class Projection:
             keep = ~visited[nb]
             if avoiding is not None:
                 keep &= ~avoiding[nb]
+            if stop is not None:
+                stopped = stopped or bool((keep & stop[nb]).any())
+                keep &= ~stop[nb]
             nb, first = np.unique(nb[keep], return_index=True)
             par = par[keep][first]
             visited[nb] = True
@@ -192,11 +199,11 @@ class Projection:
             frontier = nb
             depth += 1
         out = {}
-        for g in goals:
+        for g in np.flatnonzero(visited).tolist() if goals is None else goals:
             if g == start or not 0 <= g < self.n or not visited[g]:
                 continue
             path = [g]
             while path[-1] != start:
                 path.append(parent[path[-1]])
             out[g] = path[::-1]
-        return out, np.flatnonzero(visited)
+        return out, np.flatnonzero(visited), stopped

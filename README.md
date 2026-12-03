@@ -51,7 +51,8 @@ Building has started. What exists:
 - `nomos/teams.py`: who answers for a team, so that what a team owns
   reaches a person.
 - `nomos/authority.py`, `nomos/tools.py`, `nomos/mcp.py`: what each person
-  may see, and sixteen of the tools of TOOLS.md over MCP, limited by it.
+  may see, and seventeen of the tools of TOOLS.md over MCP, limited by it,
+  `reach` among them.
 - `nomos/collect/pallas.py`, `nomos/controls.py`: Pallas's three feeds, as
   Pallas specifies them (expected controls, acknowledgements, criticality
   tiers); the controls Pallas expects of each system, bindings from sub-controls to norms, and a result

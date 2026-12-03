@@ -239,7 +239,7 @@ def test_the_tools_over_mcp(store, world, issuer):  # noqa: F811
     assert "untrusted_" in got["result"]["instructions"]
     assert rpc("notifications/initialized", id_=None)[0] == 202
     listed = rpc("tools/list")[1]["result"]["tools"]
-    assert len(listed) == len(tools.TOOLS) == 16
+    assert len(listed) == len(tools.TOOLS) == 17
     ack = next(t for t in listed if t["name"] == "acknowledge_finding")
     assert {"finding", "idempotency_key", "rationale"} <= set(ack["inputSchema"]["required"])
 

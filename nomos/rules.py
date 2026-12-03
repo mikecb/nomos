@@ -394,97 +394,132 @@ def _listed(value) -> list:
     return value if isinstance(value, list) else [value]
 
 
+def path_steps(along: list[str], backwards: bool) -> list[tuple[str, str]]:
+    """Named relationships as (verb, direction) for a search from the item:
+    `^verb` walks one backwards, and a search towards the item walks each
+    the other way."""
+    steps = []
+    for v in along:
+        verb, direction = (v[1:], "in") if v.startswith("^") else (v, "out")
+        if backwards:
+            direction = "in" if direction == "out" else "out"
+        steps.append((verb, direction))
+    return steps
+
+
+def far_end(store: Store, sight, spec: dict) -> tuple[set[int], set[int]]:
+    """The items a path may end at: those of the class whose `where` is
+    known to hold, and those of the class for which it is not known."""
+    where = spec.get("where", {})
+    cands = [
+        i[0]
+        for c in _listed(spec["class"])
+        for i in store.select_items(reconcile.VIEW, c, spec.get("type"))
+    ]
+    attrs = store.attributes(cands, list(where))
+    sight.load(cands)
+    goals, unsure = set(), set()
+    for c in cands:
+        vals = {p: [_decode(v, x) for v, x, _, _ in attrs.get(c, {}).get(p, [])] for p in where}
+        if not all(sight.knows(c, p) and len(vals[p]) <= 1 for p in where):
+            unsure.add(c)
+        elif all(vals[p] == [want] for p, want in where.items()):
+            goals.add(c)
+    return goals, unsure
+
+
+def avoided(store: Store, proj, classes: list[str], systems: list[int]):
+    """A mask of the items in these classes or confirmed systems, or None."""
+    if not classes and not systems:
+        return None
+    mask = np.zeros(proj.n, dtype=bool)
+    ids = [i[0] for c in classes for i in store.select_items(reconcile.VIEW, c)]
+    if systems:
+        ids += [
+            r[0]
+            for r in store.conn.execute(
+                "SELECT m.view FROM system_member m JOIN system s ON s.id = m.system "
+                "AND s.state = 'confirmed' WHERE s.id = ANY(%s)",
+                (systems,),
+            )
+        ]
+    mask[np.asarray([i for i in ids if i < proj.n], dtype=np.int64)] = True
+    return mask
+
+
+def path_gaps(store: Store, sight, steps, visited, unsure: set[int]) -> list[dict]:
+    """What a search could not see past, which is why finding nothing would
+    not be known (STACK 31): a relationship walked backwards that some
+    source stating it has not read recently; one walked forwards that was
+    not read recently on an item passed; a lead passed, of no known class;
+    an item passed of the far end's class with its `where` unknown."""
+    gaps: list[dict] = []
+    for v, d in steps:
+        if d == "in" and not sight.knows_inbound(v):
+            gaps.append({"reason": "not_read_by_every_source", "verb": v})
+    visited = list(visited)
+    who = graph.describe(store, visited)
+    sight.load(visited)
+    for n in visited:
+        for v, d in steps:
+            if d == "out" and not sight.knows(n, v):
+                gaps.append({"reason": "not_read", "verb": v, "item": who[n]["key"]})
+        if who.get(n, {}).get("class") == "Lead":
+            gaps.append({"reason": "lead", "item": who[n]["key"]})
+        if n in unsure:
+            gaps.append({"reason": "far_end_unknown", "item": who[n]["key"]})
+    return gaps
+
+
+def _system_ids_named(store: Store, names: list[str]) -> list[int]:
+    return [
+        r[0]
+        for r in store.conn.execute(
+            "SELECT id FROM system WHERE state = 'confirmed' AND name = ANY(%s)", (names,)
+        )
+    ]
+
+
 def _paths(store: Store, sight, norm: Norm, ids: list[int], proj) -> dict[str, dict]:
     """For each path question the norm asks: {item: (paths, known)}.
 
     Each path runs from its `from` end to its `to` end, one of which is the
     item, and is shown as the item at the far end and the labels of every
     item along it. One shortest path is shown for each far item reached.
-
     A path found is known: it is there. That none is found is known only if
-    nothing the search passed could have led on unseen: every relationship
-    walked forwards was read, recently, on every item it was walked from;
-    every relationship walked backwards was, by every source that states
-    it; no item passed is a lead, of no known class; and no item passed is
-    of the far end's class with what its `where` tests not known.
+    the search has no gaps (`path_gaps`).
     """
     out: dict[str, dict] = {}
-    view = reconcile.VIEW
     for question, spec in norm.paths.items():
         backwards = spec.get("to") == "item"
-        far = spec["from"] if backwards else spec["to"]
-        steps = []
-        for v in spec["along"]:
-            verb, direction = (v[1:], "in") if v.startswith("^") else (v, "out")
-            if backwards:
-                direction = "in" if direction == "out" else "out"
-            steps.append((verb, direction))
-
-        # The far end: items of its class whose `where` is known to hold,
-        # and those for which it is not known either way.
-        where = far.get("where", {})
-        cands = [
-            i[0]
-            for c in _listed(far["class"])
-            for i in store.select_items(view, c, far.get("type"))
-        ]
-        attrs = store.attributes(cands, list(where))
-        sight.load(cands)
-        goals, unsure = set(), set()
-        for c in cands:
-            vals = {p: [_decode(v, x) for v, x, _, _ in attrs.get(c, {}).get(p, [])] for p in where}
-            if not all(sight.knows(c, p) and len(vals[p]) <= 1 for p in where):
-                unsure.add(c)
-            elif all(vals[p] == [want] for p, want in where.items()):
-                goals.add(c)
-
-        mask = None
+        steps = path_steps(spec["along"], backwards)
+        goals, unsure = far_end(store, sight, spec["from"] if backwards else spec["to"])
         avoid = spec.get("avoiding", {})
-        if avoid:
-            mask = np.zeros(proj.n, dtype=bool)
-            avoided = [
-                i[0] for c in _listed(avoid.get("class", [])) for i in store.select_items(view, c)
-            ]
-            if avoid.get("system"):
-                avoided += [
-                    r[0]
-                    for r in store.conn.execute(
-                        "SELECT m.view FROM system_member m JOIN system s ON s.id = m.system "
-                        "AND s.state = 'confirmed' WHERE s.name = ANY(%s)",
-                        (_listed(avoid["system"]),),
-                    )
-                ]
-            avoided = np.asarray([a for a in avoided if a < proj.n], dtype=np.int64)
-            mask[avoided] = True
-
-        inbound = all(sight.knows_inbound(v) for v, d in steps if d == "in")
-        forwards = [v for v, d in steps if d == "out"]
+        mask = avoided(
+            store,
+            proj,
+            _listed(avoid.get("class", [])),
+            _system_ids_named(store, _listed(avoid.get("system", []))),
+        )
         depth = int(spec.get("depth", 8))
         found = {}
         for i in ids:
             if mask is not None and i < proj.n:
                 was, mask[i] = mask[i], False  # the item itself is never avoided
-            got, visited = proj.paths(i, steps, goals, mask, depth)
+            got, visited, _ = proj.paths(i, steps, goals, mask, depth)
             if mask is not None and i < proj.n:
                 mask[i] = was
             found[i] = (got, visited.tolist())
 
-        passed = {n for _, visited in found.values() for n in visited}
         reached = {n for got, _ in found.values() for path in got.values() for n in path}
-        who = graph.describe(store, passed | reached)
-        sight.load(passed)
+        who = graph.describe(store, reached)
         answers = {}
         for i, (got, visited) in found.items():
             shown = []
             for g, path in sorted(got.items(), key=lambda x: (len(x[1]), who[x[0]]["label"])):
                 path = path[::-1] if backwards else path
                 shown.append({"far": who[g], "items": [who[n]["label"] for n in path]})
-            known = bool(shown) or (
-                inbound
-                and all(sight.knows(n, v) for n in visited for v in forwards)
-                and not any(who[n]["class"] == "Lead" for n in visited if n in who)
-                and not unsure.intersection(visited)
-            )
+            known = bool(shown) or not path_gaps(store, sight, steps, visited, unsure)
             answers[i] = (shown, known)
         out[question] = answers
     return out

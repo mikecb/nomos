@@ -1,9 +1,10 @@
-"""Sixteen of the tools of TOOLS.md, each limited by what the caller may see.
+"""Seventeen of the tools of TOOLS.md, each limited by what the caller may see.
 
     whoami               Read     who the caller is, what they own, their limits
     list_my_actions      Read     everything waiting on the caller
     search_items         Read     items by class, type or text
     get_item             Read     one item: attributes, owner, place, findings
+    reach                Read     what can reach an item, or what it can reach
     list_systems         Read     systems the caller can see, and candidates for them
     list_findings        Read     findings on the caller's items, or their norms
     get_finding          Read     one finding, its facts and its answers
@@ -35,6 +36,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+import numpy as np
 from psycopg.types.json import Jsonb
 
 from nomos import (
@@ -395,6 +397,150 @@ def get_item(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
     return out
 
 
+_ENDS = {
+    "type": "object",
+    "description": "the far end: {class, type?, where?}, `where` testing attributes as a "
+    "norm's `select` does. Without it, every item reached is counted.",
+}
+_STATES = ("current", "stale", "uncovered")  # best first
+
+
+def _hop(store: Store, coverage: dict, s: int, verb: str, o: int, now) -> dict:
+    """One step of a path: the relationship, who said so, and how well it is
+    known. A hop is the subject's statement, so it is as current as the
+    freshest source record behind the subject that states it."""
+    rows = store.conn.execute(
+        "SELECT dg.name, i.scope, i.g FROM view_of v JOIN item i ON i.id = v.source "
+        "JOIN dict_graph dg ON dg.id = i.g JOIN fact_current f ON f.s = i.id AND f.o_is_item "
+        "JOIN dict_predicate dp ON dp.id = f.p AND dp.name = %s "
+        "WHERE v.view = %s AND (SELECT view FROM view_of WHERE source = f.o) = %s "
+        "ORDER BY 1",
+        (verb, s, o),
+    ).fetchall()
+    state, last = "uncovered", None
+    for name, scope, g in rows:
+        seen = coverage.get((g, scope))
+        if seen is None:
+            continue
+        fresh = name.startswith("declared/") or now - seen[0] <= graph.STALE_AFTER
+        here = "current" if fresh else "stale"
+        if _STATES.index(here) < _STATES.index(state):
+            state = here
+        last = max(last or seen[0], seen[0])
+    return {
+        "verb": verb,
+        "sources": sorted({r[0] for r in rows}),
+        "known": state,
+        "last_seen": _t(last),
+    }
+
+
+def _step(proj, steps, a: int, b: int) -> tuple[str, str]:
+    """Which of the steps joins a to b, and in which direction it was walked."""
+    for verb, direction in steps:
+        if verb not in proj.verbs:
+            continue
+        indptr, indices, labels = proj._fwd if direction == "out" else proj._rev
+        for k in range(int(indptr[a]), int(indptr[a + 1])):
+            if indices[k] == b and labels[k] == proj.verbs[verb]:
+                return verb, direction
+    raise AssertionError("a path step that is no edge")
+
+
+@tool(
+    "reach",
+    "Read",
+    "What can reach an item (direction `to`), or what it can reach (`from`), along named "
+    "relationships, `^verb` walking one backwards; optionally only to items of a kind, and "
+    "avoiding classes or systems. Each hop says how well it is known. The search stops at "
+    "what the caller may not see, and says that it stopped.",
+    required=("item", "along"),
+    item={"type": "string", "description": "the item's itm_, per_ or sys_ identifier"},
+    direction={"type": "string", "enum": ["to", "from"]},
+    along={"type": "array", "items": {"type": "string"}},
+    **{"from": _ENDS, "to": _ENDS},
+    avoiding={
+        "type": "object",
+        "description": "{class: [...], system: [sys_ identifiers]}: a path may not pass "
+        "through or end at these",
+    },
+    max_depth={"type": "integer", "minimum": 1, "maximum": 12},
+    paths={"type": "integer", "minimum": 0, "maximum": 20},
+)
+def reach(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    from nomos import rules
+    from nomos.projection import Projection
+
+    i = authority.item(store, s, args["item"])
+    direction = args.get("direction", "to")
+    far = args.get("from" if direction == "to" else "to")
+    if args.get("to" if direction == "to" else "from") is not None:
+        side = "to" if direction == "to" else "from"
+        raise InvalidInput(side, f"with direction `{direction}` the item is the `{side}` end")
+    if far is not None and not (isinstance(far.get("class"), str) and far["class"]):
+        raise InvalidInput("from" if direction == "to" else "to", "names a class")
+    if not all(v.lstrip("^") for v in args["along"]):
+        raise InvalidInput("along", "each names a relationship")
+    avoid = args.get("avoiding") or {}
+    if set(avoid) - {"class", "system"}:
+        raise InvalidInput("avoiding", "by class or system only")
+    sys_ids = []
+    for ident in rules._listed(avoid.get("system", [])):
+        row = next((r for r in systems.listing(store) if r["identifier"] == ident), None)
+        if row is None:
+            raise NotFound(f"no system {ident}")
+        sys_ids.append(row["id"])
+
+    now = store.clock()
+    sight = graph.Sight(store, now)
+    proj = Projection.build(store.conn, store.graph(reconcile.VIEW))
+    steps = rules.path_steps(args["along"], backwards=direction == "to")
+    goals, unsure = rules.far_end(store, sight, far) if far else (None, set())
+    mask = rules.avoided(store, proj, rules._listed(avoid.get("class", [])), sys_ids)
+    if mask is not None and i < proj.n:
+        mask[i] = False
+    stop = None
+    if not s.everything:
+        stop = np.ones(proj.n, dtype=bool)
+        seen = np.asarray([x for x in s.visible | {s.person, i} if x < proj.n], dtype=np.int64)
+        stop[seen] = False
+    got, visited, stopped = proj.paths(i, steps, goals, mask, int(args.get("max_depth") or 8), stop)
+    gaps = rules.path_gaps(store, sight, steps, visited.tolist(), unsure)
+
+    want = int(args["paths"]) if args.get("paths") is not None else 3
+    order = sorted(got.items(), key=lambda x: (len(x[1]), x[0]))
+    who = _summaries(store, {n for _, path in order[:want] for n in path})
+    coverage = store.coverage()
+    shown, worst = [], "current"
+    for g, path in order[:want]:
+        hops = []
+        for x, y in zip(path, path[1:], strict=False):
+            verb, walked = _step(proj, steps, x, y)
+            # A hop is stated by its subject: where it was walked from, or to if backwards.
+            subj, obj = (x, y) if walked == "out" else (y, x)
+            hops.append(_hop(store, coverage, subj, verb, obj, now))
+        for h in hops:
+            if _STATES.index(h["known"]) > _STATES.index(worst):
+                worst = h["known"]
+        items = [who[n]["id"] for n in (path[::-1] if direction == "to" else path)]
+        shown.append(
+            {"items": items, "far": who[g], "hops": hops[::-1] if direction == "to" else hops}
+        )
+    count = "reachable_from" if direction == "to" else "reaches"
+    return {
+        "item": args["item"],
+        "direction": direction,
+        count: len(got),
+        "paths": shown,
+        # Nothing found is believed only where nothing searched was out of sight.
+        "known": worst if got else ("current" if not gaps else "unknown"),
+        "complete": not gaps,
+        "gaps": gaps[:PAGE],
+        "stopped_at_authority": stopped,
+        "truncated": len(got) > len(shown),
+    }
+
+
 def _keys_to_items(store: Store, related: dict[str, list]) -> dict[str, int]:
     keys = sorted({k for ks in related.values() for k in ks})
     return dict(
@@ -728,7 +874,9 @@ def _check(t: Tool, args: dict) -> None:
         spec = schema["properties"].get(name)
         if spec is None:
             raise InvalidInput(name, "not an input of this tool")
-        want = {"string": str, "integer": int, "boolean": bool, "array": list}[spec["type"]]
+        want = {"string": str, "integer": int, "boolean": bool, "array": list, "object": dict}[
+            spec["type"]
+        ]
         if not isinstance(v, want) or (want is int and isinstance(v, bool)):
             raise InvalidInput(name, f"must be a {spec['type']}")
         if want is list and not all(isinstance(x, str) and x for x in v):
