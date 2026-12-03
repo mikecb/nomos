@@ -119,7 +119,7 @@ def test_paths_are_shortest_and_walk_only_what_is_allowed(
     for a in avoid - {start}:
         if a < proj.n:
             mask[a] = True
-    got, visited = proj.paths(start, steps, goals, avoiding=mask, max_depth=max_depth)
+    got, visited, _ = proj.paths(start, steps, goals, avoiding=mask, max_depth=max_depth)
     dist = naive_distances(edges, start, steps, avoid - {start}, max_depth)
     reached = {g for g in goals if g in dist and g != start and g < proj.n}
     assert set(got) == reached
@@ -143,3 +143,47 @@ def test_paths_over_one_graph(store):
     only_a = Projection.build(store.conn, store.graph("observed/a"))
     assert only_a.paths(a, [("connects_to", "out")], [b])[0] == {b: [a, b]}
     assert only_a.edges == 1
+
+
+@settings(max_examples=200, deadline=None)
+@given(
+    EDGES,
+    st.integers(0, 12),
+    st.sets(st.tuples(st.sampled_from(VERBS), st.sampled_from(["out", "in"])), min_size=1),
+    st.sets(st.integers(0, 12), max_size=3),
+    st.sets(st.integers(0, 12), max_size=3),
+    st.one_of(st.none(), st.integers(1, 4)),
+)
+def test_a_stop_is_not_entered_and_is_reported(edges, start, steps, avoid, stop, max_depth):
+    proj = Projection.from_edges(edges)
+
+    def mask(nodes):
+        m = np.zeros(proj.n, dtype=bool)
+        for a in nodes - {start}:
+            if a < proj.n:
+                m[a] = True
+        return m
+
+    got, visited, stopped = proj.paths(
+        start, steps, None, avoiding=mask(avoid), max_depth=max_depth, stop=mask(stop)
+    )
+    blocked = (avoid | stop) - {start}
+    dist = naive_distances(edges, start, steps, blocked, max_depth)
+    if start >= proj.n:
+        assert (got, stopped) == ({}, False)
+        return
+    # With no goals named, every node reached is one.
+    assert set(got) == {n for n in dist if n != start}
+    adj = {}
+    for s, v, o in edges:
+        if (v, "out") in steps:
+            adj.setdefault(s, set()).add(o)
+        if (v, "in") in steps:
+            adj.setdefault(o, set()).add(s)
+    met = any(
+        b in stop - avoid - {start}
+        for n, d in dist.items()
+        if max_depth is None or d < max_depth
+        for b in adj.get(n, ())
+    )
+    assert stopped == met

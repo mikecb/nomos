@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.22 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.23 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -818,7 +818,7 @@ scope it is in now; an item that has moved scope is read under the new one.
     answers from where a finding was sent, and remediating as a state.
 14. **Directories** (23, 24): a directory's own API where it is not SCIM,
     and leads read from a directory that records them.
-15. **The tools beyond the first sixteen** (25, 27), an audit role, custody,
+15. **The tools beyond the first seventeen** (25, 27, 32), an audit role, custody,
     `as_of` reads, and reads that do not work out the caller's whole scope
     on every call.
 16. **The severity rule's amounts** (27, DESIGN 16 item 8): one step per
@@ -1950,3 +1950,52 @@ Short of the design, and known to be:
 - **The coverage model lists what a source cannot see.** Each reader that
   names people must say it cannot see `active`. A new one that forgets will
   make its people look current.
+
+## 32. The `reach` tool, 2026-12-03
+
+TOOLS 3.1, for people and their agents: what can reach an item, or what it
+can reach, along named relationships. It is the same search that answers a
+norm's path question (31), with what that search shares now in one place in
+`rules.py` (`path_steps`, `far_end`, `avoided`, `path_gaps`), and the
+answer shaped as TOOLS 3.1 gives it.
+
+**Authority.** The search does not enter an item the caller may not see
+(`Projection.paths` takes a mask to stop at, separate from what the
+question avoids). Where it met one, `stopped_at_authority` is true, and
+nothing else about it is said: not how many, not which. A Nomos owner's
+search does not stop.
+
+**How well each hop is known.** A hop is a statement made about its
+subject, so it is as current as the freshest source record behind the
+subject that states it: `current` if read within two days (or declared),
+`stale` if older, `uncovered` if no record that states it has been read
+whole. The answer's `known` is the worst hop of the paths returned. When
+nothing is found the answer is `current` only if the search had no gaps,
+and the gaps are listed. A gap names a relationship and an item, both
+Nomos's own identifiers, never a label.
+
+**Tested:** the paths shortest first and truncated at the number asked; the
+hops' verbs, sources and state; the stop at a grant on the caller's
+repository that the caller does not own, with the grant not named anywhere
+in the answer, and the same question from a Nomos owner going on to the
+person behind it by `^grants_to`; the far end by class and by `where`;
+avoiding a class; hops going stale after three days, with the time they
+were read; "nothing reached" turning unknown, with its gap named; malformed
+questions refused with the failing field; an item the caller cannot see
+not found. A property test checks the stop mask against a plain search:
+nothing stopped is entered, and the search says it stopped exactly when it
+met one.
+
+Short of the design, and known to be:
+
+- **An owner cannot see who holds access to what they own.** A grant `on`
+  an item is not owned by the item's owner, so under STACK 25's rules it
+  is outside their sight, and their `reach` stops at it. Whether the
+  owner of an item should see the grants on it, and the people they name,
+  is a decision about what people may see of each other, and is not taken
+  here.
+- **The projection is rebuilt for each call.** Quick at the size of the
+  tests; not measured at the size of an estate.
+- **No `as_of`.** The projection is current only.
+- **No `find_path` or `get_neighbourhood`.** The same search would serve
+  both.
