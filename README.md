@@ -18,18 +18,19 @@ Building has started. What exists:
 - `nomos/store`: the fact store. Temporal quads in PostgreSQL with two
   clocks, collector runs (full and differential), leads, shared profiles,
   and reads as of a past instant.
-- `nomos/projection.py`: current relationships as arrays, with reach
-  queries.
+- `nomos/projection.py`: current relationships as arrays, with reach and
+  shortest-path queries, which answer the path questions norms ask.
 - `nomos/loadtest`: a synthetic estate at the design size and the
   measurements in STACK 13.
 
 - `nomos/collect/github.py`: the first collector. One repository per run.
 - `nomos/collect/directory.py`: people and groups from any SCIM 2.0
   directory, or a SCIM export; linked to GitHub users by login.
-- `norms/`: fourteen norms in Rego, with tests: nine for GitHub, three
+- `norms/`: fifteen norms in Rego, with tests: nine for GitHub, three
   about the inventory itself (unowned, unplaced, answered by nobody current),
-  and two for people (required documents accepted, by each person and by
-  whoever holds access to a system).
+  and three for people (required documents accepted, by each person and by
+  whoever holds access to a system; nobody who has left still holding
+  access, the first norm that asks a path question).
 - `nomos/reconcile.py`: the reconciler. Identity rules and links between
   source records, one reconciled item per thing, precedence between
   sources, and where they disagree.

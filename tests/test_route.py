@@ -198,10 +198,11 @@ def test_a_user_is_read_as_a_person_and_their_email_only_by_themselves():
         "name": ["Ana"],
         "verified_email": ["ana@x.org"],
     }
-    assert not ana.uncovered
+    # A code host never says whether someone has left.
+    assert ana.uncovered == {"active"}
     bo = github.person_reading(fetch, "bo")
     assert "verified_email" not in said(bo, "github:user:bo")
-    assert bo.uncovered == {"verified_email"}
+    assert bo.uncovered == {"verified_email", "active"}
 
 
 def _view(store, key):

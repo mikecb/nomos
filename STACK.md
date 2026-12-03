@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.21 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.22 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -317,7 +317,14 @@ deviation contains d if {
   relationships; and `{steps: [...], reads}`, several such follows one after
   another, each step able to name the predicates it `joins_on` (29). Each arrives with whether it is known, and a deviation
   cites one as `needs.<name>`.
-- `paths` names path questions, answered from the projection.
+- `paths` names path questions, answered from the projection (31). Each
+  runs `from` the item or `to` it, the other end being a class with an
+  optional `where`; goes `along` named relationships, `^verb` walking one
+  backwards; and may avoid items by `class` or confirmed `system`. The
+  rule is shown one shortest path to each item at the far end. A path
+  found is known; that there is none is known only if nothing the search
+  passed could have led on unseen. A deviation cites one as
+  `paths.<name>`.
 - A module yields a set `deviation`. Empty means no deviation on what it was
   shown. A deviation may name the predicates it rests on in `cites`; one
   that does not is taken to rest on everything the rule read.
@@ -788,8 +795,10 @@ scope it is in now; an item that has moved scope is read under the new one.
    embedded engine, if call overhead dominates.
 5. **A second projection.** Whether open-ended graph queries are wanted
    enough to justify a graph database beside the adjacency (6).
-6. **The evaluator beyond the first slice** (15): neighbourhoods and path
-   questions, incremental evaluation, OPA as a server, results per profile.
+6. **The evaluator beyond the first slice** (15, 31): incremental
+   evaluation, OPA as a server, results per profile; path questions at the
+   design's size, kept current by the projection's overlay rather than a
+   rebuild per evaluation.
 7. **A GitHub App** for the collector, and a listing of an owner's
    repositories.
 8. **The reconciler at full size** (16): the first pass over 5.6 million
@@ -844,8 +853,8 @@ known instead of passing them.
 
 Short of the design, and known to be:
 
-- **Shape rules only** when this was written. `needs` is built now (17);
-  `paths` is not.
+- **Shape rules only** when this was written. `needs` is built now (17),
+  and `paths` (31).
 - **Everything is re-read each time.** Every adopted norm looks at every
   item it selects and skips those whose input is unchanged. The planner
   that goes from a changed fact to the norms that can see it is not built.
@@ -1861,3 +1870,83 @@ Short of the design, and known to be:
   feed's snapshot. Nothing yet limits it to a period.
 - **No assessment plan.** `import-ap` points at none, which the schema
   allows but some OSCAL tools may not.
+
+## 31. Path questions, 2026-12-03
+
+DESIGN's phase 4: a norm declares path questions, and Nomos answers them
+from the graph projection before the rule runs (7.2, DESIGN 7.1.1).
+
+**The question.** Under `paths`, each named question runs `from: item` to a
+class, or from a class `to: item`. The far end may test `where`, as
+`select` does. It goes `along` named relationships, any number of steps in
+any order, where `^verb` walks a relationship backwards (SPARQL's inverse
+path), and may be `avoiding` items of a class or members of a confirmed
+system, which a path may not pass through or end at. `depth` limits it
+(eight by default). Declarations are checked when norms load.
+
+**The answer.** `input.paths.<name>` lists one shortest path to each far
+item reached, as that item and the labels along the path, from its `from`
+end to its `to` end. `input.known.paths.<name>` says whether the answer can
+be believed:
+
+- a path found is known: it is there, whatever else is out of sight;
+- that there is none is known only if every relationship walked forwards
+  was read, recently, on each item it was walked from; every relationship
+  walked backwards was read recently by every source that states it; no
+  item passed is a lead; and no item passed is of the far end's class with
+  what its `where` tests unknown.
+
+**The projection.** `Projection.build` takes a graph, and the evaluator
+builds one of the view, once per evaluation, when any adopted norm asks a
+path question. `Projection.paths` is a breadth-first search from one item,
+over the union of the steps, keeping a parent for each node. It returns the
+nodes it visited, which is what the known-ness above is judged on.
+
+**The first norm that asks one.** `people/leaver_access` (high): nobody a
+directory marks as not `active` can reach a repository through a grant of
+access, `from: {class: Person, where: {active: false}}`, `to: item`,
+`along: ["^grants_to", "on"]`. As one hop this could have been a `need`. It
+is a path so that access held some other way (a team, a group, a cloud
+role) is found the same way once it is read, by adding its relationship to
+`along`.
+
+**Whether someone has left is the directory's to say.** The GitHub reader
+now declares `active` uncovered for every person it reads, and the Pallas
+reader for the people in its acknowledgements. Before this, a GitHub user
+with no directory record counted as known not to have left, because
+coverage lists what a source cannot see, and nothing said a code host
+cannot see that. So a repository with a collaborator no directory knows is
+unknown for this norm, not a pass, unless a leaver is found as well.
+
+**Tested:**
+
+- **The search.** A property test against a plain breadth-first search:
+  the goals reached, each path's length equal to the shortest distance,
+  each step an allowed relationship in an allowed direction, no avoided
+  item on any path, and the nodes visited. A projection of one graph leaves
+  out the others.
+- **The norm.** A leaver with a grant deviates, the path is in the finding,
+  and the finding closes when the grant goes. A collaborator read only from
+  the code host makes the repository unknown; with the blindness taken out,
+  the test fails because the repository conforms, which shows the test
+  turns on it. A leaver found alongside them still deviates. With every
+  source three days stale, no path is not known.
+- **The declaration.** A question from the item, avoiding a class, reaches
+  only what it may; malformed questions are refused when loaded.
+- **Rego.** `opa test` on the norm.
+
+Short of the design, and known to be:
+
+- **Not measured at size.** One search per selected item, over a projection
+  rebuilt each evaluation. The load test (13) measured reach on the
+  synthetic estate, not this.
+- **One path per far item**, the shortest. A rule cannot ask for every
+  path, or for one that avoids something chosen per item.
+- **Avoiding by class or system only.** Not by `where`, whose unknown
+  values would make an avoided item uncertain.
+- **Access is still only GitHub's collaborators** (14 item 17). Teams,
+  directory groups and cloud roles are not read, so this norm finds leavers
+  only where a grant names them directly.
+- **The coverage model lists what a source cannot see.** Each reader that
+  names people must say it cannot see `active`. A new one that forgets will
+  make its people look current.

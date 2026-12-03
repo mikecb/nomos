@@ -7,8 +7,10 @@ third value itself: a deviation resting on known facts stands, and otherwise
 anything the rule was shown but Nomos did not know makes the result unknown.
 
 A rule may also be shown what lies around the item (`needs`): its owner,
-the systems it is in, or what is along named relationships. Each comes with
-whether it is known. Path questions (`paths`) are not built.
+the systems it is in, or what is along named relationships. And it may ask
+path questions (`paths`): from which items of a kind the item can be reached,
+or which it can reach, along named relationships and avoiding others,
+answered from the graph projection. Each comes with whether it is known.
 """
 
 from __future__ import annotations
@@ -24,9 +26,11 @@ from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 
+import numpy as np
 from psycopg.types.json import Jsonb
 
 from nomos import graph, reconcile
+from nomos.projection import Projection
 from nomos.store import Store
 
 BATCH = 1000
@@ -77,6 +81,26 @@ class Norm:
         is in, or what lies along named relationships."""
         return self.meta.get("needs", {})
 
+    @property
+    def paths(self) -> dict[str, dict]:
+        """Path questions: which items of a kind reach the item, or which
+        it reaches, along named relationships."""
+        return self.meta.get("paths", {})
+
+
+def _check_path(name: str, question: str, spec: dict) -> None:
+    ends = [spec.get("from"), spec.get("to")]
+    if ends.count("item") != 1 or not all(isinstance(e, dict) or e == "item" for e in ends):
+        raise ValueError(f"{name}: path `{question}` runs from the item or to it, not both")
+    other = next(e for e in ends if e != "item")
+    if not other.get("class"):
+        raise ValueError(f"{name}: path `{question}` names the class at its other end")
+    along = spec.get("along")
+    if not along or not all(isinstance(v, str) and v.lstrip("^") for v in along):
+        raise ValueError(f"{name}: path `{question}` goes along named relationships")
+    if set(spec.get("avoiding", {})) - {"class", "system"}:
+        raise ValueError(f"{name}: path `{question}` avoids by class or system only")
+
 
 def load_norms(directory: str | Path, opa: str | None = None) -> list[Norm]:
     """Read every module under a directory that carries a nomos declaration."""
@@ -105,6 +129,8 @@ def load_norms(directory: str | Path, opa: str | None = None) -> list[Norm]:
             for step in spec.get("steps", []):
                 if not step.get("follow"):
                     raise ValueError(f"{name}: each step of `{need}` follows something")
+        for question, spec in decl.get("paths", {}).items():
+            _check_path(name, question, spec)
         if decl.get("today") not in (None, True):
             raise ValueError(f"{name}: `today` is either declared true or left out")
         for pred, mode in decl["reads"].items():
@@ -364,7 +390,109 @@ def _behind(store: Store, sight, o: int) -> tuple:
     return graph.describe(store, [stop])[stop] | {"active": active}, through, active is not None
 
 
-def _evaluate_norm(store: Store, opa: str, norm: Norm, sight, now, counts) -> None:
+def _listed(value) -> list:
+    return value if isinstance(value, list) else [value]
+
+
+def _paths(store: Store, sight, norm: Norm, ids: list[int], proj) -> dict[str, dict]:
+    """For each path question the norm asks: {item: (paths, known)}.
+
+    Each path runs from its `from` end to its `to` end, one of which is the
+    item, and is shown as the item at the far end and the labels of every
+    item along it. One shortest path is shown for each far item reached.
+
+    A path found is known: it is there. That none is found is known only if
+    nothing the search passed could have led on unseen: every relationship
+    walked forwards was read, recently, on every item it was walked from;
+    every relationship walked backwards was, by every source that states
+    it; no item passed is a lead, of no known class; and no item passed is
+    of the far end's class with what its `where` tests not known.
+    """
+    out: dict[str, dict] = {}
+    view = reconcile.VIEW
+    for question, spec in norm.paths.items():
+        backwards = spec.get("to") == "item"
+        far = spec["from"] if backwards else spec["to"]
+        steps = []
+        for v in spec["along"]:
+            verb, direction = (v[1:], "in") if v.startswith("^") else (v, "out")
+            if backwards:
+                direction = "in" if direction == "out" else "out"
+            steps.append((verb, direction))
+
+        # The far end: items of its class whose `where` is known to hold,
+        # and those for which it is not known either way.
+        where = far.get("where", {})
+        cands = [
+            i[0]
+            for c in _listed(far["class"])
+            for i in store.select_items(view, c, far.get("type"))
+        ]
+        attrs = store.attributes(cands, list(where))
+        sight.load(cands)
+        goals, unsure = set(), set()
+        for c in cands:
+            vals = {p: [_decode(v, x) for v, x, _, _ in attrs.get(c, {}).get(p, [])] for p in where}
+            if not all(sight.knows(c, p) and len(vals[p]) <= 1 for p in where):
+                unsure.add(c)
+            elif all(vals[p] == [want] for p, want in where.items()):
+                goals.add(c)
+
+        mask = None
+        avoid = spec.get("avoiding", {})
+        if avoid:
+            mask = np.zeros(proj.n, dtype=bool)
+            avoided = [
+                i[0] for c in _listed(avoid.get("class", [])) for i in store.select_items(view, c)
+            ]
+            if avoid.get("system"):
+                avoided += [
+                    r[0]
+                    for r in store.conn.execute(
+                        "SELECT m.view FROM system_member m JOIN system s ON s.id = m.system "
+                        "AND s.state = 'confirmed' WHERE s.name = ANY(%s)",
+                        (_listed(avoid["system"]),),
+                    )
+                ]
+            avoided = np.asarray([a for a in avoided if a < proj.n], dtype=np.int64)
+            mask[avoided] = True
+
+        inbound = all(sight.knows_inbound(v) for v, d in steps if d == "in")
+        forwards = [v for v, d in steps if d == "out"]
+        depth = int(spec.get("depth", 8))
+        found = {}
+        for i in ids:
+            if mask is not None and i < proj.n:
+                was, mask[i] = mask[i], False  # the item itself is never avoided
+            got, visited = proj.paths(i, steps, goals, mask, depth)
+            if mask is not None and i < proj.n:
+                mask[i] = was
+            found[i] = (got, visited.tolist())
+
+        passed = {n for _, visited in found.values() for n in visited}
+        reached = {n for got, _ in found.values() for path in got.values() for n in path}
+        who = graph.describe(store, passed | reached)
+        sight.load(passed)
+        answers = {}
+        for i, (got, visited) in found.items():
+            shown = []
+            for g, path in sorted(got.items(), key=lambda x: (len(x[1]), who[x[0]]["label"])):
+                path = path[::-1] if backwards else path
+                shown.append({"far": who[g], "items": [who[n]["label"] for n in path]})
+            known = bool(shown) or (
+                inbound
+                and all(sight.knows(n, v) for n in visited for v in forwards)
+                and not any(who[n]["class"] == "Lead" for n in visited if n in who)
+                and not unsure.intersection(visited)
+            )
+            answers[i] = (shown, known)
+        out[question] = answers
+    return out
+
+
+def _evaluate_norm(
+    store: Store, opa: str, norm: Norm, sight, now, counts, proj: Projection | None = None
+) -> None:
     reads = norm.reads
     sel = norm.select
     classes = sel.get("class")
@@ -374,6 +502,7 @@ def _evaluate_norm(store: Store, opa: str, norm: Norm, sight, now, counts) -> No
     attrs = store.attributes(ids, list(reads))
     sight.load(ids)
     around = _neighbourhoods(store, sight, norm, ids)
+    asked = _paths(store, sight, norm, ids, proj) if norm.paths else {}
     old = {
         r[0]: r[1:]
         for r in store.conn.execute(
@@ -406,6 +535,11 @@ def _evaluate_norm(store: Store, opa: str, norm: Norm, sight, now, counts) -> No
             needs[name], known = shown_for[id_]
             if not known:
                 unknown.append(f"needs.{name}")
+        paths = {}
+        for name, shown_for in asked.items():
+            paths[name], known = shown_for[id_]
+            if not known:
+                unknown.append(f"paths.{name}")
         doc = {
             "item": {"key": key, "class": class_, "type": type_, "attrs": shown},
             "needs": needs,
@@ -414,6 +548,9 @@ def _evaluate_norm(store: Store, opa: str, norm: Norm, sight, now, counts) -> No
                 "needs": {n: f"needs.{n}" not in unknown for n in around},
             },
         }
+        if asked:
+            doc["paths"] = paths
+            doc["known"]["paths"] = {n: f"paths.{n}" not in unknown for n in asked}
         if norm.meta.get("today"):
             # Only a norm that declares it is shown the date, and only it is
             # evaluated afresh each day.
@@ -432,6 +569,7 @@ def _evaluate_norm(store: Store, opa: str, norm: Norm, sight, now, counts) -> No
             # A deviation rests on what it cites, or failing that on everything
             # the rule was shown.
             everything = [*reads, *(f"needs.{n}" for n in norm.needs)]
+            everything += [f"paths.{n}" for n in norm.paths]
             standing = [
                 d for d in deviations if not set(d.get("cites") or everything).intersection(unknown)
             ]
@@ -598,8 +736,14 @@ def evaluate(store: Store, opa: str | None = None) -> dict[str, int]:
         ("conforms", "deviates", "unknown", "unchanged", "opened", "resolved"), 0
     )
     norms = adopted(store)
+    # Path questions are answered from a projection of the view, built once.
+    proj = (
+        Projection.build(store.conn, store.graph(reconcile.VIEW))
+        if any(n.paths for n in norms)
+        else None
+    )
     for norm in norms:
-        _evaluate_norm(store, opa, norm, sight, now, counts)
+        _evaluate_norm(store, opa, norm, sight, now, counts, proj)
     # Norms no longer adopted take their results and open findings with them.
     names = [n.name for n in norms]
     with store.conn.transaction():
