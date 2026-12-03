@@ -378,3 +378,30 @@ CREATE TABLE IF NOT EXISTS view_edge (
     PRIMARY KEY (s, p, o)
 );
 CREATE INDEX IF NOT EXISTS view_edge_origin ON view_edge (origin);
+
+-- Feeds (FEEDS.md) ------------------------------------------------------------
+
+-- Every line ever published, in one order across all feeds. Append-only:
+-- an old cursor always returns the same lines.
+CREATE TABLE IF NOT EXISTS feed_log (
+    cursor       bigserial PRIMARY KEY,
+    feed         text NOT NULL,
+    v            int NOT NULL,
+    op           text NOT NULL CHECK (op IN ('upsert', 'retire')),
+    key          jsonb NOT NULL,
+    key_text     text NOT NULL,
+    record       jsonb NOT NULL,
+    recorded_at  timestamptz NOT NULL,
+    effective_at timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS feed_log_key ON feed_log (feed, key_text, cursor);
+
+CREATE OR REPLACE FUNCTION feed_log_append_only() RETURNS trigger AS $$
+BEGIN
+    RAISE EXCEPTION 'feed_log is append-only';
+END $$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS feed_log_no_update ON feed_log;
+CREATE TRIGGER feed_log_no_update BEFORE UPDATE OR DELETE ON feed_log
+    FOR EACH ROW EXECUTE FUNCTION feed_log_append_only();
+
+CREATE SEQUENCE IF NOT EXISTS feed_event_seq;

@@ -1,0 +1,192 @@
+from __future__ import annotations
+
+import io
+import json
+import random
+
+import pytest
+
+from nomos import feeds, rules, systems
+from tests.test_rules import NORMS, opa  # noqa: F401
+from tests.test_systems import REPO, G, estate, thing
+
+
+def account():
+    return thing("acct", "Account") + thing("repo", "Repository", part_of=("acct",))
+
+
+def story(store, opa):  # noqa: F811
+    """A system through its life, with an evaluation, and so a publication,
+    after every step. Returns the system's number."""
+    rules.adopt(store, rules.load_norms(NORMS / "inventory", opa), "ana")
+    store.collect(G, ["s1"], estate(account()))
+    rules.evaluate(store, opa)
+    id_ = systems.propose(store, "shop", REPO, by="ana", owner=store.item_id(G, "ana"))
+    systems.confirm(store, id_, by="ana")
+    rules.evaluate(store, opa)
+    systems.amend(
+        store, id_, by="ana", attributes={"criticality": {"value": "tier_1", "basis": "asserted"}}
+    )
+    rules.evaluate(store, opa)
+    store.collect(G, ["s1"], estate(account(), thing("db", "DataStore", part_of=("repo",))))
+    rules.evaluate(store, opa)
+    return id_
+
+
+def apply(state, lines):
+    for x in lines:
+        state[json.dumps(x["key"], sort_keys=True)] = x
+    return state
+
+
+def latest(lines):
+    return apply({}, [x for x in lines if not x.get("trailer")])
+
+
+def test_the_catalog_says_what_a_system_is(store, opa):  # noqa: F811
+    id_ = story(store, opa)
+    *lines, trailer = feeds.snapshot(store, "catalog")
+    assert trailer["trailer"] and trailer["count"] == 1
+    (line,) = lines
+    key = systems.identifier(store, id_)
+    assert line["key"] == {"system": key} and line["op"] == "upsert"
+    record = line["record"]
+    assert record["name"] == "shop" and record["status"] == "active"
+    assert record["owner"]["class"] == "Person" and record["owner"]["person"].startswith("per_")
+    # Every attribute is there. What nobody has said is said to be absent.
+    assert set(record["attributes"]) == set(systems.ATTRIBUTES)
+    assert record["attributes"]["criticality"]["value"] == "tier_1"
+    assert record["attributes"]["data_kinds"] == {"value": None, "basis": "absent"}
+    assert {"class": "DataStore", "count": 1} in record["composition"]
+    assert record["operator_evidence"] == [{"kind": "t", "id": "acct", "items": 1}]
+
+
+def test_what_happened_to_a_system_is_a_line_each(store, opa):  # noqa: F811
+    id_ = story(store, opa)
+    events = [x["record"] for x in feeds.changes(store, "inventory-changes")]
+    assert [e["type"] for e in events] == [
+        "system.confirmed",
+        "system.attribute_changed",
+        "system.composition_changed",
+    ]
+    assert events[1]["attribute"] == "criticality"
+    assert events[2]["added"] == ["DataStore"]
+    assert {e["system"] for e in events} == {systems.identifier(store, id_)}
+
+    systems.retire(store, id_, by="ana")
+    rules.evaluate(store, opa)
+    assert feeds.changes(store, "inventory-changes")[-1]["record"]["type"] == "system.retired"
+    last = feeds.changes(store, "catalog")[-1]
+    assert last["op"] == "retire" and last["record"]["status"] == "retired"
+    # A retired system stays in the snapshot, and says it is retired.
+    assert feeds.snapshot(store, "catalog")[0]["op"] == "retire"
+
+
+def test_findings_are_published_open_and_resolved(store, opa):  # noqa: F811
+    id_ = story(store, opa)
+    lines = latest(feeds.snapshot(store, "findings")).values()
+    state = {(x["record"]["items"][0]["item"], x["record"]["norm"]["title"]): x for x in lines}
+    assert {x["op"] for x in lines} == {"upsert", "retire"}
+    for x in lines:
+        record = x["record"]
+        assert x["key"]["finding"].startswith("fnd_") and record["norm"]["id"].startswith("nrm_")
+        assert (x["op"] == "retire") == (record["state"] == "resolved")
+        assert record["severity"]["effective"] == record["severity"]["base"]
+        if record["state"] == "resolved":
+            assert record["resolved_by"] == "world_changed"
+            assert record["system"] == systems.identifier(store, id_)
+        else:
+            assert record["resolved_at"] is None and record["resolved_by"] is None
+        assert record["cause"]["kind"] in ("first_evaluation", "fact_change")
+    assert len(state) == len(lines)
+
+
+def test_publishing_again_adds_nothing(store, opa):  # noqa: F811
+    story(store, opa)
+    assert sum(feeds.publish(store).values()) == 0
+    assert rules.evaluate(store, opa)["published"] == 0
+
+
+def test_changes_after_any_cursor_lead_to_the_snapshot(store, opa):  # noqa: F811
+    story(store, opa)
+    everything = sorted(
+        (x for f in feeds.FEEDS for x in feeds.changes(store, f)), key=lambda x: int(x["cursor"])
+    )
+    cursors = [int(x["cursor"]) for x in everything]
+    assert cursors == sorted(set(cursors)), "one order across every feed"
+    stamps = [x["recorded_at"] for x in everything]
+    assert stamps == sorted(stamps)
+
+    rng = random.Random(7)
+    for feed in feeds.FEEDS:
+        *final, trailer = feeds.snapshot(store, feed)
+        want = latest(final)
+        for at in [0, cursors[-1], *rng.sample(cursors, 6)]:
+            # The same question asked twice has the same answer.
+            assert feeds.changes(store, feed, str(at)) == feeds.changes(store, feed, str(at))
+            # A reader who stopped at any cursor, of any feed, ends where the snapshot is.
+            seen = apply(
+                {}, (x for x in everything if x["feed"] == feed and int(x["cursor"]) <= at)
+            )
+            assert apply(seen, feeds.changes(store, feed, str(at))) == want
+        assert trailer["cursor"] == str(cursors[-1])
+        assert feeds.changes(store, feed, trailer["cursor"]) == []
+
+
+def test_a_snapshot_can_be_asked_for_as_of_an_earlier_time(store, opa):  # noqa: F811
+    story(store, opa)
+    lines = feeds.changes(store, "catalog")
+    assert len(lines) == 3
+    first = feeds.app(store, {"t": {"catalog"}})
+    body = call(first, f"/feeds/v1/catalog/snapshot?as_of={lines[0]['recorded_at']}")[1]
+    line, trailer = body
+    assert line == lines[0]
+    # The trailer names the last line of any feed at that time, and a reader
+    # going on from it gets what came after.
+    assert int(lines[0]["cursor"]) <= int(trailer["cursor"]) < int(lines[1]["cursor"])
+    assert feeds.changes(store, "catalog", trailer["cursor"]) == lines[1:]
+    assert line["record"]["attributes"]["criticality"]["value"] is None
+
+
+def call(app, url, token="t", method="GET"):
+    path, _, query = url.partition("?")
+    environ = {"REQUEST_METHOD": method, "PATH_INFO": path, "QUERY_STRING": query}
+    environ["wsgi.input"] = io.BytesIO()
+    if token:
+        environ["HTTP_AUTHORIZATION"] = f"Bearer {token}"
+    got = {}
+    body = b"".join(app(environ, lambda status, headers: got.update(status=status)))
+    if not got["status"].startswith("200"):
+        return int(got["status"][:3]), body
+    return 200, [json.loads(x) for x in body.splitlines()]
+
+
+def test_a_reader_gets_the_feeds_it_was_granted_and_no_others(store, opa):  # noqa: F811
+    story(store, opa)
+    app = feeds.app(store, {"pallas": {"catalog", "inventory-changes"}, "aletheia": {"findings"}})
+    status, lines = call(app, "/feeds/v1/catalog/snapshot", "pallas")
+    assert status == 200 and lines == feeds.snapshot(store, "catalog")
+    after = lines[-1]["cursor"]
+    assert call(app, f"/feeds/v1/findings/changes?after={after}", "aletheia") == (200, [])
+    assert call(app, "/feeds/v1/findings/changes?after=0", "aletheia")[1] == feeds.changes(
+        store, "findings"
+    )
+    assert call(app, "/feeds/v1/findings/snapshot", "pallas")[0] == 403
+    assert call(app, "/feeds/v1/catalog/snapshot", "nobody")[0] == 401
+    assert call(app, "/feeds/v1/catalog/snapshot", None)[0] == 401
+    assert call(app, "/feeds/v1/control-results/snapshot", "pallas")[0] == 404
+    assert call(app, "/feeds/v1/catalog/changes?after=x", "pallas")[0] == 400
+    assert call(app, "/feeds/v1/catalog/changes?since=1", "pallas")[0] == 400
+    assert call(app, "/feeds/v1/catalog/snapshot", "pallas", method="POST")[0] == 405
+
+
+def test_a_published_line_cannot_be_changed(store, opa):  # noqa: F811
+    story(store, opa)
+    for sql in ("UPDATE feed_log SET op = 'retire'", "DELETE FROM feed_log"):
+        with pytest.raises(Exception, match="append"), store.conn.transaction():
+            store.conn.execute(sql)
+
+
+def test_tokens_are_read_from_the_environment(monkeypatch):
+    monkeypatch.setenv("NOMOS_FEED_TOKENS", "a=catalog,inventory-changes; b=findings")
+    assert feeds.tokens_from_env() == {"a": {"catalog", "inventory-changes"}, "b": {"findings"}}

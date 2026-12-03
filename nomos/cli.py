@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 
-from nomos import reconcile, rules, systems
+from nomos import feeds, reconcile, rules, systems
 from nomos.store import Store
 
 
@@ -38,6 +39,12 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("results", help="every norm's current result for every item")
     f = sub.add_parser("findings", help="list findings")
     f.add_argument("--all", action="store_true", help="resolved ones too")
+    fd = sub.add_parser("feed", help="print a feed's snapshot, or its changes after a cursor")
+    fd.add_argument("name", choices=feeds.FEEDS)
+    fd.add_argument("--after", help="a cursor; without it, the snapshot")
+    sv = sub.add_parser("serve-feeds", help="serve the feeds over HTTP")
+    sv.add_argument("--host", default="127.0.0.1")
+    sv.add_argument("--port", type=int, default=8480)
     args = ap.parse_args(argv)
 
     dsn = os.environ.get("NOMOS_DATABASE_URL")
@@ -112,6 +119,23 @@ def main(argv: list[str] | None = None) -> int:
             print(f"   opened {f['opened_at']:%Y-%m-%d %H:%M} because {f['why_opened']}")
             if f["state"] == "resolved":
                 print(f"   resolved {f['resolved_at']:%Y-%m-%d %H:%M}: {f['why_resolved']}")
+    elif args.cmd == "feed":
+        lines = (
+            feeds.changes(store, args.name, args.after)
+            if args.after
+            else feeds.snapshot(store, args.name)
+        )
+        for line in lines:
+            print(json.dumps(line, sort_keys=True))
+    elif args.cmd == "serve-feeds":
+        from wsgiref.simple_server import make_server
+
+        tokens = feeds.tokens_from_env()
+        if not tokens:
+            print("NOMOS_FEED_TOKENS names no reader; nothing would be allowed to read")
+            return 1
+        print(f"serving {', '.join(feeds.FEEDS)} on http://{args.host}:{args.port}/feeds/v1/")
+        make_server(args.host, args.port, feeds.app(store, tokens)).serve_forever()
     return 0
 
 
