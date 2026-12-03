@@ -1,0 +1,6 @@
+{"type": "header", "feed": "acknowledgements", "schema": 1, "kind": "snapshot", "cursor": "7", "as_of": "2026-12-03", "generated_at": "2026-12-03T18:57:27.570690+00:00"}
+{"type": "record", "person": {"email": "anton@example.org", "person": null}, "document_id": "doc_pol_access_policy", "required_version": 1, "required_since": "2026-12-03", "met": false, "met_since": null}
+{"type": "record", "person": {"email": "dana@example.org", "person": null}, "document_id": "doc_pol_access_policy", "required_version": 1, "required_since": "2026-12-03", "met": true, "met_since": "2026-12-03"}
+{"type": "record", "person": {"email": "lee@example.org", "person": null}, "document_id": "doc_pol_access_policy", "required_version": 1, "required_since": "2026-12-03", "met": false, "met_since": null}
+{"type": "record", "person": {"email": "olga@example.org", "person": null}, "document_id": "doc_pol_access_policy", "required_version": 1, "required_since": "2026-12-03", "met": false, "met_since": null}
+{"type": "end", "cursor": "7", "count": 4, "more": false}

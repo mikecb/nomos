@@ -1,0 +1,150 @@
+from __future__ import annotations
+
+import json
+from datetime import timedelta
+from pathlib import Path
+
+from nomos import reconcile, rules, systems, tools
+from nomos.collect import pallas
+from tests.test_auth import AUD, issuer, principal  # noqa: F401
+from tests.test_controls import snapshot
+from tests.test_rules import opa  # noqa: F401
+from tests.test_systems import REPO, G, estate, thing
+
+# Printed by a running Pallas (`pallas feed acknowledgements`, Pallas
+# 440514a): one policy, four people in its audience, dana has accepted it.
+ACKS = Path(__file__).parent / "data" / "pallas_acknowledgements.ndjson"
+NORMS = Path(__file__).parents[1] / "norms" / "people"
+DOC = "doc_pol_access_policy"
+
+
+def acks(store):
+    return pallas.collect(store, pallas.file_fetch(str(ACKS)), "acknowledgements")
+
+
+def use(store, issuer, email, tool, **args):  # noqa: F811
+    p = principal(store, issuer, email=email)
+    try:
+        return tools.call(store, p, tool, args)
+    except tools.ToolError as e:
+        return e.payload()
+
+
+def test_pallas_s_own_snapshot_is_read(store):
+    stats, reading = acks(store)
+    assert (reading.records, reading.skipped, reading.cursor) == (4, [], "7")
+    items = store.select_items(pallas.GRAPH, pallas.ACK)
+    assert len(items) == 4
+    facts = store.attributes([i[0] for i in items], ["met", "document", "required_version"])
+    met = sorted(json.loads(f["met"][0][0]) for f in facts.values())
+    assert met == [False, False, False, True]
+    assert {json.loads(f["document"][0][0]) for f in facts.values()} == {DOC}
+    # Nothing about a person beyond the requirement and whether it is met.
+    preds = {
+        r[0]
+        for r in store.conn.execute(
+            "SELECT DISTINCT dp.name FROM fact_current f JOIN dict_predicate dp ON dp.id = f.p "
+            "WHERE f.g = %s",
+            (store.graph(pallas.GRAPH),),
+        )
+    }
+    assert preds == {
+        "verified_email", "owned_by", "document", "required_version", "required_since",
+        "met", "met_since",
+    }  # fmt: skip
+
+
+def test_an_acknowledgement_is_its_person_s_and_links_to_the_directory(store):
+    store.collect(G, ["s1"], estate(thing("lee", "Person", verified_email="lee@example.org")))
+    acks(store)
+    reconcile.reconcile(store)
+    assert reconcile.view_item(store, G, "lee") == reconcile.view_item(
+        store, pallas.GRAPH, pallas.person_key("lee@example.org")
+    )
+
+
+def test_unaccepted_for_two_weeks_is_a_finding_for_that_person(store, issuer, opa):  # noqa: F811
+    rules.adopt(store, rules.load_norms(NORMS, opa), "olga")
+    acks(store)
+    reconcile.reconcile(store)
+    rules.evaluate(store, opa)
+    assert rules.findings(store) == []  # Pallas's reminders come first
+
+    # Required since 2026-12-03, and Nomos's clock starts on 2026-12-01. Read
+    # daily, as a reader of this feed should (Pallas's FEEDS 3.3): facts not
+    # re-read go stale, and stale facts are unknown, not deviating.
+    for _ in range(15):
+        store.clock.now += timedelta(days=1)
+        acks(store)
+    assert rules.evaluate(store, opa)["opened"] == 0  # thirteen days
+    for _ in range(2):
+        store.clock.now += timedelta(days=1)
+        acks(store)
+    rules.evaluate(store, opa)
+    opened = rules.findings(store)
+    assert len(opened) == 3 and {f["norm"] for f in opened} == {"nomos.norms.people.acknowledged"}
+
+    (mine,) = use(store, issuer, "lee@example.org", "list_my_actions")["findings_to_answer"]
+    assert "is not accepted" in json.dumps(mine)
+    # dana accepted; she has nothing to answer and cannot see lee's.
+    assert use(store, issuer, "dana@example.org", "list_my_actions")["findings_to_answer"] == []
+    hidden = use(store, issuer, "dana@example.org", "get_finding", finding=mine["id"])
+    assert hidden["error"] == "not_found"
+
+    # lee accepts: Pallas says so, and the finding closes at once.
+    lines = [json.loads(x) for x in ACKS.read_text().splitlines()]
+    for x in lines:
+        if x.get("person", {}).get("email") == "lee@example.org":
+            x |= {"met": True, "met_since": "2026-12-18"}
+    path = ACKS.parent / "_lee.ndjson"
+    try:
+        path.write_text("".join(json.dumps(x) + "\n" for x in lines))
+        pallas.collect(store, pallas.file_fetch(str(path)), "acknowledgements")
+    finally:
+        path.unlink()
+    rules.evaluate(store, opa)
+    assert len(rules.findings(store)) == 2
+
+
+def tiers_snapshot(tmp_path, version=1):
+    rows = [
+        {"type": "record", "tier": f"tier_{n}", "rank": n, "definition": f"Tier {n} means {n}.",
+         "rules": ["A system takes the highest tier any one line puts it in."],
+         "version": version, "effective_from": "2026-12-02", "since_cursor": "120"}
+        for n in (1, 2, 3)
+    ]  # fmt: skip
+    path = tmp_path / "tiers.ndjson"
+    path.write_text("".join(json.dumps(x) + "\n" for x in snapshot("criticality-tiers", *rows)))
+    return pallas.file_fetch(str(path))
+
+
+def test_tiers_are_worded_by_pallas_and_an_owner_asserts_against_a_version(
+    store,
+    tmp_path,
+    issuer,  # noqa: F811
+):
+    assert systems.tiers(store) == {}
+    pallas.collect(store, tiers_snapshot(tmp_path), "criticality-tiers")
+    worded = systems.tiers(store)
+    assert list(worded) == ["tier_1", "tier_2", "tier_3"]
+    assert worded["tier_1"]["definition"] == "Tier 1 means 1." and worded["tier_1"]["version"] == 1
+
+    store.collect(G, ["s1"], estate(thing("ana", "Person", verified_email="ana@example.org")))
+    reconcile.reconcile(store)
+    id_ = systems.propose(store, "shop", REPO, by="t", owner=store.item_id(G, "ana"))
+    actions = use(store, issuer, "ana@example.org", "list_my_actions")
+    assert actions["criticality_tiers"]["tier_2"]["untrusted_definition"] == "Tier 2 means 2."
+    w = {"idempotency_key": "c", "rationale": "it is ours"}
+    bad = use(store, issuer, "ana@example.org", "confirm_system", system=id_, criticality="gold",
+              **w)  # fmt: skip
+    assert (bad["error"], bad["field"]) == ("invalid_input", "criticality")
+    got = use(store, issuer, "ana@example.org", "confirm_system", system=id_, criticality="tier_2",
+              **w)  # fmt: skip
+    assert got["criticality"] == {"tier": "tier_2", "version": 1}
+    (s,) = systems.listing(store)
+    assert s["attributes"]["criticality"]["tier_version"] == 1
+
+    # Pallas rewords the tiers: the system keeps the version it was asserted against.
+    pallas.collect(store, tiers_snapshot(tmp_path, version=2), "criticality-tiers")
+    assert systems.tiers(store)["tier_2"]["version"] == 2
+    assert systems.listing(store)[0]["attributes"]["criticality"]["tier_version"] == 1

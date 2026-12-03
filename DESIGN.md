@@ -1,6 +1,6 @@
 # Nomos — Inventory and Configuration Monitoring Design
 
-Status: draft v0.12 · 2026-12-02 · see also [STACK.md](STACK.md) and
+Status: draft v0.13 · 2026-12-03 · see also [STACK.md](STACK.md) and
 [FEEDS.md](FEEDS.md)
 
 ## 1. Summary
@@ -529,7 +529,11 @@ feed says) and when the system is in the first criticality tier (which the catal
 says). The
 same open port ranks higher on the payments platform than on a test box,
 and the finding shows why. It is an ordering, not a price: what a deviation
-costs is Aletheia's to say, and Nomos does not read Aletheia to rank.
+costs is Aletheia's to say, and Nomos does not read Aletheia to rank any one
+finding. How far each reason raises a severity is a Nomos owner's decision.
+In time Aletheia may inform that decision, by saying what an outside
+obligation or a first-tier system tends to add to what a deviation costs;
+the rule stays fixed and visible, and the owner still sets it.
 
 Norms are versioned in the normative graphs with the same two clocks as
 facts. A change to a norm never rewrites history: findings under the old
@@ -1107,7 +1111,7 @@ All four domains are in the first version. This is the order they are built.
 | Legal entities | Pallas holds them and the link to each system; Nomos publishes the evidence (cloud organisation, billing account, tenant) |
 | Approving a binding | The control's owner in Pallas; Nomos refuses only what it cannot evaluate |
 | History | Everything for 13 months; then high-churn predicates daily; anything a finding or control result cites, and all else, for ever |
-| Severity | A base from the norm's owner, raised by a fixed rule for outside obligations and critical systems; never a price, and not read from Aletheia |
+| Severity | A base from the norm's owner, raised by a fixed rule for outside obligations and critical systems, whose amounts a Nomos owner sets; never a price. Aletheia may in time inform the amounts, never a single finding |
 | Change, HR and training products | Not chosen; each behind an interface with an adapter per product |
 | Who changes norms | People decide; agents propose, including baselines drawn from observation |
 | Response to findings | Inform and route, and Nomos may remediate within approved classes of action |
@@ -1177,8 +1181,10 @@ sought while Nomos is open source and non-commercial.
 7. **Enabling by scope.** When to let agents propose an action for a scope
    and that scope's owner permit it, and what record of runs should come
    first.
-8. **The severity rule.** How far an outside obligation and criticality each
-   raise a base severity, and who sets that.
+8. **The severity rule's amounts.** Who sets them is decided: a Nomos
+   owner (STACK 27). How far each reason raises a base is not; one step each
+   stands in until it is. Aletheia is expected to inform the amounts in
+   time (7.2).
 9. **Unconfirmed systems.** How long a candidate system may wait for an owner
    before it is escalated, and to whom when no likely owner can be found.
 10. **Aletheia's intake.** Its readers and its concept of an expected control

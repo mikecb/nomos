@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.18 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.19 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -801,9 +801,9 @@ scope it is in now; an item that has moved scope is read under the new one.
 10. **A bulk path for profiles** (13.4).
 11. **Kubernetes at scale.** One reader per cluster is simple; the number of
    clusters is not known.
-12. **The feeds** (18, 26): service identities in place of static tokens,
-    publication that does not recompute every record, a reader, and
-    Pallas's own specification of expected controls.
+12. **The feeds** (18, 26, 28): service identities in place of static
+    tokens, publication that does not recompute every record, and reading
+    Pallas's change logs rather than whole snapshots.
 13. **Routing beyond sending** (19, 20): a channel per owner, digests,
     answers from where a finding was sent, and remediating as a state.
 14. **Directories** (23, 24): a directory's own API where it is not SCIM,
@@ -812,7 +812,13 @@ scope it is in now; an item that has moved scope is read under the new one.
     `as_of` reads, and reads that do not work out the caller's whole scope
     on every call.
 16. **The severity rule's amounts** (27, DESIGN 16 item 8): one step per
-    reason is a default pending a decision, not a decided rule.
+    reason is a default pending a decision, not a decided rule. Aletheia is
+    expected to inform it in time.
+17. **People against systems** (28): a sub-control such as "everyone with
+    production access has accepted the access policy" needs the join from a
+    system to the people with access to it, and from them to their
+    acknowledgements. Neither is built, so an acknowledgement does not yet
+    count towards any system's control result.
 
 ## 15. The first slice, 2026-12-02
 
@@ -1640,3 +1646,100 @@ Short of the design, and known to be:
 - **`decide_proposal`** handles binding proposals only. Proposals for
   norms, owners and identity links do not exist yet.
 
+## 28. Pallas's feeds, as Pallas specifies them, 2026-12-03
+
+Pallas has written its FEEDS.md (draft v0.2, schema 1). Nomos's reader was
+written before it, against what Nomos's own FEEDS 8 assumed, and the two
+differed: Pallas frames a snapshot with a header line and an end line, not a
+trailer; names its fields differently (`system_id`,
+`sub_control.relevant_kinds`, the owner as `{email, person}`); gives dates,
+not timestamps; and serves `/feeds/<feed>/snapshot`. The reader is rewritten
+to Pallas's file, and reads all three feeds it publishes
+(`nomos/collect/pallas.py`).
+
+| Feed | Scope | Read as |
+|---|---|---|
+| `expected-controls` | `pallas:expected-controls` | ExpectedControl, one per system and sub-control, as before; now also `provisional` |
+| `acknowledgements` | `pallas:acknowledgements` | Acknowledgement, one per person and document, `owned_by` a Person keyed by Pallas's email |
+| `criticality-tiers` | `pallas:criticality-tiers` | CriticalityTier, one per tier |
+
+Each feed is its own scope, so reading one never closes another's facts. A
+snapshot is refused whole if its header or end line is missing, if it is of
+another feed or schema, or if it has fewer records than its end line counts.
+`nomos collect pallas --url` reads all three; `--file` reads one, and the
+file's header says which.
+
+**Dates.** Pallas gives `effective_from` and an exception's `until` as
+dates. A date starts at midnight UTC; as an `until`, it holds through that
+day. Nomos had been comparing them as timestamps, which a bare date breaks.
+
+**Relevant kinds.** Pallas sends `null` for "any kind", and calls the field
+advice: Nomos's kinds are Nomos's. Nomos owes a binding only on the kinds
+Pallas names, so `null` makes no kind owed and a sub-control with bindings
+can be conforms, not partial. Reading `null` as every kind would make
+nearly every system partial on every such sub-control.
+
+**Acknowledgements.** Only what DESIGN 6.7 allows is kept, and a test holds
+the reader to it: the document, the required version and since when,
+whether it is met and since when. The person is a Person item with
+Pallas's email as `verified_email`, so the identity rule on verified email
+links them to the directory's person, and the acknowledgement is owned by
+them. That makes a finding on it theirs: it is routed to them, they see it,
+and others do not (25).
+
+A norm, `nomos.norms.people.acknowledged` (severity low), deviates when a
+requirement has gone unmet for fourteen days from `required_since`, and
+conforms as soon as it is met. Pallas reminds people and tells their
+managers first, so a newly published policy does not send a Nomos notice to
+everyone in its audience on the same day.
+
+**Norms that need the date.** `persist` would have delayed closing as well as
+opening, and a recorded acceptance should close a finding at once. So a norm
+may now declare `today: true`, and only such a norm is shown the date as
+`input.today`. Because the date is part of its input, it alone is evaluated
+afresh each day; every other norm's input, and so its cache, is unchanged.
+
+**Tiers.** The wording of each tier is read from Pallas, closing FEEDS 9
+item 1. `nomos tiers` shows it. `list_my_actions` shows it beside systems
+waiting to be confirmed, and `confirm_system` now takes a `criticality`.
+When an owner asserts a tier, Nomos records the version of Pallas's wording
+they chose against as `tier_version`, which the catalog publishes. When the
+wording changes, a system keeps the version it was asserted against.
+
+**Tested against Pallas itself.** A local Pallas (440514a) was set up, a
+policy published to four people and accepted by one, and its
+`pallas feed acknowledgements` output saved as
+`tests/data/pallas_acknowledgements.ndjson`. Nomos's tests read that file.
+The other two feeds are not built in Pallas yet, so they are tested against
+records written from Pallas's FEEDS.md.
+
+**Tested:**
+- **Expected controls:** Pallas's record read; cut short, miscounted and the
+  wrong feed each refused, closing nothing; `null` kinds owe no binding;
+  dates, with an exception that ends today still holding.
+- **Acknowledgements:** Pallas's own snapshot read, with nothing kept beyond
+  the six facts; its person linked to the directory's by email; findings
+  opened after fourteen days, not thirteen, with the feed read daily;
+  each routed to its person, not visible to another; one closed at once
+  when Pallas says it was accepted.
+- **Tiers:** read, shown to an owner confirming a system, asserted against a
+  version, a bad tier refused, the version kept when Pallas rewords it.
+- **`today`:** a norm that does not declare it is not re-evaluated the next
+  day, and a malformed declaration is refused.
+
+Short of the design, and known to be:
+
+- **People against systems** (14, item 17): the join that would let an
+  acknowledgement count towards a system's control result is not built.
+- **Managers and control owners** may read a person's acknowledgement facts
+  under DESIGN 6.7; here only the person, the norm's owner and a Nomos
+  owner see them.
+- **Change logs** are not read; each feed is re-read whole, which Pallas's
+  FEEDS 3.3 says is enough for acknowledgements read daily. Facts not re-read
+  for two days go stale, and the norm's results with them.
+- **Asking owners to assert again** when a tier's wording changes is not
+  done; the version is only recorded.
+- **Pallas's `person` identifier** (Nomos's `per_` id, once Pallas has read
+  the catalog) is not used; Nomos matches on email alone.
+- **Pallas's own output differs from its file in one field:** its
+  acknowledgement records have no `since_cursor`. Nomos does not need it.

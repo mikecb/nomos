@@ -1,6 +1,6 @@
 # Nomos — Feeds
 
-Status: draft v0.7 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.8 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
 [STACK.md](STACK.md)
 
 This file specifies what Nomos publishes, so that readers can be written
@@ -180,7 +180,7 @@ confirmed are not published.
      "serves": {"value": null, "basis": "absent"},
      "customer_facing": {"value": true, "basis": "inferred",
                          "sources": ["aws"], "since": "2026-11-28T06:40:00Z"},
-     "criticality": {"value": "tier_1", "basis": "asserted",
+     "criticality": {"value": "tier_1", "basis": "asserted", "tier_version": 1,
                      "by": "owner@example.com", "since": "2026-11-20T15:02:11Z"},
      "contains_ai": {"value": false, "basis": "asserted",
                      "by": "owner@example.com", "since": "2026-11-20T15:02:11Z"}
@@ -212,7 +212,7 @@ Attributes:
 | `hosted_in` | Set of ISO 3166-1 alpha-2 codes |
 | `serves` | Set of ISO 3166-1 alpha-2 codes |
 | `customer_facing` | Boolean |
-| `criticality` | One of `tier_1`, `tier_2`, `tier_3`; `tier_1` is the most critical. What each tier means is defined by Pallas's governance function, not here: Nomos publishes the tier an owner chose against those definitions |
+| `criticality` | One of `tier_1`, `tier_2`, `tier_3`; `tier_1` is the most critical. What each tier means is defined by Pallas's governance function, not here: Nomos publishes the tier an owner chose against those definitions, and `tier_version`, the version of Pallas's wording they chose against, where Nomos had read it |
 | `contains_ai` | Boolean. Whether the system contains or is an AI system, and nothing more: its role and class under the EU AI Act are legal judgements, held in Pallas |
 
 Basis:
@@ -419,50 +419,45 @@ OCSF export it is a separate representation, outside the convention.
 
 ## 8. What Nomos reads
 
-Nomos reads two feeds from Pallas, in the same shape: expected controls and
-acknowledgements. Pallas specifies them in its own FEEDS.md, to be written
-with its first endpoint; until then this is what Nomos's readers assume,
-taken from Pallas's design.
+Nomos reads three feeds from Pallas, which Pallas specifies in its own
+[FEEDS.md](https://github.com/mikecb/pallas/blob/main/FEEDS.md) (draft v0.2,
+schema 1). That file is what the reader is written against; this section
+says only what Nomos does with each. STACK 28 has the detail.
 
-**How Nomos reads.** As the convention asks of any reader. One adapter per
-feed, the only code that knows Pallas's record format. It pulls by cursor on
-its own schedule and keeps what it read as a cache of someone else's record,
-marked with the cursor it came from: never edited, and dropped and re-read
-from a snapshot if in doubt. For each difference it raises an event inside
-Nomos, which is what re-evaluates a binding or opens a proposal. In Nomos's
-terms the adapter is a collector and Pallas is a source: what it reads lands
-in Pallas's own graph, with a run and coverage like any other (STACK 5).
+**How Nomos reads.** One adapter, `nomos/collect/pallas.py`, the only code
+that knows Pallas's record format. It reads each feed's snapshot whole and
+keeps it as a cache of Pallas's record, in Pallas's own graph, with a run
+and coverage like any other source (STACK 5). A snapshot without its header
+or end line, of another feed, in another schema, or with fewer records than
+its end line counts is refused, and nothing is read from it, because reading
+it would close everything it lost. The change logs are not read yet.
 
-**Expected controls.** One record per system and sub-control:
+| Feed | Read as | Used for |
+|---|---|---|
+| `expected-controls` | one ExpectedControl item per system and sub-control | bindings and control results (4); the severity rule (5) |
+| `acknowledgements` | one Acknowledgement item per person and document, owned by that person | the norm `people.acknowledged`, and through it any sub-control bound to it |
+| `criticality-tiers` | one CriticalityTier item per tier | the wording shown to an owner choosing a tier, and the `tier_version` the catalog publishes |
 
-| Needed | For |
-|---|---|
-| system | Nomos's own `sys_` identifier, as read from the catalog |
-| sub-control identifier, statement, type | binding; display |
-| common control identifier and name | display; grouping |
-| the kinds of system the sub-control is relevant to, if it names any | deciding where a binding is owed |
-| binding: outside obligation, company policy, or both | the severity rule |
-| effective from | not evaluating before it applies |
-| exception identifier and end date, or null | marking the result and the finding |
-| the sub-control's owner | routing the approval of a binding |
+**Expected controls.** Of each record Nomos keeps the system, the
+sub-control's identifier, statement, type, owner and relevant kinds, the
+common control, `basis`, `effective_from`, `provisional`, and the exception's
+identifier and end date. Provenance and the exception's wording are not
+kept. `relevant_kinds` of `null` names no kind, and Nomos then owes a
+binding on none: partial is judged only on kinds Pallas names. Dates are
+whole days in UTC; an exception holds through the day it runs until.
 
-A snapshot is read only whole: one without its trailer, or with fewer
-lines than the trailer counts, is refused and nothing is read from it,
-because reading it would close every expectation it lost.
-
-**Acknowledgements.** Pallas describes this feed as who is required to have
-accepted what, and whether they have. That is already the narrow shape
-DESIGN 6.7 allows, and Nomos keeps no more of it: per person and required
-document, whether the current version is accepted and since when. Pallas
-names the person from its own organisation model; Nomos matches them to its
-own person by verified email (2.4).
+**Acknowledgements.** Of each record, only what DESIGN 6.7 allows: the
+document, the required version and since when, whether it is met and since
+when. The person is matched to Nomos's own by verified email, through the
+identity rule on it. Pallas reminds people and tells their managers; Nomos's
+norm deviates only once a requirement has gone unmet for fourteen days, and
+conforms as soon as it is met.
 
 ## 9. Open
 
-1. **Where tier definitions are read from.** Pallas's governance function
-   defines the three tiers. Nomos has to show those definitions to an owner
-   at the moment they assert one. Until a Pallas feed carries them they are
-   configuration in Nomos, copied by hand, which can drift.
+1. **Where tier definitions are read from.** Settled: Pallas's
+   criticality-tiers feed (8). Nomos records the version an owner asserted
+   against, and does not yet ask owners to assert again when it rises.
 2. **Email as the join.** Matching people between siblings rests on verified
    primary email the first time. A person with different primary addresses
    in different directories needs the identity rules to have linked them
