@@ -352,8 +352,8 @@ def _cursor(text: str) -> int:
 
 
 def tokens_from_env() -> dict[str, set[str]]:
-    """NOMOS_FEED_TOKENS is `token=feed,feed;token=feed`. A stand-in for the
-    service identities of FEEDS 2.3: a reader is granted one feed at a time."""
+    """NOMOS_FEED_TOKENS is `token=feed,feed;token=feed`. Static tokens, for
+    development only: in use, readers are service identities (auth.feed_readers)."""
     out: dict[str, set[str]] = {}
     for part in filter(None, os.environ.get("NOMOS_FEED_TOKENS", "").split(";")):
         token, _, names = part.partition("=")
@@ -361,9 +361,17 @@ def tokens_from_env() -> dict[str, set[str]]:
     return out
 
 
-def app(store: Store, tokens: dict[str, set[str]]):
+def app(store: Store, readers):
     """A WSGI application serving the two endpoints of every feed, and
-    nothing else. It accepts no writes."""
+    nothing else. It accepts no writes.
+
+    `readers` decides what a bearer token may read: a callable from token to
+    the set of feeds it may read, or None for a token it does not accept
+    (`nomos.auth.feed_readers`); or, for development, a dict of static
+    tokens to feeds."""
+    if isinstance(readers, dict):
+        static = readers
+        readers = static.get
 
     def respond(start, status, body=b"", kind="text/plain"):
         start(status, [("Content-Type", kind), ("Content-Length", str(len(body)))])
@@ -377,11 +385,12 @@ def app(store: Store, tokens: dict[str, set[str]]):
             return respond(start, "404 Not Found")
         _, _, feed, what = parts
         scheme, _, token = environ.get("HTTP_AUTHORIZATION", "").partition(" ")
-        if scheme != "Bearer" or token not in tokens:
+        granted = readers(token) if scheme == "Bearer" and token else None
+        if granted is None:
             return respond(start, "401 Unauthorized")
         if feed not in FEEDS or what not in ("snapshot", "changes"):
             return respond(start, "404 Not Found")
-        if feed not in tokens[token]:
+        if feed not in granted:
             return respond(start, "403 Forbidden")
         query = parse_qs(environ.get("QUERY_STRING", ""))
         allowed = {"as_of"} if what == "snapshot" else {"after"}

@@ -6,6 +6,7 @@ requires-python = ">=3.12"
 dependencies = [
     "numpy>=2.0",
     "psycopg[binary]>=3.2",
+    "pyjwt[crypto]>=2.9",
 ]
 
 [project.scripts]

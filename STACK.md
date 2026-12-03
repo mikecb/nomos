@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.11 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.12 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -959,8 +959,9 @@ Short of the design, and known to be:
 - **An owner can be any record.** Nothing checks that it is a person or a
   team, or that they are still active. With no directory read there are no
   people yet; the owner used above is a GitHub account.
-- **Confirmation records a name and checks nothing.** There is no sign-in,
-  so nothing holds the confirmer to being the owner (section 10).
+- **Confirmation records a name and checks nothing.** Sign-in exists now
+  (section 21), but confirming a system does not use it yet, so nothing
+  holds the confirmer to being the owner.
 - **Suggestion is a stand-in for the agent of DESIGN 6.5**: one candidate
   per repository, from the one piece of evidence a code host gives.
 - **Membership is recomputed whole** for every confirmed system at every
@@ -1020,10 +1021,9 @@ Short of FEEDS.md, and known to be:
 
 - **`control-results` is not built**, and answers 404. It needs the
   expected controls Pallas publishes and the bindings from them to norms.
-- **Authentication is a static bearer token** per reader, from the
-  environment, granted feed by feed. FEEDS 2.3 asks for service identities
-  from the identity provider. There is no TLS; it belongs behind something
-  that provides it.
+- **Readers are service identities now** (section 21); static tokens
+  remain for development only. There is no TLS; it belongs behind
+  something that provides it.
 - **Effective severity equals base severity.** Raising a finding for what
   it touches needs the expected controls too. `sub_controls` is empty.
 - **`group` and `remediation` are always null** (waivers came in section
@@ -1145,14 +1145,85 @@ owner's name, which is for its owner to do.
 
 Short of the design, and known to be:
 
-- **No sign-in.** Who answers is the record named, as with systems
-  (section 17). Anyone who can run the command can answer as anyone.
+- **Sign-in came in section 21**: who answers is now the person a token
+  names, not a record typed on the command line.
 - **Remediating is not a state yet.** It waits for the actuator.
-- **Answers come only through the command line**, not from the channel a
-  finding was sent on: replying to an issue does nothing.
+- **Answers come through the command line and the HTTP API** (section 21),
+  not from the channel a finding was sent on: replying to an issue does
+  nothing.
 - **An accepted dispute changes nothing by itself.** The norm's owner is
   expected to change or retire the norm, and the finding resolves then.
 - **Escalation reads the path as it is now**, not as it was when the
   finding opened, and it is only as good as the ownership above the item.
 - **Waivers bound to a Pallas expected control** should be Pallas's
   exceptions, read from its feed; every waiver here is Nomos's own.
+
+## 21. Sign-in, 2026-12-03
+
+`nomos/auth.py` and `nomos/api.py` put section 10 into practice for
+answers and feeds. Nomos signs no one in: it accepts a bearer token from
+the identity provider and checks it.
+
+**The token.** Its signing keys are found from the issuer's discovery
+document, which must name the same issuer, and fetched again once when a
+token names a key not yet seen, so a turned key is picked up. Only
+asymmetric signatures are accepted: never a shared secret, never none.
+The issuer, the audience, the expiry and issue times, and a subject are
+required, with a minute's leeway for clocks.
+
+**The principal.** A token with a verified email is a **person**, matched
+to the Person in the view with that verified email: the key the identity
+rule already links people by, so a GitHub user and a directory account
+with one email are one person. A token with an `act` claim (RFC 8693) is
+an **agent** acting for the person it names, and records who the agent is.
+A token with neither is a **service**, known by its client. An email the
+provider has not verified names nobody. Two people with one email, before
+the reconciler has made them one, are refused rather than guessed between.
+
+**What each may do.** A person answers findings as section 20 allows; an
+agent may do the same for its person; a service may answer nothing.
+Approving a waiver is human only (DESIGN 10): it needs the norm's owner
+signed in themselves, without an agent, within ten minutes, by the token's
+`auth_time`. Feeds are read by services granted them by client, and a
+person's token reads no feed.
+
+**The ledger** keeps, with each answer, the issuer and subject of the
+token, the kind of principal, and the agent if there was one. It never
+keeps the token.
+
+**Over HTTP.** One WSGI application (`nomos serve`) serves the feeds and
+three answer endpoints: reading a finding's answers (its item's owner or
+its norm's owner only) and saying something to it. Errors are 401 for no
+good token, 403 for a principal who may not, 404, 405, 400 for a body that
+is not a JSON object, and 409 for an answer the finding's state does not
+allow. The command line answers with a token too (`NOMOS_TOKEN`); there
+is no longer a way to answer by naming someone.
+
+**Development.** With `NOMOS_ISSUER=file:PATH`, a key pair on disk is the
+issuer, and `nomos dev-token` signs tokens for anyone. Its tokens say so
+(`nomos-dev`). It is what the tests use, and is not for anything else.
+
+**Tested** with the development issuer: a good token, the wrong audience,
+an expired token, a token signed by another key under our issuer's name,
+unsigned and shared-secret tokens, rubbish; discovery naming another
+issuer; a key not yet published, then published; a person found by email
+in any case, an unverified email, an unknown email; an agent acknowledging
+for its person and refused an approval; a stale sign-in refused an
+approval and a fresh one allowed; a service refused an answer; every HTTP
+status above; a feed read by its granted service and refused to another
+service and to a person. Run by hand against `nomos serve` too.
+
+Short of section 10, and known to be:
+
+- **Systems are still confirmed by name.** Confirming, amending and
+  retiring a system, adopting norms and naming a norm's owner do not yet
+  take a principal. Adopting norms and setting up sources are human only
+  in DESIGN 10, and should be next.
+- **Reads are not limited by ownership** beyond a finding's answers. What a
+  principal may read in general (section 10's paths) is not built.
+- **One issuer.** A second provider, or a separate one for services, is
+  not supported.
+- **The person is matched by scanning** verified emails in the view; fine
+  for now, an index later.
+- **No web view**, so a fresh sign-in means getting a new token by other
+  means.

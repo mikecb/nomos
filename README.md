@@ -38,6 +38,8 @@ Building has started. What exists:
   its system and account where need be, and closed when they resolve.
 - `nomos/answers.py`: owners acknowledge, dispute or ask for a waiver; norm
   owners decide; waivers lapse; unanswered findings go up the ownership path.
+- `nomos/auth.py`, `nomos/api.py`: sign-in by the identity provider's
+  tokens; answers and feeds over HTTP, each limited to who may.
 - `nomos/feeds.py`: three of the feeds of FEEDS.md (`catalog`, `findings`,
   system events), as an append-only log read by snapshot and by cursor.
 
@@ -45,10 +47,10 @@ Runs at full design size are written up in STACK 13, with the raw results
 in `docs/loadtest/`. The slice from GitHub to findings is STACK 15, with
 what it leaves out; the reconciler is STACK 16, ownership and systems STACK 17,
 the feeds STACK 18, routing STACK 19,
-answers STACK 20.
+answers STACK 20, sign-in STACK 21.
 
-Not yet: the `control-results` feed, the other collectors, sign-in, tools,
-agents, the actuator.
+Not yet: the `control-results` feed, the other collectors, sign-in for
+systems and norms, tools, agents, the actuator.
 
 ## Running it
 
@@ -82,13 +84,13 @@ uv run nomos route --channel github-issues --repo OWNER/REPOSITORY
 uv run nomos routing
 ```
 
-Answering a finding, as its owner and as the norm's owner:
+Answering a finding takes a token from the identity provider. Without one,
+a development issuer on disk stands in:
 
 ```bash
+export NOMOS_ISSUER=file:.nomos/dev-issuer.pem NOMOS_AUDIENCE=nomos
 uv run nomos norm-owner nomos.norms.github.actions_pinned GRAPH KEY --by YOUR-NAME
-uv run nomos answer 38 acknowledge --as GRAPH KEY
-uv run nomos answer 38 waive --as GRAPH KEY --why WHY --instead WHAT --until 2027-03-01
-uv run nomos answer 38 approve --as GRAPH NORM-OWNER-KEY
+NOMOS_TOKEN=$(uv run nomos dev-token --email YOU@EXAMPLE.ORG) uv run nomos answer 38 acknowledge
 ```
 
 What Nomos publishes, printed and served:
@@ -96,7 +98,7 @@ What Nomos publishes, printed and served:
 ```bash
 uv run nomos feed catalog
 uv run nomos feed findings --after 0
-NOMOS_FEED_TOKENS='SECRET=catalog,findings' uv run nomos serve-feeds
+NOMOS_FEED_READERS='pallas=catalog' uv run nomos serve
 ```
 
 The load test, at one hundredth of full size:

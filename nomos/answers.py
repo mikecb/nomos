@@ -8,8 +8,9 @@ waived finding is still a finding: it stays in every count and feed, marked
 as waived, and lapses back to open on its own.
 
 Everything said is kept in `finding_answer`, which is append-only, and a
-finding's answered state is worked out from it in order. Who someone is
-rests on the record they name, as with systems: there is no sign-in yet.
+finding's answered state is worked out from it in order. Who is answering
+is a person in the view, found from their sign-in (`nomos.auth`); each
+line keeps how they signed in.
 """
 
 from __future__ import annotations
@@ -35,7 +36,11 @@ def _view(store: Store, record: int) -> int:
     return row[0]
 
 
-def _person(store: Store, record: int) -> int:
+class NotAllowed(ValueError):
+    """The person is not the one who may say this."""
+
+
+def person_of(store: Store, record: int) -> int:
     """The view item a record stands for, followed to the person behind it."""
     sight = graph.Sight(store, store.clock())
     return graph.person_behind(store, sight, _view(store, record))[0]
@@ -56,7 +61,7 @@ def set_norm_owner(store: Store, name: str, owner: int, by: str) -> None:
 def norm_owner(store: Store, name: str) -> int | None:
     """The person (or team) who owns a norm, as a view item."""
     row = store.conn.execute("SELECT owner FROM norm_owner WHERE name = %s", (name,)).fetchone()
-    return _person(store, row[0]) if row else None
+    return person_of(store, row[0]) if row else None
 
 
 def item_owner(store: Store, finding: int) -> int | None:
@@ -135,7 +140,9 @@ def standing(store: Store, findings: list[int]) -> dict[int, dict]:
 # -- saying something ----------------------------------------------------------------
 
 
-def _say(store: Store, finding: int, kind: str, by: int | None, **detail) -> int:
+def _say(store: Store, finding: int, kind: str, by: int | None, via: dict | None, **detail) -> int:
+    if via:
+        detail["via"] = via
     seq = store.conn.execute(
         "INSERT INTO finding_answer (finding, at, kind, by_item, detail) "
         "VALUES (%s, %s, %s, %s, %s) RETURNING seq",
@@ -155,22 +162,23 @@ def _open(store: Store, finding: int) -> tuple[dict, dict]:
 
 
 def _as_owner(store: Store, finding: int, by: int) -> int:
-    who = _person(store, by)
-    if who != item_owner(store, finding):
-        raise ValueError("only the owner of the item can answer this finding")
-    return who
+    if by != item_owner(store, finding):
+        raise NotAllowed("only the owner of the item can answer this finding")
+    return by
 
 
-def acknowledge(store: Store, finding: int, by: int, note: str | None = None) -> None:
+def acknowledge(
+    store: Store, finding: int, by: int, note: str | None = None, via: dict | None = None
+) -> None:
     """The owner has seen it and means to fix it. Stops it being reported upward."""
     _, s = _open(store, finding)
     who = _as_owner(store, finding, by)
     if s["state"] != "open":
         raise ValueError(f"finding {finding} is already {s['state']}")
-    _say(store, finding, "acknowledged", who, **({"note": note} if note else {}))
+    _say(store, finding, "acknowledged", who, via, **({"note": note} if note else {}))
 
 
-def dispute(store: Store, finding: int, by: int, why: str) -> None:
+def dispute(store: Store, finding: int, by: int, why: str, via: dict | None = None) -> None:
     """The owner says the norm is wrong for this item. It goes to the norm's owner."""
     f, s = _open(store, finding)
     who = _as_owner(store, finding, by)
@@ -178,11 +186,17 @@ def dispute(store: Store, finding: int, by: int, why: str) -> None:
         raise ValueError("a dispute says why")
     if s["dispute"]:
         raise ValueError("a dispute of this finding is already waiting for an answer")
-    _say(store, finding, "disputed", who, why=why)
+    _say(store, finding, "disputed", who, via, why=why)
 
 
 def request_waiver(
-    store: Store, finding: int, by: int, why: str, instead: str, until: datetime
+    store: Store,
+    finding: int,
+    by: int,
+    why: str,
+    instead: str,
+    until: datetime,
+    via: dict | None = None,
 ) -> None:
     """The owner asks for the finding to be accepted for a while."""
     _, s = _open(store, finding)
@@ -194,28 +208,53 @@ def request_waiver(
         raise ValueError(f"a waiver ends, in the future and within {LONGEST_WAIVER.days} days")
     if s["request"] or s["waiver"]:
         raise ValueError("this finding already has a waiver, or a request for one")
-    _say(store, finding, "waiver_requested", who, why=why, instead=instead, until=until.isoformat())
+    _say(
+        store,
+        finding,
+        "waiver_requested",
+        who,
+        via,
+        why=why,
+        instead=instead,
+        until=until.isoformat(),
+    )
 
 
 def _as_norm_owner(store: Store, f: dict, by: int) -> int:
-    who = _person(store, by)
-    if who != norm_owner(store, f["norm"]):
-        raise ValueError("only the owner of the norm can decide this")
-    return who
+    if by != norm_owner(store, f["norm"]):
+        raise NotAllowed("only the owner of the norm can decide this")
+    return by
 
 
-def decide_waiver(store: Store, finding: int, by: int, approve: bool, note: str | None = None):
+def decide_waiver(
+    store: Store,
+    finding: int,
+    by: int,
+    approve: bool,
+    note: str | None = None,
+    via: dict | None = None,
+):
     f, s = _open(store, finding)
     who = _as_norm_owner(store, f, by)
     if not s["request"]:
         raise ValueError("no waiver of this finding is waiting for a decision")
     if approve and who == s["request"]["by"]:
-        raise ValueError("a waiver is never approved by whoever asked for it")
+        raise NotAllowed("a waiver is never approved by whoever asked for it")
     kind = "waiver_approved" if approve else "waiver_refused"
-    _say(store, finding, kind, who, request=s["request"]["seq"], **({"note": note} if note else {}))
+    _say(
+        store,
+        finding,
+        kind,
+        who,
+        via,
+        request=s["request"]["seq"],
+        **({"note": note} if note else {}),
+    )
 
 
-def answer_dispute(store: Store, finding: int, by: int, upheld: bool, note: str) -> None:
+def answer_dispute(
+    store: Store, finding: int, by: int, upheld: bool, note: str, via: dict | None = None
+) -> None:
     """Upheld: the norm stands and so does the finding. Accepted: the norm's
     owner agrees, and will change the norm; the finding stands until they do."""
     f, s = _open(store, finding)
@@ -225,7 +264,7 @@ def answer_dispute(store: Store, finding: int, by: int, upheld: bool, note: str)
     if not note:
         raise ValueError("an answer to a dispute says why")
     kind = "dispute_upheld" if upheld else "dispute_accepted"
-    _say(store, finding, kind, who, dispute=s["dispute"]["seq"], note=note)
+    _say(store, finding, kind, who, via, dispute=s["dispute"]["seq"], note=note)
 
 
 def lapse(store: Store) -> int:

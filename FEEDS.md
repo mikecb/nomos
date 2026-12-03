@@ -19,7 +19,8 @@ freely until the first reader is written.
 Built, in `nomos/feeds.py` ([STACK.md](STACK.md) section 18): `catalog`,
 `findings`, and the system events of `inventory-changes`. Not built:
 `control-results`, which waits for Pallas's expected controls, and the
-other events of `inventory-changes`. Where what is built falls short of a
+other events of `inventory-changes`. Readers are service identities from the identity provider, granted
+feeds by client (STACK 21). Where what is built falls short of a
 section below, STACK 18 says so.
 
 ## 1. Feeds

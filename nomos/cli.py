@@ -6,9 +6,8 @@ import argparse
 import json
 import os
 import sys
-from datetime import UTC, datetime
 
-from nomos import answers, feeds, reconcile, route, rules, systems
+from nomos import answers, api, auth, feeds, reconcile, route, rules, systems
 from nomos.store import Store
 
 
@@ -45,17 +44,18 @@ def main(argv: list[str] | None = None) -> int:
     no.add_argument("graph")
     no.add_argument("key")
     no.add_argument("--by", required=True)
-    an = sub.add_parser("answer", help="answer a finding, as its owner or the norm's")
+    an = sub.add_parser("answer", help="answer a finding, signed in by a token")
     an.add_argument("finding", help="its number, or its fnd_ key")
-    an.add_argument(
-        "what",
-        choices=["acknowledge", "dispute", "waive", "approve", "refuse", "uphold", "accept"],
-    )
-    an.add_argument("--as", dest="as_", nargs=2, metavar=("GRAPH", "KEY"), required=True)
+    an.add_argument("what", choices=[*api.OWNER_SAYS, *api.NORM_OWNER_SAYS])
+    an.add_argument("--token-file", help="a file holding the token; else NOMOS_TOKEN")
     an.add_argument("--why", help="for a dispute or a waiver")
     an.add_argument("--instead", help="for a waiver: what is done instead")
     an.add_argument("--until", help="for a waiver: the date it ends, YYYY-MM-DD")
     an.add_argument("--note", help="for a decision or acknowledgement")
+    dt = sub.add_parser("dev-token", help="a token from the development issuer")
+    dt.add_argument("--email", help="the person it is for")
+    dt.add_argument("--client", help="for a service: its client")
+    dt.add_argument("--agent", help="an agent acting for the person")
     ro = sub.add_parser("route", help="send open findings to their owners; close resolved ones")
     ro.add_argument("--channel", choices=["print", "github-issues"], default="print")
     ro.add_argument("--repo", help="for github-issues: owner/repository to open issues in")
@@ -65,7 +65,7 @@ def main(argv: list[str] | None = None) -> int:
     fd = sub.add_parser("feed", help="print a feed's snapshot, or its changes after a cursor")
     fd.add_argument("name", choices=feeds.FEEDS)
     fd.add_argument("--after", help="a cursor; without it, the snapshot")
-    sv = sub.add_parser("serve-feeds", help="serve the feeds over HTTP")
+    sv = sub.add_parser("serve", aliases=["serve-feeds"], help="serve feeds and answers over HTTP")
     sv.add_argument("--host", default="127.0.0.1")
     sv.add_argument("--port", type=int, default=8480)
     args = ap.parse_args(argv)
@@ -154,27 +154,28 @@ def main(argv: list[str] | None = None) -> int:
             store, args.name, answers.record(store, args.graph, args.key), args.by
         )
     elif args.cmd == "answer":
-        finding = answers.finding_id(store, args.finding)
-        by = answers.record(store, *args.as_)
+        if args.token_file:
+            token = open(args.token_file).read().strip()
+        else:
+            token = os.environ.get("NOMOS_TOKEN", "")
+        body = {k: getattr(args, k) for k in ("why", "instead", "until", "note")}
         try:
-            if args.what == "acknowledge":
-                answers.acknowledge(store, finding, by, args.note)
-            elif args.what == "dispute":
-                answers.dispute(store, finding, by, args.why)
-            elif args.what == "waive":
-                if not args.until:
-                    print("a waiver needs --until")
-                    return 1
-                until = datetime.fromisoformat(args.until).replace(tzinfo=UTC)
-                answers.request_waiver(store, finding, by, args.why, args.instead, until)
-            elif args.what in ("approve", "refuse"):
-                answers.decide_waiver(store, finding, by, args.what == "approve", args.note)
-            else:
-                answers.answer_dispute(store, finding, by, args.what == "uphold", args.note)
-        except ValueError as e:
+            p = auth.authenticate(store, auth.Verifier.from_env(), f"Bearer {token}")
+            got = api.answer(store, p, answers.finding_id(store, args.finding), args.what, body)
+        except (auth.Unauthenticated, auth.Forbidden, ValueError) as e:
             print(e)
             return 1
-        print(f"#{finding} {answers.standing(store, [finding])[finding]['state']}")
+        print(f"{got['finding']} {got['state']}")
+    elif args.cmd == "dev-token":
+        issuer = os.environ.get("NOMOS_ISSUER", "")
+        if not issuer.startswith("file:") or not os.environ.get("NOMOS_AUDIENCE"):
+            print("dev-token needs NOMOS_ISSUER=file:PATH and NOMOS_AUDIENCE")
+            return 1
+        print(
+            auth.DevIssuer(issuer.removeprefix("file:")).token(
+                os.environ["NOMOS_AUDIENCE"], email=args.email, client=args.client, actor=args.agent
+            )
+        )
     elif args.cmd == "route":
         if args.channel == "github-issues" and not args.repo:
             print("--repo is needed for github-issues")
@@ -208,15 +209,19 @@ def main(argv: list[str] | None = None) -> int:
         )
         for line in lines:
             print(json.dumps(line, sort_keys=True))
-    elif args.cmd == "serve-feeds":
+    elif args.cmd in ("serve", "serve-feeds"):
         from wsgiref.simple_server import make_server
 
-        tokens = feeds.tokens_from_env()
-        if not tokens:
-            print("NOMOS_FEED_TOKENS names no reader; nothing would be allowed to read")
+        try:
+            verifier = auth.Verifier.from_env()
+        except auth.Unauthenticated as e:
+            print(e)
             return 1
-        print(f"serving {', '.join(feeds.FEEDS)} on http://{args.host}:{args.port}/feeds/v1/")
-        make_server(args.host, args.port, feeds.app(store, tokens)).serve_forever()
+        readers = feeds.tokens_from_env() or auth.feed_readers(
+            store, verifier, auth.readers_from_env()
+        )
+        print(f"serving feeds and answers on http://{args.host}:{args.port}/")
+        make_server(args.host, args.port, api.app(store, verifier, readers)).serve_forever()
     return 0
 
 
