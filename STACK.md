@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.27 · 2026-12-04 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.28 · 2026-12-04 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -2255,7 +2255,89 @@ Short of the design, and known to be:
 - **Groups are not expanded.** A grant to a group says nothing of who is
   in it, since no Google Workspace or Cloud Identity reader exists. A
   leaver who reaches a project only through a group is not found, and the
-  result does not say it may be incomplete.
+  result does not say it may be incomplete. (Both fixed in 37.)
 - **Conditions are not read.** A conditional grant is taken as held.
 - **Coarse uncovering**, as for AWS: one bucket's refused policy makes
   `public_to` unknown for every bucket in the project.
+
+## 37. Google Workspace, and leavers found through groups, 2026-12-04
+
+Section 36 left a hole: a grant to a group named nobody, so a leaver who
+reached a project only through a group was missed, and the result said
+"conforms". This closes it from both ends: a reader for who is in the
+groups, and a way for a source to say it cannot see that.
+
+**The reader** (`nomos/collect/workspace.py`) reads a Google Workspace
+account through the Admin SDK Directory API, into
+`observed/workspace/<name>`, one scope, every run full:
+
+- **People.** `verified_email` (the primary address), `name`, `title`,
+  `department`, `reports_to` from the `manager` relation where the manager
+  is in the account, and `active`: false if Workspace has suspended or
+  archived them.
+- **Groups.** A `Team` with `email` and `name`. Each member is `member_of`
+  it: people directly, groups within it as groups. A member that is the
+  whole account makes everyone a member. Members from outside the account
+  are only counted (`external_members`): Workspace cannot say whether they
+  still work wherever they do.
+- **Refusals.** A refused user list leaves everything about people unknown
+  and closes nothing. A refused group or member list leaves `member_of`
+  unknown for the whole account.
+
+`nomos collect workspace NAME [--file F] [--customer ID]` runs it, with
+google-auth and an administrator's read-only directory scopes.
+
+**Groups joined across sources.** A new identity rule, `team-by-email`,
+makes a Team one thing wherever its email is the same. GCP's groups are now
+Teams (they were `Group`, a class nothing else used).
+
+**The leaver norm follows groups.** `along` is now `["member_of",
+"^grants_to", "on"]`, so a path runs person → group → group … → grant →
+project, however deep the groups go. The SCIM directory reader now also
+says a group within a group is `member_of` it, as well as `part_of` it, so
+nested SCIM groups are followed the same way.
+
+**Saying what a source cannot see points at an item.** Coverage listed
+what a source cannot see about an item. It could not say "I cannot see who
+points at this", which is what GCP knows of a group it names. Now a scope
+may list `^verb` as uncovered. A path walked backwards along `verb` into an
+item has a gap if every recent record behind that item lists `^verb`
+(`Sight.cannot_see_inbound`). GCP puts the groups its policy names in a
+fourth scope per project, which lists `^member_of`. Only the groups: put
+in the project's own scope, it made the project itself and every grant
+look unseen, and every answer unknown. A group that a Workspace record is
+joined to is seen, because that record does not list it.
+
+**Tested:**
+
+- **Reading:** people and groups as facts; suspended and archived both
+  inactive; a manager outside the account not linked; nested groups; the
+  whole account as a member; an external member counted; a refused member
+  list and a refused user list each leaving what they hide unknown; a
+  recording read from a file; the command printing a refusal.
+- **End to end with GCP:** the Workspace group and GCP's are one item. A
+  person in a group within the group that holds Editor conforms, then
+  deviates once suspended, with the whole path in the finding. Two leavers
+  in a group that holds the whole account are both found.
+- **The blindness:** a project granting a role to a group nobody has read
+  is unknown. With `^member_of` taken out of GCP's groups scope, the same
+  test fails because the project conforms, which shows the test turns on
+  it.
+- **Managers:** someone suspended is stood in for by their Workspace
+  manager.
+
+Short of the design, and known to be:
+
+- **Never run against Google.** As for GCP.
+- **People who are only GCP's.** A `user:` in a policy that no directory
+  knows still leaves the project unknown (31), as it should; and so does a
+  group that only a SCIM directory knows, since SCIM groups carry no email
+  to join on.
+- **Coarse uncovering.** One refused member list makes membership unknown
+  for the whole account, so every leaver answer that walks `member_of`
+  becomes unknown until the next full read.
+- **Externals are not people.** A partner in a group with access to a
+  project is counted, not named, and no norm asks about them yet.
+- **`^verb` is new and used once.** No other reader declares it. A reader
+  that names things it cannot see into, and does not say so, will make
+  "no path" look known, as `active` could before 31.

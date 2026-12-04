@@ -48,6 +48,15 @@ class Sight:
         self.load([item])
         return any(predicate not in blind for blind in self._blind[item])
 
+    def cannot_see_inbound(self, item: int, predicate: str) -> bool:
+        """Every recent source record behind the item says it cannot see what
+        points at it along this predicate: `^member_of` uncovered, for a
+        group whose members its source does not read. Then that nothing
+        points at it is not known, whatever other sources say of others."""
+        self.load([item])
+        sighted = self._blind[item]
+        return bool(sighted) and all(f"^{predicate}" in blind for blind in sighted)
+
     def knows_inbound(self, predicate: str) -> bool:
         """Every source that has ever stated this predicate has been read
         recently and could see it. Only then is "nothing points here" known."""

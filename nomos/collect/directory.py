@@ -17,7 +17,8 @@ What a person is read as:
 - `github_login`: where the directory records one (name the attribute with
   `github_attribute`). It is what links a directory person to the GitHub
   user that GitHub's collector reads, by the identity rule of that name.
-- `member_of`: each group they are in. A group is a Team.
+- `member_of`: each group they are in. A group is a Team, and a group
+  within a group is `member_of` it (and `part_of` it) too.
 
 Nothing about a person beyond this is read. In particular nothing that
 FEEDS 2.5 keeps out of feeds is asked for.
@@ -192,9 +193,11 @@ def read(fetch: Fetch, name: str, github_attribute: str | None = None) -> Readin
             if m.get("value") in known and m.get("type", "User") == "User":
                 say(user_key(m["value"]), "Person", "directory_user", "member_of", gkey, True)
             elif m.get("type") == "Group":
-                # A group within a group is part of it.
+                # A group within a group is part of it, and its members are
+                # members of the outer group too, which `member_of` says.
                 inner = f"directory:{name}:group:{m['value']}"
                 say(inner, "Team", "directory_group", "part_of", gkey, True)
+                say(inner, "Team", "directory_group", "member_of", gkey, True)
     return out
 
 

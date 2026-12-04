@@ -44,12 +44,13 @@ def _main(argv: list[str] | None = None) -> int:
     sub.add_parser("init-db", help="create the tables")
     sub.add_parser("counts", help="row counts of the main tables")
     c = sub.add_parser("collect", help="read a source into its graph")
-    c.add_argument("source", choices=["github", "directory", "pallas", "aws", "gcp"])
+    c.add_argument("source", choices=["github", "directory", "pallas", "aws", "gcp", "workspace"])
     c.add_argument(
         "target",
         nargs="*",
         help="for github: owner/repository; for a directory: its name; for pallas with "
-        "--url: which feeds (all three if none); for gcp: project IDs",
+        "--url: which feeds (all three if none); for gcp: project IDs; for workspace: "
+        "a name for the account",
     )
     c.add_argument("--url", help="for pallas: its base URL (token in NOMOS_PALLAS_TOKEN)")
     c.add_argument("--profile", help="for aws: the credentials profile boto3 should use")
@@ -57,6 +58,9 @@ def _main(argv: list[str] | None = None) -> int:
     c.add_argument("--owner-label", default="owner", help="for gcp: the label that names an owner")
     c.add_argument(
         "--owner-domain", help="for gcp: the email domain that makes an owner label a person"
+    )
+    c.add_argument(
+        "--customer", default="my_customer", help="for workspace: the customer ID to read"
     )
     c.add_argument("--scim", help="for a directory: its SCIM base URL (token in NOMOS_SCIM_TOKEN)")
     c.add_argument(
@@ -216,6 +220,18 @@ def _main(argv: list[str] | None = None) -> int:
                 )
                 for call in reading.refused:
                     print(f"  refused: {call}")
+    elif args.cmd == "collect" and args.source == "workspace" and args.target:
+        from nomos.collect import workspace
+
+        fetch = workspace.file_fetch(args.file) if args.file else workspace.workspace_fetch()
+        for name in args.target:
+            stats, reading = workspace.collect(store, fetch, name, args.customer)
+            print(
+                f"{name}: {reading.people} people, {reading.groups} groups; "
+                f"{stats.opened} facts new, {stats.closed} closed"
+            )
+            for call in reading.refused:
+                print(f"  refused: {call}")
     elif args.cmd == "collect" and not args.target:
         print("name what to read", file=sys.stderr)
         return 2

@@ -8,7 +8,9 @@ need, and no more:
                     `user:` member is a person with that verified email,
                     whom the identity rule on verified email links to the
                     directory's; a service account is the account itself;
-                    a group is a group with that address. Anyone else
+                    a group is a Team with that `email`, which the identity
+                    rule on email links to the directory's group, whose
+                    members a directory reads and GCP does not. Anyone else
                     (`domain:`, `allUsers`, a deleted member) is kept as the
                     grant's `member` and names no item.
     service accounts each account, whether it is disabled, and its
@@ -26,9 +28,11 @@ need, and no more:
                     given: `ana` with `example.org` is ana@example.org. The
                     value is kept as `owner_label` either way.
 
-It asserts into `observed/gcp`, in three scopes per project, each read
+It asserts into `observed/gcp`, in four scopes per project, each read
 whole: the project and its IAM policy, its service accounts, its buckets,
-so that what is refused in one says nothing of the others. A call Google
+and the groups its policy names, so that what is refused in one says
+nothing of the others. The groups' scope says it cannot see who is in
+them (`^member_of`). A call Google
 refuses (403, which is also how a disabled API answers) leaves the
 predicates behind it uncovered, never guessed (DESIGN 7.4). A thing Google
 says is not there (404) is an answer.
@@ -58,6 +62,8 @@ BUCKET = ["uniform_access", "public_access_prevention", "public_to"]
 OWNER = ["owned_by", "owner_label"]
 OWNER_LABEL = "owner"
 
+_NAMED = {"storage", "admin"}
+READ_ONLY = ["https://www.googleapis.com/auth/cloud-platform.read-only"]
 _LABEL = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 
 
@@ -74,7 +80,7 @@ class Missing(Exception):
 Fetch = Callable[..., dict]
 
 
-def google_fetch(session=None) -> Fetch:
+def google_fetch(session=None, scopes: list[str] | None = None) -> Fetch:
     """Read with google-auth and the credentials it finds. `session` may be
     any object with `request(method, url, json=)` returning a response with
     `status_code` and `json()`, as the tests give. Not run against Google
@@ -83,15 +89,13 @@ def google_fetch(session=None) -> Fetch:
         import google.auth  # an optional dependency: `uv sync --extra gcp`
         from google.auth.transport.requests import AuthorizedSession
 
-        creds, _ = google.auth.default(
-            scopes=["https://www.googleapis.com/auth/cloud-platform.read-only"]
-        )
+        creds, _ = google.auth.default(scopes=scopes or READ_ONLY)
         session = AuthorizedSession(creds)
 
     def one(path, body, token):
         api, rest = path.split("/", 1)
-        # Cloud Storage's JSON API keeps its name in the path; the others do not.
-        url = f"https://{api}.googleapis.com/{path if api == 'storage' else rest}"
+        # Cloud Storage's and the Admin SDK's paths keep their API's name.
+        url = f"https://{api}.googleapis.com/{path if api in _NAMED else rest}"
         if token:
             url += ("&" if "?" in url else "?") + f"pageToken={quote(token)}"
         r = session.request("POST" if body is not None else "GET", url, json=body)
@@ -174,12 +178,17 @@ def owner_of(labels: dict | None, name: str, domain: str | None) -> tuple[str | 
 def read_project(
     fetch: Fetch, project: str, owner_label: str = OWNER_LABEL, owner_domain: str | None = None
 ) -> list[Reading]:
-    """The project and its IAM policy, its service accounts, its buckets, as
-    three readings, one per scope."""
+    """The project and its IAM policy, its service accounts, its buckets,
+    and the groups its policy names, as four readings, one per scope."""
     key = f"gcp:project:{project}"
     proj, iam, gcs = Reading(key), Reading(f"{key}/iam"), Reading(f"{key}/storage")
-    # Neither IAM nor a label says whether a person still works here.
+    # The groups its policy names, in a scope of their own, so that what
+    # GCP cannot see of them is said of them alone.
+    groups = Reading(f"{key}/groups")
+    # Neither IAM nor a label says whether a person still works here, and
+    # an IAM policy does not say who is in a group it names.
     proj.uncovered.add("active")
+    groups.uncovered.add("^member_of")
     gcs.uncovered.add("active")
 
     def say(out, subject, cls, typ, pred, value, is_item=False):
@@ -243,7 +252,7 @@ def read_project(
                 g("grants_to", f"gcp:service_account:{email}", is_item=True)
             elif kind == "group" and email:
                 group = f"gcp:group:{email}"
-                say(proj, group, "Group", "gcp_group", "email", email)
+                say(groups, group, "Team", "gcp_group", "email", email)
                 g("grants_to", group, is_item=True)
 
     accounts = get(iam, ACCOUNT + KEY + ["name"], f"iam/v1/projects/{project}/serviceAccounts")
@@ -310,7 +319,9 @@ def read_project(
                         public.add(f"{m} {bb['role']}")
         for who in sorted(public):
             bucket("public_to", who)
-    return [proj, iam, gcs]
+    if "role" in proj.uncovered:  # the policy was refused: no groups were read
+        groups.uncovered.add("email")
+    return [proj, iam, gcs, groups]
 
 
 def collect(

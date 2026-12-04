@@ -72,7 +72,8 @@ def test_people_and_groups_are_read(tmp_path):
     assert "verified_email" not in said(r, "directory:corp:user:old")
     assert said(r, "directory:corp:user:old")["active"] == [False]
     # A member the directory does not list as a user is left out; a group in a group is part of it.
-    assert said(r, "directory:corp:group:plat")["part_of"] == ["directory:corp:group:eng"]
+    plat = said(r, "directory:corp:group:plat")
+    assert plat["part_of"] == plat["member_of"] == ["directory:corp:group:eng"]
     assert (r.people, r.groups) == (3, 2)
 
 
