@@ -31,6 +31,13 @@ What it reads is what the first cloud norms need (norms/aws), and no more:
                     it on anything. A managed policy is a scope of its own,
                     `aws:policy:<arn>`, read again by each account that
                     attaches it.
+    trails          each CloudTrail trail that records the account, its own
+                    or its organisation's: whether it is logging, records
+                    every region, every management event, and the data
+                    events of which services whole (`records_data`: s3,
+                    lambda, dynamodb), in a scope of its own
+                    (`<account>/cloudtrail`). Usage reads these to know what
+                    the account's log could have shown (usage.py).
     owners          the owner tag of each IAM user and bucket (its name is
                     given; `owner` by default): an email there makes the
                     user or bucket owned by the person with that address,
@@ -38,8 +45,9 @@ What it reads is what the first cloud norms need (norms/aws), and no more:
                     directory's. Any other value is kept as `owner_tag` and
                     names nobody.
 
-It asserts into `observed/aws`, in three scopes per account, each read
-whole: the account's own settings, its IAM users, and its S3 buckets, so
+It asserts into `observed/aws`, in four scopes per account, each read
+whole: the account's own settings, its IAM users and roles, its S3
+buckets, and its trails, so
 that what is refused in one says nothing of the others. A call AWS
 refuses leaves the predicates behind it uncovered, never guessed
 (DESIGN 7.4), so a norm that needs them is unknown. A thing AWS says is not
@@ -59,6 +67,7 @@ import json
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from datetime import datetime
 from fnmatch import fnmatchcase
 from urllib.parse import unquote
 
@@ -88,6 +97,10 @@ ROLE = [
 ]  # fmt: skip
 GRANT = ["policy", "grants_to", "on", "member_type", "defined_by"]
 POLICY = ["policy_name", "allows", "allows_except"]
+TRAIL = [
+    "trail_name", "home_region", "multi_region", "organization_trail", "logging",
+    "records_management", "records_data",
+]  # fmt: skip
 # OIDC providers whose tokens a workload holds, not a person: GitHub
 # Actions, and an EKS cluster's service accounts. Others are named with
 # `--workload-issuer`.
@@ -560,7 +573,95 @@ def read_account(
             continue
         doc = policy_document(version.get("PolicyVersion", {}).get("Document"))
         describe(out, f"aws:policy:{arn}", "aws_managed_policy", p.get("PolicyName"), doc)
-    return [settings, iam, s3, *policies]
+    return [settings, iam, s3, read_trails(fetch, account, say), *policies]
+
+
+def data_recorded(selectors: dict) -> tuple[bool, list[str]]:
+    """(whether a trail records every management event, the services whose
+    data events it records whole: `s3`, `lambda`, `dynamodb`), from
+    GetEventSelectors. A selector that records only reads or only writes,
+    or only some buckets, functions or tables, records nothing whole."""
+    management, services = False, set()
+    for sel in selectors.get("EventSelectors") or []:
+        if sel.get("ReadWriteType", "All") != "All":
+            continue
+        if sel.get("IncludeManagementEvents", True) and not sel.get(
+            "ExcludeManagementEventSources"
+        ):
+            management = True
+        for res in sel.get("DataResources") or []:
+            service = _DATA_TYPES.get(res.get("Type"))
+            if service and any(v in _ALL_OF[service] for v in res.get("Values", [])):
+                services.add(service)
+    for sel in selectors.get("AdvancedEventSelectors") or []:
+        fields = {f.get("Field"): f for f in sel.get("FieldSelectors", [])}
+        category = (fields.pop("eventCategory", {}) or {}).get("Equals") or []
+        if category == ["Management"] and not fields:
+            management = True
+        elif category == ["Data"] and set(fields) == {"resources.type"}:
+            only = fields["resources.type"]
+            if set(only) == {"Field", "Equals"} and len(only["Equals"]) == 1:
+                service = _DATA_TYPES.get(only["Equals"][0])
+                if service:
+                    services.add(service)
+    return management, sorted(services)
+
+
+_DATA_TYPES = {
+    "AWS::S3::Object": "s3",
+    "AWS::Lambda::Function": "lambda",
+    "AWS::DynamoDB::Table": "dynamodb",
+}
+# The values of a basic data resource that mean every bucket, function or
+# table.
+_ALL_OF = {
+    "s3": {"arn:aws:s3", "arn:aws:s3:::"},
+    "lambda": {"arn:aws:lambda"},
+    "dynamodb": {"arn:aws:dynamodb"},
+}
+
+
+def read_trails(fetch: Fetch, account: str, say) -> Reading:
+    """The trails that record the account's calls: its own, and its
+    organisation's, which AWS lists in each member account."""
+    out = Reading(f"aws:account:{account}/cloudtrail")
+    listed = fetch_or(out, TRAIL + ["part_of"], fetch, "cloudtrail", "DescribeTrails")
+    for t in (listed or {}).get("trailList", []) if isinstance(listed, dict) else []:
+        arn = t["TrailARN"]
+        tkey = f"aws:trail:{arn}"
+
+        def trail(pred, value, is_item=False, tkey=tkey):
+            say(out, tkey, "Service", "aws_cloudtrail_trail", pred, value, is_item)
+
+        trail("trail_name", t.get("Name"))
+        trail("part_of", f"aws:account:{account}", is_item=True)
+        trail("home_region", t.get("HomeRegion"))
+        trail("multi_region", bool(t.get("IsMultiRegionTrail")))
+        trail("organization_trail", bool(t.get("IsOrganizationTrail")))
+        status = fetch_or(out, ["logging"], fetch, "cloudtrail", "GetTrailStatus", Name=arn)
+        if isinstance(status, dict):
+            trail("logging", bool(status.get("IsLogging")))
+        selectors = fetch_or(
+            out, ["records_management", "records_data"], fetch, "cloudtrail",
+            "GetEventSelectors", TrailName=arn,
+        )  # fmt: skip
+        if isinstance(selectors, dict):
+            management, services = data_recorded(selectors)
+            trail("records_management", management)
+            for service in services:
+                trail("records_data", service)
+    return out
+
+
+def fetch_or(out: Reading, preds: list[str], fetch: Fetch, service: str, operation: str, **params):
+    """A call that may be refused or answer that there is no such thing;
+    either leaves `preds` uncovered in `out`."""
+    try:
+        return fetch(service, operation, **params)
+    except (Refused, Missing):
+        out.uncovered.update(preds)
+        out.refused.append(call_key(service, operation, **params))
+        return None
 
 
 def _date(value) -> str | None:
@@ -578,11 +679,18 @@ def collect(
     fetch: Fetch,
     owner_tag: str = OWNER_TAG,
     issuers: Iterable[str] = WORKLOAD_ISSUERS,
+    observed_at: datetime | None = None,
 ) -> list[tuple[RunStats, Reading]]:
+    """Read the account into the store. `observed_at` is when what is read
+    was so, if not now: a recording's time."""
     out = []
     for reading in read_account(fetch, owner_tag, issuers):
         stats = store.collect(
-            GRAPH, [reading.scope], reading.assertions, uncovered=reading.uncovered
+            GRAPH,
+            [reading.scope],
+            reading.assertions,
+            observed_at=observed_at,
+            uncovered=reading.uncovered,
         )
         out.append((stats, reading))
     return out

@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.36 · 2026-12-04 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.37 · 2026-12-04 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -3022,4 +3022,69 @@ Short of the design, and known to be:
 - **An OIDC trust with no `sub` condition** lets any repository on GitHub
   assume the role. That is a weakness of its own, which no norm checks
   yet. It is still a workload's.
+- **Never run against a real account.**
+
+## 46. What the trails recorded, 2026-12-04
+
+Until now, what an AWS account's log could show was taken from petrify's
+limits and the person reading (`--recorded data-events`). Nomos now reads
+the account's trails, and takes it from them where it can.
+
+**The trails.** The AWS reader reads each trail AWS lists for the account,
+its own and its organisation's, in a scope of its own
+(`aws:account:<id>/cloudtrail`). For each it records:
+
+- whether it is logging (`GetTrailStatus`);
+- whether it records every region;
+- whether it records every management event (`records_management`);
+- which services' data events it records whole (`records_data`: `s3`,
+  `lambda`, `dynamodb`).
+
+Both basic and advanced event selectors are read. A selector records a
+service whole only if it takes every read and write of every bucket,
+function or table. One bucket, only writes, or excluded management event
+sources record nothing whole.
+
+**For the whole window.** A trail's settings today do not say what it
+recorded in October. Nomos's two clocks do: a fact is held from the first
+reading that saw it, and closes when a reading no longer does. So a
+setting counts for a window only if Nomos has held it since before the
+window began. In a running Nomos that means the account was read before
+then and on every reading since.
+
+**What usage does with it.** For an AWS log, where Nomos has held anything
+of the account's trails since the window began (`coverage`: `trails`):
+
+- if no trail that was logging recorded every region's management events
+  all that time, nothing the log lacks can be called unused (`*`);
+- otherwise, petrify's data-event patterns are unrecorded only for the
+  services no such trail recorded whole;
+- `--recorded data-events` is refused where the trails say otherwise.
+
+Where Nomos has not (`coverage`: `declared`), it is as before: the log's
+limits and the person's word. `nomos collect usage` says which it was.
+
+**Tested:**
+
+- **Reading.** An organisation trail and its selectors; a refused
+  listing. What a trail records whole, from basic and advanced selectors:
+  every bucket and function; one bucket; only writes; management events
+  off or narrowed; DynamoDB through an advanced selector; a narrowed
+  advanced selector.
+- **Usage.**
+  - A trail recording S3's data events leaves only Lambda's, DynamoDB's
+    and `iam:PassRole` unrecorded.
+  - A trail in one region leaves everything unknown.
+  - Declaring data events the trail did not record is refused.
+  - Trails first seen after the window began do not speak for it.
+
+Short of the design, and known to be:
+
+- **Gaps in reading.** Nomos takes a fact held open as held throughout.
+  If a trail was stopped and started again between two readings, that is
+  not seen.
+- **Trails of other accounts** (a role's calls into them) are not read for
+  their logs.
+- **The log read is not tied to a trail.** Nomos knows a trail recorded
+  the account, not that the file petrify read came from it.
 - **Never run against a real account.**

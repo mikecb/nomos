@@ -68,6 +68,24 @@ def roles():
     }  # fmt: skip
 
 
+TRAIL = f"arn:aws:cloudtrail:us-east-1:{ACCT}:trail/org"
+S3_DATA = {"Type": "AWS::S3::Object", "Values": ["arn:aws:s3"]}
+
+
+def trails(*selectors, multi_region=True, logging=True):
+    """The organisation's trail, in every region, recording management
+    events and every bucket's object events."""
+    selectors = selectors or ({"ReadWriteType": "All", "IncludeManagementEvents": True,
+                               "DataResources": [S3_DATA]},)  # fmt: skip
+    return {
+        "cloudtrail:DescribeTrails": {"trailList": [
+            {"Name": "org", "TrailARN": TRAIL, "HomeRegion": "us-east-1",
+             "IsMultiRegionTrail": multi_region, "IsOrganizationTrail": True}]},
+        f"cloudtrail:GetTrailStatus Name={TRAIL}": {"IsLogging": logging},
+        f"cloudtrail:GetEventSelectors TrailName={TRAIL}": {"EventSelectors": list(selectors)},
+    }  # fmt: skip
+
+
 def recorded(**over):
     """One account as AWS would describe it: root has a key and no MFA, the
     password policy is short, the account blocks public access.
@@ -106,6 +124,7 @@ def recorded(**over):
         "s3:GetBucketPolicy Bucket=logs": {"Policy": json.dumps(TLS_ONLY)},
         "s3:GetBucketPolicy Bucket=public": {"Error": {"Code": "NoSuchBucketPolicy"}},
         **roles(),
+        **trails(),
     }  # fmt: skip
     out.update(over)
     return {k: v for k, v in out.items() if v is not None}
@@ -461,3 +480,43 @@ def test_a_role_github_actions_assumes_is_a_workloads():
     role = said(iam, f"aws:iam_role:{ACCT}:deploy")
     assert role["workload"] == [True]
     assert role["trusted_subject"] == ["token.actions.githubusercontent.com:sub=repo:acme/site:*"]
+
+
+def test_the_trails_that_record_the_account():
+    trail_reading = aws.read_account(aws.dict_fetch(recorded()))[3]
+    assert trail_reading.scope == f"aws:account:{ACCT}/cloudtrail"
+    assert said(trail_reading, f"aws:trail:{TRAIL}") == {
+        "trail_name": ["org"], "part_of": [KEY], "home_region": ["us-east-1"],
+        "multi_region": [True], "organization_trail": [True], "logging": [True],
+        "records_management": [True], "records_data": ["s3"]}  # fmt: skip
+    refused = aws.read_account(aws.dict_fetch(recorded(**{"cloudtrail:DescribeTrails": None})))[3]
+    assert "records_data" in refused.uncovered and not refused.assertions
+
+
+def advanced(*fields):
+    return {"AdvancedEventSelectors": [{"FieldSelectors": [
+        {"Field": f, "Equals": v} for f, v in fields]}]}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "selectors, got",
+    [
+        ({"EventSelectors": [{"ReadWriteType": "All", "DataResources": [S3_DATA,
+          {"Type": "AWS::Lambda::Function", "Values": ["arn:aws:lambda"]}]}]}, (True, ["lambda", "s3"])),
+        # One bucket, or only writes, is not every object event.
+        ({"EventSelectors": [{"ReadWriteType": "All", "DataResources": [
+          {"Type": "AWS::S3::Object", "Values": ["arn:aws:s3:::site/"]}]}]}, (True, [])),
+        ({"EventSelectors": [{"ReadWriteType": "WriteOnly", "DataResources": [S3_DATA]}]}, (False, [])),
+        ({"EventSelectors": [{"ReadWriteType": "All", "IncludeManagementEvents": False}]}, (False, [])),
+        ({"EventSelectors": [{"ReadWriteType": "All", "ExcludeManagementEventSources": ["kms.amazonaws.com"]}]},
+         (False, [])),
+        (advanced(("eventCategory", ["Management"])), (True, [])),
+        (advanced(("eventCategory", ["Data"]), ("resources.type", ["AWS::DynamoDB::Table"])),
+         (False, ["dynamodb"])),
+        (advanced(("eventCategory", ["Management"]), ("readOnly", ["false"])), (False, [])),
+        (advanced(("eventCategory", ["Data"]), ("resources.type", ["AWS::S3::Object"]),
+                  ("resources.ARN", ["arn:aws:s3:::site/"])), (False, [])),
+    ],
+)  # fmt: skip
+def test_what_a_trail_records_whole(selectors, got):
+    assert aws.data_recorded(selectors) == got
