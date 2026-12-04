@@ -495,10 +495,15 @@ allows has been used, and when last.
 
 **What is read.** Where a provider already summarises use, that summary is
 read first. It is cheaper than the log, and it is the provider's own account
-of what its log shows. Where there is none, the log is read where it already
-lands (a bucket queried in place, a BigQuery or Log Analytics sink), by a
-query that runs there and returns only aggregates. No log event is stored in
-Nomos.
+of what its log shows. Where there is none, the log is read by
+[petrify](https://github.com/mikecb/petrify), wrapped as a collector (6.1).
+petrify is a companion tool that turns a log of what something did into
+a policy that allows exactly that. It already reads CloudTrail, Cloud Audit
+Logs, the Activity Log and the Kubernetes audit log, and reduces each entry
+to the subject that acted, the permission it exercised in the provider's
+own vocabulary, what it touched, and whether it was refused. It runs where
+the logs land, and only its summary of behaviour reaches Nomos. No log
+event is stored in Nomos.
 
 | Source | Summary, read first | Log | What the log does not show unless set up to |
 |---|---|---|---|
@@ -517,9 +522,10 @@ and each principal that used it, a usage profile over a window:
 - the day each was last used.
 
 Nothing more is held: no times of day, no counts, no source addresses or
-user agents, no request parameters, nothing a request carried. The query
-that aggregates drops the rest before anything reaches Nomos, as collectors
-drop secrets. A log's free-text fields were written by whoever made the
+user agents, no request parameters, nothing a request carried. petrify's
+summary keeps counts of calls, and the collector drops them before anything
+is written, as collectors drop secrets. A call that was refused is not use;
+it is kept apart, as what someone tried to do and could not. A log's free-text fields were written by whoever made the
 request, so only typed fields are kept (3).
 
 Profiles are content-addressed sets, as host profiles are (5.6), so a
@@ -533,11 +539,13 @@ cites.
 - **The principal** is matched to an inventoried account by the identity
   rules: an assumed role's session to the role, and to the Identity Center
   user behind it; a GCP principal's email; an Entra object ID.
-- **The operation** is matched to the permission it needs by a mapping kept
-  in the schema, since they are not the same name: an API method, a
-  CloudTrail event and an Azure operation each name it their own way. An
-  operation nobody has mapped is kept and flagged, as an unmapped kind is
-  (5.4), and an agent proposes its mapping.
+- **The operation** is matched to the permission it needs by petrify, which
+  is where that knowledge belongs, since it writes policies from the same
+  matches. Google Cloud's audit entries name the permissions checked, and an
+  Azure operation is a permission's name, so neither needs translating.
+  CloudTrail's events are translated by tables petrify keeps by hand. A
+  name that is not a permission the provider defines is flagged, as an
+  unmapped kind is (5.4); the permission behind it is unknown, not unused.
 - **Which grant made an operation possible** is not decided when two would
   have. The permission counts as used under each grant that allows it, and
   the profile says so.
@@ -587,6 +595,34 @@ narrow as the check needs, and nothing wider.
 
 Most of the value is in principals that are not people: roles, service
 accounts, keys and workload identities, which carry none of this.
+
+**The narrower grant.** What should replace an excess grant is what
+`petrify generate` writes from the same log: a policy, custom role or RBAC
+role allowing what was used and nothing else. Nomos proposes it as a
+change to the declaration (9.2) and does not write policies of its own.
+
+**What this asks of petrify.** petrify reads exported files and prints
+for a person. As a collector it needs four things, two of them on its
+roadmap already:
+
+- **Its behaviour written out**, as data: per subject, each permission, on
+  what, refused or not, and the day it was last seen. Its roadmap calls this
+  saved behaviour. Its events carry no time today.
+- **Its notes as data**: what the log could not show (reads in Azure, data
+  events not recorded, permissions checked without a call of their own such
+  as `iam:PassRole`). Nomos reads these as coverage, and they decide what is
+  unknown.
+- **Reading where the logs land**, and streaming them, at the size of 5.6.
+  Its roadmap has both.
+- **Its mapping and Nomos's agreeing.** The same permission names on both
+  sides, so that what petrify saw used and what Nomos says is granted can be
+  compared without a translation in between.
+
+**Later, beyond permissions.** petrify also reads flow logs into firewall
+rules, and Kubernetes audit logs into RBAC roles. The same comparison holds
+for both: a security group rule no flow used, a cluster role no request
+needed. They follow once grants of permission work, and need no change to
+what is set out here.
 
 **Rare use.** Some access is held for the day it is needed: a break-glass
 account, a quarterly job, a disaster-recovery role. These are declared as
@@ -805,8 +841,9 @@ its action where one exists. Recommendations whose fix needs judgement
 for a person.
 
 Narrowing access to what is used (6.8) is an action too. It removes an
-unused grant, or replaces a role with one holding only what was used, and
-is preferably made as a change to the declaration (9.2). Someone may need,
+unused grant, or replaces a role with the one petrify writes from the log,
+holding only what was used, and is preferably made as a change to the
+declaration (9.2). Someone may need,
 next month, what they did not use this quarter, so it is never automatic in
 this version: each is approved by the owner of the item it is on.
 Removing a person's last access stays human only.
@@ -1210,7 +1247,7 @@ All four domains are in the first version. This is the order they are built.
    source; completeness norms.
 4. **Path rules.** Declared path questions answered from the projection.
 5. **Usage.** The providers' summaries of use first (IAM last accessed, IAM
-   Recommender, last sign-in), then logs read in place. Profiles held
+   Recommender, last sign-in), then logs, read through petrify. Profiles held
    against grants, use norms and excess findings, with coverage of each
    permission's use reported beside them. After path rules because the
    grants it is compared with come from phases 1 to 3.
@@ -1275,10 +1312,10 @@ All four domains are in the first version. This is the order they are built.
 | Rule sets to adapt first | CISA's ScubaGear and ScubaGoggles (public domain), then Kubescape's library, then trivy-checks |
 | Short-lived items | Immutable: a log against the template, which is the item checked. Mutable: an item |
 | People | Held for ownership and custody of code, services and devices; accounts and entitlements are separate items. Two additions: per person and required item, whether it is met and since when; and, held against each grant, what of it has been used |
-| Usage | Read from the providers' summaries first, then from audit logs queried where they land; only aggregates reach Nomos. Per grant and principal over a window: permissions used, on what, and the day each was last used. No times of day, counts, addresses or request content |
+| Usage | Read from the providers' summaries first, then from audit logs through petrify, wrapped as a collector; only its summary of behaviour reaches Nomos. Per grant and principal over a window: permissions used, on what, and the day each was last used. No times of day, counts, addresses or request content |
 | Unused | Known only where the log records that use and was read for the whole window; otherwise unknown. Compared at the finest level both sides know, which the finding states |
 | Who sees usage | The owner of what the grant is on, the person, and audit. Never in a feed |
-| Narrowing access | An action approved per finding by the item's owner, preferably as a change to the declaration; never automatic in this version |
+| Narrowing access | An action approved per finding by the item's owner, preferably as a change to the declaration; the narrower policy is petrify's; never automatic in this version |
 | Deployment | One company, internal |
 
 | Enabling actions | By Nomos's owners, per action for the whole estate, in two steps: enabled, then automatic. Enabling by scope, on an agent's proposal and the scope owner's permission, is for later |
@@ -1342,10 +1379,11 @@ sought while Nomos is open source and non-commercial.
    charged by volume. Where it is not worth switching them on, those
    permissions stay unknown. Who decides that, per account or for all, is
    open.
-13. **Mapping operations to permissions.** No complete public mapping
-   exists for any of the three clouds. How much of it to keep in the
-   schema by hand, how much to take from the providers' own summaries, and
-   how to tell when a provider's change leaves it wrong, are open.
+13. **Mapping operations to permissions.** petrify's, and for Google Cloud
+   and Azure the log already names the permission. For AWS its tables are
+   kept by hand and are incomplete; its roadmap is to generate them from
+   AWS's Service Authorization Reference. Until then, how much of AWS's use
+   is unknown for want of a mapping is to be measured.
 
 ## 17. Prior art and what was taken from it
 
@@ -1400,6 +1438,7 @@ sought while Nomos is open source and non-commercial.
 - Microsoft, Activity Log in Azure Monitor.
   <https://learn.microsoft.com/en-us/azure/azure-monitor/platform/activity-log>
 - Netflix, Repokid. <https://github.com/Netflix/repokid>
+- petrify. <https://github.com/mikecb/petrify>
 - Prompt injection through service banners against a scanning agent.
   <https://arxiv.org/abs/2508.21669>
 - PortSwigger, vulnerabilities in AI-powered scanners.
