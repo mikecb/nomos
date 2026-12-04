@@ -181,3 +181,8 @@ def test_the_record_of_answers_cannot_be_changed(store, w2):
     for sql in ("UPDATE finding_answer SET kind = 'disputed'", "DELETE FROM finding_answer"):
         with pytest.raises(Exception, match="append"), store.conn.transaction():
             store.conn.execute(sql)
+
+
+def test_a_record_asked_for_in_the_wrong_graph_says_where_it_is(store, w2):  # noqa: F811
+    with pytest.raises(ValueError, match=f"it is in {G}"):
+        answers.record(store, "observed/elsewhere", "bob")

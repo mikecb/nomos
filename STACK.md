@@ -3824,3 +3824,26 @@ Short of the design, and known to be:
 - **IAM's limits are not paced.** Asking for every job at once at
   thousands of roles may be throttled. boto3 retries a throttled request a
   few times; past that it is an error, not a refusal, and stops the read.
+
+## 59. A first run, written down, 2026-12-04
+
+Three things slowed the first run against a real account (55) that only
+the code or CI said.
+
+- **Which OPA.** An older OPA (1.4.2) does not say, in `opa inspect`,
+  where each module is, and adoption failed with a `KeyError`. The README
+  now names the release Nomos is tested with, 1.23.0 as in CI
+  (`rules.OPA_VERSION`), and adoption says so when an OPA does not give it.
+- **Who adopts.** Adopting norms is a decision by a Nomos owner, who must
+  be a person in the inventory, and an AWS account names nobody. The
+  README's new first-run section loads a one-person SCIM export, and says
+  that `reconcile` comes before `bootstrap`.
+- **Which graph.** `bootstrap` takes a source record by graph and key, and a
+  directory's graph is `observed/directory/<name>`. Asked with the wrong
+  graph, it now names the graph the key is in.
+
+The README also lists the read-only permissions the AWS reader uses.
+
+**Tested:** an OPA that does not give a module's place is named; a record
+asked for in the wrong graph names where it is; the README's steps, from
+the directory file to adoption and evaluation, on an empty database.

@@ -297,5 +297,14 @@ def finding_id(store: Store, text: str) -> int:
 def record(store: Store, graph_name: str, key: str) -> int:
     rid = store.item_id(graph_name, key)
     if rid is None:
-        raise ValueError(f"no record {key} in {graph_name}")
+        found = [
+            g
+            for (g,) in store.conn.execute(
+                "SELECT g.name FROM item i JOIN dict_graph g ON g.id = i.g WHERE i.key = %s "
+                "ORDER BY 1",
+                (key,),
+            )
+        ]
+        where = f"; it is in {', '.join(found)}" if found else ""
+        raise ValueError(f"no record {key} in {graph_name}{where}")
     return rid

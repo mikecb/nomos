@@ -338,3 +338,15 @@ def test_a_step_that_follows_nothing_is_refused(opa, tmp_path):
     )
     with pytest.raises(ValueError, match="each step of `x` follows something"):
         rules.load_norms(tmp_path / "bad", opa)
+
+
+def test_an_opa_too_old_to_say_where_a_module_is_is_named(tmp_path):
+    import json
+
+    old = tmp_path / "opa"
+    entry = {"annotations": {"scope": "package", "custom": {"nomos": {"severity": "low"}}},
+             "path": [{"value": "data"}, {"value": "x"}]}  # fmt: skip
+    old.write_text(f"#!/bin/sh\necho '{json.dumps({'annotations': [entry]})}'\n")
+    old.chmod(0o755)
+    with pytest.raises(RuntimeError, match=f"tested with OPA {rules.OPA_VERSION}"):
+        rules.load_norms(tmp_path, str(old))
