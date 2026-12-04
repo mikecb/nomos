@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.31 · 2026-12-04 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.32 · 2026-12-04 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -2588,3 +2588,96 @@ Short of the design, and known to be:
   two hosts with the same serial in two scopes of one MDM are now linked.
   That is right when the serial is right, and nothing now says when it is
   not.
+
+## 41. Okta, and scopes that are no longer listed, 2026-12-04
+
+The last of the three directories DESIGN 6.5 names, and the first source
+whose grants are to SaaS applications rather than to a cloud.
+
+**The reader** (`nomos/collect/okta.py`) reads one Okta org per name given,
+through Okta's management API, into `observed/okta/<name>`:
+
+| Read | From | As |
+|---|---|---|
+| People | `api/v1/users`, and again with `filter=status eq "DEPROVISIONED"` | `Person`, `okta_user`: `user_name` (login), `verified_email` (profile email), `name`, `title`, `department`, `active` |
+| Groups | `api/v1/groups`, `groups/{id}/users` | `Team`, `okta_group`, with `name` and `group_type`; each member `member_of` it |
+| Applications | `api/v1/apps` | `Application`, `okta_app`, with `name` (its label), `app_name`, `sign_on_mode`, `app_status` |
+| Assignments | `apps/{id}/users` (direct only), `apps/{id}/groups` | one `Entitlement` (`okta_app_assignment`) each, `on` the application, `grants_to` the user or group |
+
+`active` is false for someone Okta has suspended or deactivated. Okta's
+documentation is not consistent about whether its user list includes
+deactivated people, so they are asked for separately. Someone who has
+left is who the leaver norm is about. Someone assigned an application
+through a group is listed under the application's users with scope
+`GROUP`, and is not read as an assignment of their own: the path through
+the group finds them. Someone assigned an application who is in neither
+list of people is still named. A path through them ends at a lead, and is
+unknown.
+
+The org's people and groups are one scope, `okta:<name>`. Each application
+and its assignments are another, `okta:<name>/app:<id>`, so a refused
+assignment list uncovers `^on` there and leaves that application unknown
+and no other (as for Identity Center, 40).
+
+`leaver_access` now selects `Application` as well as `Repository` and
+`Account`, with no other change. Through `person-by-verified-email`,
+Okta's people are the people of every other source. So someone Okta has
+suspended, who is still in an Identity Center group with
+AdministratorAccess, is found on the AWS account with no other directory.
+
+**Scopes no longer listed.** A reader that finds its scopes by listing
+them (Identity Center's accounts, Okta's applications) never reads again
+one that is no longer listed. Until now, what it had said of such a scope
+stayed current until it went stale, and then every answer through it was
+unknown, for good. `collect.close_gone` reads each such scope as empty,
+so what was said of it closes. Identity Center does this for accounts no
+permission set is provisioned to any longer, and Okta for applications no
+longer listed. Each does it only when the list was read whole: a refused
+list says nothing has gone.
+
+`nomos collect okta NAME… [--file F | --domain D]` runs it. The token is
+in `NOMOS_OKTA_TOKEN`: an API token, sent as `SSWS`, or an OAuth access
+token with `NOMOS_OKTA_OAUTH=1`. `collect aws-sso` now also prints the
+accounts it closed.
+
+**Tested:**
+
+- **Reading:** a recorded org with an active person, a suspended one, a
+  deactivated one found only by the second list, two groups, and three
+  applications assigned directly, through a group, and both. Group-scoped
+  users are not counted twice. Refusals: one application's assignments
+  (unknown there only); the user list (nothing said); the deactivated list
+  (`active` uncovered); the application list.
+- **The leaver norm:** a suspended person in a group assigned an
+  application deviates, with the path; a deactivated person assigned one
+  directly deviates; an application with only current people conforms. A
+  refused application is unknown and the others keep their answers. An
+  application assigned to someone in neither list is unknown, and so is
+  one assigned while the deactivated list is refused.
+- **With Identity Center:** Okta's suspended person, in Identity Center's
+  admin group, makes the AWS account deviate, with no other directory.
+- **Closing:** an application no longer listed has its facts closed; with
+  the application list refused, nothing closes. An Identity Center account
+  no longer provisioned has its facts closed.
+- **The live path, against a fake opener, not Okta:** pages joined by the
+  `Link` header; `SSWS` and `Bearer`; 401/403 refused, 404 missing,
+  anything else (429 included) raised.
+- **The command**, against a recording, and without a token.
+
+Short of the design, and known to be:
+
+- **Never run against Okta.** No rate limiting: a 429 stops the run.
+- **Managers are not read.** Okta's `managerId` is a free-form profile
+  field with no fixed meaning, so `reports_to` is not asserted.
+- **Okta's own settings are not read**: sign-on and password policies,
+  MFA enrolment, administrators. There is no CIS benchmark for Okta, and
+  no published Rego (DESIGN 16, open question 5), so any Okta
+  norm will be Nomos's own.
+- **An application's own accounts are not read.** An Okta assignment is
+  access through Okta. Someone removed from Okta who keeps a local login
+  in the application is not found, and nothing says so.
+- **Okta-mastered people in other sources** are linked by email only.
+  Identity Center users provisioned from Okta carry Okta's ID as an
+  external ID, which is not read (40).
+- **`close_gone` reads a scope as empty**, so a scope removed and later
+  listed again starts afresh. The history of what was said of it is kept.

@@ -56,6 +56,7 @@ def _main(argv: list[str] | None = None) -> int:
             "workspace",
             "azure",
             "entra",
+            "okta",
         ],  # fmt: skip
     )
     c.add_argument(
@@ -63,9 +64,15 @@ def _main(argv: list[str] | None = None) -> int:
         nargs="*",
         help="for github: owner/repository; for a directory: its name; for pallas with "
         "--url: which feeds (all three if none); for gcp: project IDs; for azure: "
-        "subscription IDs; for workspace or entra: a name for the account or tenant",
+        "subscription IDs; for workspace, entra or okta: a name for the account, tenant "
+        "or org",
     )
     c.add_argument("--url", help="for pallas: its base URL (token in NOMOS_PALLAS_TOKEN)")
+    c.add_argument(
+        "--domain",
+        help="for okta: the org's domain, e.g. example.okta.com (token in "
+        "NOMOS_OKTA_TOKEN, an API token; NOMOS_OKTA_OAUTH=1 if it is an OAuth access token)",
+    )
     c.add_argument(
         "--profile", help="for aws and aws-sso: the credentials profile boto3 should use"
     )
@@ -254,13 +261,16 @@ def _main(argv: list[str] | None = None) -> int:
 
         # The Identity Center instance the credentials (or the recording) are for.
         fetch = aws.file_fetch(args.file) if args.file else aws.boto3_fetch(args.profile)
-        for stats, reading in aws_sso.collect(store, fetch):
+        runs, gone = aws_sso.collect(store, fetch)
+        for stats, reading in runs:
             print(
                 f"{reading.scope}: {reading.people} people, {reading.groups} groups, "
                 f"{reading.grants} assignments; {stats.opened} facts new, {stats.closed} closed"
             )
             for call in reading.refused:
                 print(f"  refused: {call}")
+        for scope in gone:
+            print(f"{scope}: no longer assigned to; closed")
     elif args.cmd == "collect" and args.source == "azure" and args.target:
         from nomos.collect import azure
 
@@ -285,6 +295,33 @@ def _main(argv: list[str] | None = None) -> int:
             )
             for call in reading.refused:
                 print(f"  refused: {call}")
+    elif args.cmd == "collect" and args.source == "okta" and args.target:
+        from nomos.collect import okta
+
+        if args.file:
+            fetch = okta.file_fetch(args.file)
+        elif args.domain and os.environ.get("NOMOS_OKTA_TOKEN"):
+            fetch = okta.okta_fetch(
+                args.domain,
+                os.environ["NOMOS_OKTA_TOKEN"],
+                oauth=os.environ.get("NOMOS_OKTA_OAUTH") == "1",
+            )
+        else:
+            print("okta needs --file, or --domain and NOMOS_OKTA_TOKEN", file=sys.stderr)
+            return 2
+        for name in args.target:
+            runs, gone = okta.collect(store, fetch, name)
+            for stats, reading in runs:
+                what = (
+                    f"{reading.people} people, {reading.groups} groups, {reading.apps} apps"
+                    if reading.scope == f"okta:{name}"
+                    else f"{reading.grants} assignments"
+                )
+                print(f"{reading.scope}: {what}; {stats.opened} facts new, {stats.closed} closed")
+                for call in reading.refused:
+                    print(f"  refused: {call}")
+            for scope in gone:
+                print(f"{scope}: no longer listed; closed")
     elif args.cmd == "collect" and not args.target:
         print("name what to read", file=sys.stderr)
         return 2
