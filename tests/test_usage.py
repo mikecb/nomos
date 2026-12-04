@@ -397,3 +397,35 @@ def test_trails_seen_only_since_the_window_began_do_not_speak_for_it(store):
     aws.collect(store, aws.dict_fetch(aws_recorded()))  # now: after the window
     _, reading = usage.collect(store, cloudtrail(), ACCT, SINCE, UNTIL, ["data-events"])
     assert reading.coverage == "declared" and reading.unrecorded == ["iam:PassRole"]
+
+
+def test_the_narrower_grant_is_proposed(store, opa, capsys, monkeypatch):  # noqa: F811
+    from nomos import cli, narrow
+    from tests.conftest import TEST_DSN
+
+    aws_results(store, opa, cloudtrail())
+    rows = store.conn.execute("SELECT id, norm, deviations FROM finding").fetchall()
+    ((ident, norm_, deviations),) = [r for r in rows if "app-policy" in str(r[2])]
+    (p,) = narrow.proposals(norm_, deviations, narrow.namer(store))
+    assert p["change"] == "replace" and p["drop"] == 1
+    assert p["keep"] == ["ec2:DescribeInstances"] and p["keep_unseen"] == []
+    assert p["write_with"] == "petrify generate LOG --subject app"
+    assert p["approved_by"] == f"the owner of aws:account:{ACCT}"
+    monkeypatch.setenv("NOMOS_DATABASE_URL", TEST_DSN)
+    assert cli.main(["narrower", str(ident)]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith(f"Replace app-policy held by app on aws:account:{ACCT} with a policy")
+    assert "  keep ec2:DescribeInstances" in out and "Nomos does not apply it" in out
+    assert narrow.proposals("nomos.norms.aws.root_account", deviations) == []
+
+
+def test_a_grant_nothing_of_was_used_is_proposed_for_removal():
+    from nomos import narrow
+
+    n = {"grant": "roles/editor", "to": "group:ops@x.org", "on": "gcp:project:p",
+         "keep": [], "keep_unseen": [], "drop": 3}  # fmt: skip
+    (p,) = narrow.proposals("nomos.norms.usage.unused_permissions", [{"narrower": n}])
+    assert p["change"] == "remove" and "write_with" not in p
+    n |= {"keep": ["a.b.get"]}
+    (p,) = narrow.proposals("nomos.norms.usage.unused_permissions", [{"narrower": n}])
+    assert p["write_with"].endswith("once for each account in the group")

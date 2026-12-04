@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.37 · 2026-12-04 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.38 · 2026-12-04 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -3088,3 +3088,57 @@ Short of the design, and known to be:
 - **The log read is not tied to a trail.** Nomos knows a trail recorded
   the account, not that the file petrify read came from it.
 - **Never run against a real account.**
+
+## 47. The narrower grant, proposed, 2026-12-04
+
+A usage finding (42 to 46) said what of a grant went unused. DESIGN 6.8
+and 9.1 also ask what should replace the grant. That is the grant cut down
+to what was used, written by petrify from the same log, and approved by the
+owner of what the grant is on. Nomos now proposes it. It does not apply it:
+there are no actions yet (9.1), and someone may need next month what they
+did not use this quarter.
+
+**What the norms say.** Each usage norm's deviation now carries
+`narrower`:
+
+- the grant, whom it is to, and what it is on;
+- `keep`: what was used of it. On AWS these are the actions as the log
+  names them, not the patterns that allowed them;
+- `keep_unseen`: what the log could not show, which cannot be dropped on
+  its word;
+- `drop`: how many go. Only a count is held, since a broad role drops
+  thousands.
+
+**The proposal** (`nomos/narrow.py`). It turns that into one of two
+changes, with whose approval it needs:
+
+- **Remove the grant**, where nothing of it was used and nothing was
+  unseen.
+- **Replace it** with a role or policy of what is kept. The command that
+  writes it is named: `petrify generate LOG --subject <subject>`. That is
+  the service account or the role, or for a group, each of its accounts.
+  petrify writes all a subject used under every grant it holds, so the
+  proposal says to keep only what it lists.
+
+It is shown by `nomos narrower FINDING`, and in `get_finding` as
+`narrower`. Who may see it is who may see the finding.
+
+**Tested:**
+
+- **In Rego,** for both norms: what is kept, what the log could not show,
+  and how many go.
+- **End to end:** the AWS finding's proposal and the command's output. A
+  norm that is not about use proposes nothing.
+- **The two changes,** and a group's command.
+
+Short of the design, and known to be:
+
+- **Not an action.** Nothing applies the proposal, opens a pull request
+  against a declaration (9.2), or records its approval. The owner reads it
+  and acts.
+- **What petrify writes is wider** than what is kept where the subject
+  holds other grants. The person trims it.
+- **No existing role is suggested.** A predefined role that covers what
+  was used would often be better than a custom one. Nomos holds only the
+  roles that are granted somewhere, so it does not look for one.
+- **Never run against a real estate.**

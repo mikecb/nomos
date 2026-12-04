@@ -133,3 +133,11 @@ test_members_from_outside_the_directory_are_undecided if {
 	some u in norm.undecided with input as outsiders
 	u.reason == "2 of those it grants to are people or outside the directory, whose use is not read"
 }
+
+test_the_narrower_role_keeps_what_was_used_and_what_cannot_be_seen if {
+	some d in norm.deviation with input as grant("P", {"windows": [window("P", ["a.b.l*"])], "usage": [used("P", ["a.b.get"])]})
+	d.narrower == {
+		"grant": "roles/x", "to": sa, "on": "P",
+		"keep": ["a.b.get"], "keep_unseen": ["a.b.list"], "drop": 1,
+	}
+}
