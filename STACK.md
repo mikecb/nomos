@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.30 · 2026-12-04 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.31 · 2026-12-04 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -880,7 +880,7 @@ thing, in the graph `view`, which is what norms are evaluated against.
 | Identity rules | Rows in `identity_rule`: a class and the keys that together identify it. Seeded with a person's verified email, a host's serial number, and a host's hostname with its MAC address. Each record's value under each rule is kept in `identity_key`, so "who else has this serial number" is an index lookup |
 | Links | `identity_link`: same or not-same, made by a rule or a named person, with evidence, withdrawn and never deleted. A rule's link is withdrawn when the key behind it changes |
 | Not-same | A person's not-same stops any link, direct or through other records, from joining the two. The link it stopped is marked blocked |
-| Doubt | A key that one source holds twice links nothing, and is listed in `identity_doubt`. Linking on it would hide a record |
+| Doubt | A key that one source holds twice in one scope links nothing, and is listed in `identity_doubt`. Linking on it would hide a record. The same key in two scopes of a source links (40) |
 | The item | A reconciled item belongs to its oldest source record for ever (`view_anchor`). Its identifier is therefore the same before a link is made and after it is undone. Identifiers are `per_` for a person and `itm_` otherwise, with an opaque suffix |
 | Values | From the best-ranking source that gives one. Rank is per source (`source`), with exceptions per class and predicate (`precedence`) |
 | Relationships | The union of what every source says, each object replaced by its own reconciled item |
@@ -2497,3 +2497,94 @@ Short of the design, and known to be:
   (MFA, conditional access, guest settings) needs them.
 - **One refused member list** makes membership unknown for the whole
   tenant, as for Workspace (37).
+
+## 40. AWS IAM Identity Center, 2026-12-04
+
+Most AWS estates do not give people IAM users. They give them Identity
+Center: a person, or a group they are in, is assigned a permission set on
+an account. Until now `leaver_access` could not see that, so on AWS it
+found only IAM users. This reads it.
+
+**The reader** (`nomos/collect/aws_sso.py`) reads the first Identity Center
+instance the credentials can list, into `observed/aws`, the account
+reader's graph:
+
+| Read | From | As |
+|---|---|---|
+| People | `identitystore:ListUsers` | `Person`, `aws_sso_user`, with `user_name`, `name`, and the primary email as `verified_email` |
+| Groups | `ListGroups`, `ListGroupMemberships` | `Team`, `aws_sso_group`, with `name`; each member `member_of` it |
+| Where each permission set is | `ListPermissionSets`, `DescribePermissionSet`, `ListAccountsForProvisionedPermissionSet` | which accounts to read |
+| Assignments | `ListAccountAssignments`, per account and permission set | one `Entitlement` (`aws_sso_assignment`) each: `role` the permission set's name, `on` the account, `grants_to` the user or group |
+
+The identity store is one scope, `aws:sso:<instance>`, which uncovers
+`active`: an identity store holds whom it is told to, and whether they
+still work here is the directory's to say. Each account's assignments are
+another scope, `aws:sso:<instance>/account:<id>`. That scope keeps its own
+record of the account, `aws:sso_account:<instance>:<id>`, with its
+`account_id`. A new identity rule, `aws-account-by-id`, links it to the
+account reader's record of the same account. A refused assignment list
+uncovers `role`, `grants_to` and `^on` on that scope (as GitHub and GCP do,
+38), so the account's leaver answer is unknown and no other account's is.
+
+Two changes outside the reader were needed. Each has a test that fails
+without it.
+
+- **A key in two scopes of one source links.** The reconciler did not link
+  on a key that one source holds twice: whichever record is wrong, linking
+  would hide the other (16). An email in an AWS owner tag and the same
+  email in Identity Center are two records in `observed/aws`, so the
+  Identity Center person was never linked to the directory's, and every
+  leaver answer through them was unknown. GCP has the same problem when a
+  person is named in a project's policy and in an organisation's. Doubt is
+  now per graph and scope: one source naming the same key in two places is
+  naming one thing, and links. Two records with the same key in one scope
+  are still a doubt, as before.
+- **Which blind source counts.** A path walked backwards into an item was
+  unknown only if every source behind the item said it could not see that
+  way (`^verb`, 37), so that a group named in a GCP policy does not hide
+  the members the directory reads. The AWS account has two records: the
+  account reader's, which sees the account whole but states no
+  assignments, and Identity Center's, refused. "Every" let the account
+  reader's sight hide the refusal. Now it is enough that a source which
+  has stated the verb cannot see it (`Sight.stating`). For a group, which
+  only names the verb, the old rule holds.
+
+`nomos collect aws-sso [--profile P | --file F]` runs it, with the AWS
+reader's `fetch` (boto3, `uv sync --extra aws`, or a recording).
+
+**Tested:**
+
+- **Reading:** a recorded instance with two people, a group, and two
+  permission sets on two accounts; primary emails lowercased; a refused
+  assignment list uncovering `^on` on that account only; a refused
+  instance list uncovering `on` and what is read of people.
+- **End to end with the account reader and a directory:** someone who has
+  left and is in a group with AdministratorAccess on one account deviates
+  there, with the path; another account, where only a current person is
+  assigned, conforms. A refused account is unknown and the other keeps its
+  answer. An account the account reader sees whole, whose only permission
+  set's assignments are refused, is unknown. The same estate with nothing
+  refused conforms.
+- **The reconciler:** one email in two scopes of one source and in a
+  directory makes one person.
+- **The command,** against a recording.
+
+Short of the design, and known to be:
+
+- **Never run against AWS.** The paginators are boto3's, untested here.
+  Identity Center lives in one region; boto3 uses the profile's region.
+- **One instance, the first listed.** An organisation has at most one, but
+  a member account can have its own account instance, which is not read.
+- **Permission sets' policies are not read.** A grant is named by its
+  permission set, so `AdministratorAccess` is a name, not a reading of what
+  it allows.
+- **An external identity provider** (Entra, Okta, Google) synchronised
+  into Identity Center is still read as Identity Center's own users and
+  linked by email. Its user IDs are not matched to the provider's.
+- **A refused `ListPermissionSets`** leaves `on` unknown everywhere, since
+  which accounts to mark is unknown. That poisons every leaver answer until
+  the next full read.
+- **The doubt change is wider than AWS.** It holds for every source:
+  two hosts with the same serial in two scopes of one MDM are now linked.
+  That is right when the serial is right, and nothing now says when it is
+  not.

@@ -28,6 +28,9 @@ Building has started. What exists:
   (`uv sync --extra aws`) or from recorded responses: the root user, the
   password policy, IAM users and their access keys, S3 buckets, and who
   owns each user and bucket by its `owner` tag.
+- `nomos/collect/aws_sso.py`: AWS IAM Identity Center: its people and
+  groups, and which permission set each is assigned on which account, so
+  that someone who has left is found on AWS as on the other clouds.
 - `nomos/collect/gcp.py`: one GCP project at a time, through Google's REST
   APIs (`uv sync --extra gcp`) or from recorded responses: the project's IAM
   policy and those of the folders and organisation above it as grants to

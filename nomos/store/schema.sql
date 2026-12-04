@@ -270,7 +270,9 @@ INSERT INTO identity_rule (name, class, rank, keys) VALUES
     ('team-by-email', 'Team', 10, '{email}'),
     -- An Azure role assignment's principal, and Entra's user or group.
     ('person-by-entra-id', 'Person', 5, '{entra_object_id}'),
-    ('team-by-entra-id', 'Team', 5, '{entra_object_id}')
+    ('team-by-entra-id', 'Team', 5, '{entra_object_id}'),
+    -- An AWS account as its own reader sees it, and as Identity Center does.
+    ('aws-account-by-id', 'Account', 5, '{account_id}')
 ON CONFLICT (name) DO NOTHING;
 
 -- Each record's value under each rule it satisfies, so that "who else has

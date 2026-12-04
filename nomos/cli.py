@@ -46,7 +46,17 @@ def _main(argv: list[str] | None = None) -> int:
     c = sub.add_parser("collect", help="read a source into its graph")
     c.add_argument(
         "source",
-        choices=["github", "directory", "pallas", "aws", "gcp", "workspace", "azure", "entra"],
+        choices=[
+            "github",
+            "directory",
+            "pallas",
+            "aws",
+            "aws-sso",
+            "gcp",
+            "workspace",
+            "azure",
+            "entra",
+        ],  # fmt: skip
     )
     c.add_argument(
         "target",
@@ -56,7 +66,9 @@ def _main(argv: list[str] | None = None) -> int:
         "subscription IDs; for workspace or entra: a name for the account or tenant",
     )
     c.add_argument("--url", help="for pallas: its base URL (token in NOMOS_PALLAS_TOKEN)")
-    c.add_argument("--profile", help="for aws: the credentials profile boto3 should use")
+    c.add_argument(
+        "--profile", help="for aws and aws-sso: the credentials profile boto3 should use"
+    )
     c.add_argument(
         "--owner-tag", default="owner", help="for aws and azure: the tag that names an owner"
     )
@@ -234,6 +246,18 @@ def _main(argv: list[str] | None = None) -> int:
             print(
                 f"{name}: {reading.people} people, {reading.groups} groups; "
                 f"{stats.opened} facts new, {stats.closed} closed"
+            )
+            for call in reading.refused:
+                print(f"  refused: {call}")
+    elif args.cmd == "collect" and args.source == "aws-sso":
+        from nomos.collect import aws, aws_sso
+
+        # The Identity Center instance the credentials (or the recording) are for.
+        fetch = aws.file_fetch(args.file) if args.file else aws.boto3_fetch(args.profile)
+        for stats, reading in aws_sso.collect(store, fetch):
+            print(
+                f"{reading.scope}: {reading.people} people, {reading.groups} groups, "
+                f"{reading.grants} assignments; {stats.opened} facts new, {stats.closed} closed"
             )
             for call in reading.refused:
                 print(f"  refused: {call}")

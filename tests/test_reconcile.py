@@ -104,6 +104,22 @@ def test_a_key_held_twice_in_one_source_links_nothing(store):
     assert reconcile.view_item(store, MDM, "h1") == reconcile.view_item(store, DIR, "d7")
 
 
+def test_a_key_in_two_scopes_of_one_source_links(store):
+    # One cloud naming the same person in two accounts it reads: an owner
+    # tag in one, a sign-in in the other. Two places, not two claims.
+    store.collect(
+        "observed/cloud",
+        ["acct-1", "acct-2"],
+        rec("p1", scope="acct-1", verified_email="ana@example.com")
+        + rec("p2", scope="acct-2", verified_email="ana@example.com"),
+    )
+    store.collect(DIR, ["all"], rec("d1", verified_email="ana@example.com"))
+    counts = reconcile.reconcile(store)
+    assert (counts["links_made"], counts["doubts"]) == (2, 0)
+    assert len({reconcile.view_item(store, g, k)
+                for g, k in (("observed/cloud", "p1"), ("observed/cloud", "p2"), (DIR, "d1"))}) == 1  # fmt: skip
+
+
 def test_a_person_can_link_and_undoing_it_restores_what_was(store):
     store.collect(HR, ["all"], rec("e1", name="Ana"))
     store.collect(DIR, ["all"], rec("u9", login="ana", manages=("u1",)))
