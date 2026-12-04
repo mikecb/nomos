@@ -24,9 +24,14 @@ Building has started. What exists:
   measurements in STACK 13.
 
 - `nomos/collect/github.py`: the first collector. One repository per run.
+- `nomos/collect/aws.py`: one AWS account at a time, through boto3
+  (`uv sync --extra aws`) or from recorded responses: the root user, the
+  password policy, IAM users and their access keys, S3 buckets.
 - `nomos/collect/directory.py`: people and groups from any SCIM 2.0
   directory, or a SCIM export; linked to GitHub users by login.
-- `norms/`: fifteen norms in Rego, with tests: nine for GitHub, three
+- `norms/`: twenty-one norms in Rego, with tests: six for AWS, referring
+  to recommendations of the CIS AWS Foundations Benchmark v3.0.0 by
+  number, nine for GitHub, three
   about the inventory itself (unowned, unplaced, answered by nobody current),
   and three for people (required documents accepted, by each person and by
   whoever holds access to a system; nobody who has left still holding

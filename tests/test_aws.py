@@ -1,0 +1,233 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from nomos import rules
+from nomos.collect import aws
+from tests.test_github import said
+from tests.test_rules import opa  # noqa: F401
+
+NORMS = Path(__file__).parents[1] / "norms" / "aws"
+ACCT = "111122223333"
+KEY = f"aws:account:{ACCT}"
+TLS_ONLY = {
+    "Version": "2012-10-17",
+    "Statement": [
+        {"Effect": "Deny", "Principal": "*", "Action": "s3:*",
+         "Resource": ["arn:aws:s3:::logs", "arn:aws:s3:::logs/*"],
+         "Condition": {"Bool": {"aws:SecureTransport": "false"}}},
+    ],
+}  # fmt: skip
+NO_BLOCK = {"Error": {"Code": "NoSuchPublicAccessBlockConfiguration"}}
+ON = {"PublicAccessBlockConfiguration": dict.fromkeys(
+    ["BlockPublicAcls", "IgnorePublicAcls", "BlockPublicPolicy", "RestrictPublicBuckets"], True)}  # fmt: skip
+
+
+def recorded(**over):
+    """One account as AWS would describe it: root has a key and no MFA, the
+    password policy is short, the account blocks public access.
+
+    ana signs in without MFA and has an old key; cy signs in with MFA; the
+    deploy user cannot sign in and has a new key and an old inactive one.
+    `logs` refuses plain HTTP; `public` has no policy and no block of its own.
+    """
+    out = {
+        "sts:GetCallerIdentity": {"Account": ACCT},
+        "iam:GetAccountSummary": {"SummaryMap": {"AccountMFAEnabled": 0, "AccountAccessKeysPresent": 1}},
+        "iam:GetAccountPasswordPolicy": {"PasswordPolicy": {"MinimumPasswordLength": 8}},
+        f"s3control:GetPublicAccessBlock AccountId={ACCT}": ON,
+        "iam:ListUsers": {"Users": [
+            {"UserName": n, "Arn": f"arn:aws:iam::{ACCT}:user/{n}"} for n in ("ana", "cy", "deploy")]},
+        "iam:GetLoginProfile UserName=ana": {"LoginProfile": {"UserName": "ana"}},
+        "iam:GetLoginProfile UserName=cy": {"LoginProfile": {"UserName": "cy"}},
+        "iam:GetLoginProfile UserName=deploy": {"Error": {"Code": "NoSuchEntity"}},
+        "iam:ListMFADevices UserName=ana": {"MFADevices": []},
+        "iam:ListMFADevices UserName=cy": {"MFADevices": [{"SerialNumber": "x"}]},
+        "iam:ListMFADevices UserName=deploy": {"MFADevices": []},
+        "iam:ListAccessKeys UserName=ana": {"AccessKeyMetadata": [
+            {"AccessKeyId": "AKIAOLD", "Status": "Active", "CreateDate": "2026-06-01T10:00:00Z"}]},
+        "iam:ListAccessKeys UserName=cy": {"AccessKeyMetadata": []},
+        "iam:ListAccessKeys UserName=deploy": {"AccessKeyMetadata": [
+            {"AccessKeyId": "AKIANEW", "Status": "Active", "CreateDate": "2026-11-20T10:00:00Z"},
+            {"AccessKeyId": "AKIADEAD", "Status": "Inactive", "CreateDate": "2025-01-01T10:00:00Z"}]},
+        "s3:ListBuckets": {"Buckets": [{"Name": "logs"}, {"Name": "public"}]},
+        "s3:GetPublicAccessBlock Bucket=logs": ON,
+        "s3:GetPublicAccessBlock Bucket=public": NO_BLOCK,
+        "s3:GetBucketPolicy Bucket=logs": {"Policy": json.dumps(TLS_ONLY)},
+        "s3:GetBucketPolicy Bucket=public": {"Error": {"Code": "NoSuchBucketPolicy"}},
+    }  # fmt: skip
+    out.update(over)
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def readings(**over):
+    settings, iam, s3 = aws.read_account(aws.dict_fetch(recorded(**over)))
+    return settings, iam, s3
+
+
+def test_an_account_is_read_as_facts():
+    settings, iam, s3 = readings()
+    assert [r.scope for r in (settings, iam, s3)] == [KEY, f"{KEY}/iam", f"{KEY}/s3"]
+    assert said(settings, KEY) == {
+        "account_id": [ACCT], "root_mfa": [False], "root_has_access_keys": [True],
+        "password_policy": [True], "password_minimum_length": [8],
+        "password_reuse_prevention": [0],  # not set: nothing is remembered
+        "block_public_acls": [True], "ignore_public_acls": [True],
+        "block_public_policy": [True], "restrict_public_buckets": [True],
+    }  # fmt: skip
+    ana = said(iam, f"aws:iam_user:{ACCT}:ana")
+    assert (ana["console_access"], ana["mfa_devices"], ana["part_of"]) == ([True], [0], [KEY])
+    assert said(iam, f"aws:iam_user:{ACCT}:deploy")["console_access"] == [False]
+    old = said(iam, f"aws:access_key:{ACCT}:AKIAOLD")
+    assert old == {"key_id": ["AKIAOLD"], "status": ["Active"], "created": ["2026-06-01"],
+                   "part_of": [f"aws:iam_user:{ACCT}:ana"]}  # fmt: skip
+    assert (iam.users, s3.buckets) == (3, 2)
+    public = said(s3, "aws:s3_bucket:public")
+    assert public["block_public_acls"] == [False] and public["has_policy"] == [False]
+    assert said(s3, "aws:s3_bucket:logs")["denies_insecure_transport"] == [True]
+    assert not (settings.uncovered or iam.uncovered or s3.uncovered)
+
+
+def test_what_aws_says_is_not_there_is_an_answer():
+    settings, _, _ = readings(
+        **{"iam:GetAccountPasswordPolicy": {"Error": {"Code": "NoSuchEntity"}}}
+    )
+    assert said(settings, KEY)["password_policy"] == [False] and not settings.uncovered
+    assert "password_minimum_length" not in said(settings, KEY)
+
+
+def test_what_is_refused_is_uncovered_in_its_own_scope_only():
+    settings, iam, s3 = readings(**{"s3:ListBuckets": {"Error": {"Code": "AccessDenied"}},
+                                    "iam:ListMFADevices UserName=cy": None})  # fmt: skip
+    assert "name" in s3.uncovered and "block_public_acls" in s3.uncovered
+    assert s3.refused == ["s3:ListBuckets"] and not settings.uncovered
+    # Not recorded is refused too; it leaves only what that call would show.
+    assert iam.uncovered == {"mfa_devices"}
+    assert "mfa_devices" not in said(iam, f"aws:iam_user:{ACCT}:cy")
+
+
+@pytest.mark.parametrize(
+    "statement, denies",
+    [
+        (TLS_ONLY["Statement"][0], True),
+        (TLS_ONLY["Statement"][0] | {"Principal": {"AWS": "*"}, "Action": ["s3:*"]}, True),
+        (TLS_ONLY["Statement"][0] | {"Condition": {"Bool": {"aws:SecureTransport": False}}}, True),
+        (TLS_ONLY["Statement"][0] | {"Effect": "Allow"}, False),
+        (TLS_ONLY["Statement"][0] | {"Action": "s3:GetObject"}, False),  # only some requests
+        (TLS_ONLY["Statement"][0] | {"Principal": {"AWS": "arn:aws:iam::1:root"}}, False),
+        (TLS_ONLY["Statement"][0] | {"Condition": {}}, False),
+    ],
+)
+def test_refusing_plain_http_is_read_from_the_policy(statement, denies):
+    assert aws.denies_insecure_transport({"Statement": [statement]}) is denies
+
+
+def by_norm(store):
+    out = {}
+    for n, k, r, _ in rules.results(store):
+        if n.startswith("nomos.norms.aws."):
+            out.setdefault(n.removeprefix("nomos.norms.aws."), {})[k] = r
+    return out
+
+
+def test_the_norms_on_one_account(store, opa):  # noqa: F811
+    rules.adopt(store, rules.load_norms(NORMS, opa), "ana")
+    aws.collect(store, aws.dict_fetch(recorded()))
+    rules.evaluate(store, opa)
+    got = by_norm(store)
+    assert got["root_account"] == {KEY: "deviates"}
+    assert got["password_policy"] == {KEY: "deviates"}
+    # Only users who can sign in to the console are asked for MFA.
+    assert got["console_mfa"] == {f"aws:iam_user:{ACCT}:ana": "deviates",
+                                  f"aws:iam_user:{ACCT}:cy": "conforms"}  # fmt: skip
+    # Only active keys; the clock is at 2026-12-01.
+    assert got["access_key_age"] == {f"aws:access_key:{ACCT}:AKIAOLD": "deviates",
+                                     f"aws:access_key:{ACCT}:AKIANEW": "conforms"}  # fmt: skip
+    assert got["bucket_transport"] == {"aws:s3_bucket:logs": "conforms",
+                                       "aws:s3_bucket:public": "deviates"}  # fmt: skip
+    # `public` has no block of its own, and the account's covers it.
+    assert got["bucket_public_access"] == {"aws:s3_bucket:logs": "conforms",
+                                           "aws:s3_bucket:public": "conforms"}  # fmt: skip
+    titles = {f["norm"]: f for f in rules.findings(store)}
+    assert titles["nomos.norms.aws.root_account"]["severity"] == "critical"
+    reasons = [d["reason"] for d in titles["nomos.norms.aws.password_policy"]["deviations"]]
+    assert sorted(reasons) == ["only the last 0 passwords are refused, fewer than 24",
+                               "passwords may be 8 characters, fewer than 14"]  # fmt: skip
+
+    # The account's block is turned off: `public` is now open.
+    off = {"PublicAccessBlockConfiguration": {}}
+    aws.collect(store, aws.dict_fetch(recorded(**{f"s3control:GetPublicAccessBlock AccountId={ACCT}": off})))  # fmt: skip
+    rules.evaluate(store, opa)
+    assert by_norm(store)["bucket_public_access"]["aws:s3_bucket:public"] == "deviates"
+
+
+def test_a_refused_read_is_unknown_and_keeps_what_was_known(store, opa):  # noqa: F811
+    rules.adopt(store, rules.load_norms(NORMS, opa), "ana")
+    aws.collect(store, aws.dict_fetch(recorded()))
+    rules.evaluate(store, opa)
+    refused = {"Error": {"Code": "AccessDenied"}}
+    aws.collect(store, aws.dict_fetch(recorded(**{
+        "iam:GetAccountPasswordPolicy": refused, "s3:GetBucketPolicy Bucket=logs": refused})))  # fmt: skip
+    rules.evaluate(store, opa)
+    got = by_norm(store)
+    assert got["password_policy"][KEY] == "unknown"
+    assert got["bucket_transport"]["aws:s3_bucket:logs"] == "unknown"
+    # Refused is not changed: the policy that was read is still held.
+    from nomos import reconcile
+
+    view = reconcile.view_item(store, aws.GRAPH, KEY)
+    facts = store.attributes([view], ["password_minimum_length"])[view]
+    assert [json.loads(v) for v, *_ in facts["password_minimum_length"]] == [8]
+    # A finding already open stays open while unknown.
+    assert any(f["norm"] == "nomos.norms.aws.password_policy" for f in rules.findings(store))
+
+
+def test_responses_recorded_to_a_file(tmp_path):
+    path = tmp_path / "account.json"
+    path.write_text(json.dumps(recorded()))
+    settings, iam, s3 = aws.read_account(aws.file_fetch(str(path)))
+    assert (iam.users, s3.buckets) == (3, 2) and said(settings, KEY)["root_mfa"] == [False]
+
+
+def test_every_aws_norm_names_its_reference(opa):  # noqa: F811
+    for n in rules.load_norms(NORMS, opa):
+        refs = n.meta["references"]
+        assert n.meta["origin"] == "cis" and refs
+        for r in refs:
+            assert r["benchmark"] == "CIS Amazon Web Services Foundations Benchmark"
+            assert r["version"] == "3.0.0" and r["recommendation"]
+
+
+def test_boto3_reads_every_page_and_says_what_was_refused():
+    import boto3
+    from botocore.stub import Stubber
+
+    session = boto3.Session(
+        aws_access_key_id="x", aws_secret_access_key="x", region_name="us-east-1"
+    )
+    iam, s3 = session.client("iam"), session.client("s3")
+    fetch = aws.boto3_fetch(clients={"iam": iam, "s3": s3})
+    user = {"Path": "/", "UserId": "AIDAEXAMPLE000000001", "CreateDate": "2026-01-01T00:00:00Z"}
+    with Stubber(iam) as si, Stubber(s3) as ss:
+        si.add_response("list_users", {"Users": [user | {"UserName": "a", "Arn": "arn:aws:iam::1:user/a"}],
+                                       "IsTruncated": True, "Marker": "m"})  # fmt: skip
+        si.add_response("list_users", {"Users": [user | {"UserName": "b", "Arn": "arn:aws:iam::1:user/b"}],
+                                       "IsTruncated": False}, {"Marker": "m"})  # fmt: skip
+        si.add_client_error("get_login_profile", "NoSuchEntity", http_status_code=404)
+        ss.add_client_error("get_bucket_policy", "AccessDenied", http_status_code=403)
+        ss.add_client_error("get_bucket_location", "NoSuchBucket", http_status_code=404)
+
+        got = fetch("iam", "ListUsers")
+        assert [u["UserName"] for u in got["Users"]] == ["a", "b"]  # both pages
+        with pytest.raises(aws.Missing):
+            fetch("iam", "GetLoginProfile", UserName="b")
+        with pytest.raises(aws.Refused):
+            fetch("s3", "GetBucketPolicy", Bucket="logs")
+        # Anything else is an error, not an answer.
+        from botocore.exceptions import ClientError
+
+        with pytest.raises(ClientError):
+            fetch("s3", "GetBucketLocation", Bucket="gone")
