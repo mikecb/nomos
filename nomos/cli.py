@@ -59,6 +59,7 @@ def _main(argv: list[str] | None = None) -> int:
             "azure",
             "entra",
             "okta",
+            "kubernetes",
             "sign-in",
             "usage",
         ],  # fmt: skip
@@ -70,7 +71,7 @@ def _main(argv: list[str] | None = None) -> int:
         "--url: which feeds (all three if none); for gcp: project IDs; for "
         "gcp-recommender: project IDs, folders/ID or organizations/ID; for azure: "
         "subscription IDs; for workspace, entra or okta: a name for the account, tenant "
-        "or org; for sign-in: the directory (entra, okta or workspace) and its name as "
+        "or org; for kubernetes: a name for the cluster; for sign-in: the directory (entra, okta or workspace) and its name as "
         "given when it was read; for usage: the GCP project, folders/ID or organizations/ID, or the AWS "
         "account ID, whose audit log petrify read",
     )
@@ -95,9 +96,15 @@ def _main(argv: list[str] | None = None) -> int:
         help="for aws: an OIDC provider (its URL without https://, globs allowed) whose "
         "tokens only workloads hold, besides GitHub Actions and EKS (repeatable)",
     )
-    c.add_argument("--owner-label", default="owner", help="for gcp: the label that names an owner")
+    c.add_argument("--context", help="for kubernetes: the kubeconfig context kubectl should use")
     c.add_argument(
-        "--owner-domain", help="for gcp: the email domain that makes an owner label a person"
+        "--owner-label",
+        default="owner",
+        help="for gcp and kubernetes: the label that names an owner",
+    )
+    c.add_argument(
+        "--owner-domain",
+        help="for gcp and kubernetes: the email domain that makes an owner label a person",
     )
     c.add_argument(
         "--customer", default="my_customer", help="for workspace: the customer ID to read"
@@ -299,6 +306,26 @@ def _main(argv: list[str] | None = None) -> int:
             print(f"  {reading.people} roles people may assume not read (DESIGN 6.8; --people)")
         for call in reading.unread:
             print(f"  not read: {call}")
+    elif args.cmd == "collect" and args.source == "kubernetes":
+        from nomos.collect import kubernetes
+
+        if len(args.target) != 1:
+            print("kubernetes reads one cluster: NAME [--context CONTEXT]", file=sys.stderr)
+            return 2
+        fetch = (
+            kubernetes.file_fetch(args.file)
+            if args.file
+            else kubernetes.kubectl_fetch(args.context)
+        )
+        for stats, reading in kubernetes.collect(
+            store, fetch, args.target[0], args.owner_label, args.owner_domain
+        ):
+            print(
+                f"{reading.scope}: {stats.staged} facts read, {stats.opened} new, "
+                f"{stats.closed} closed"
+            )
+            for call in reading.refused:
+                print(f"  refused: {call}")
     elif args.cmd == "collect" and args.source == "sign-in":
         from nomos.collect import sign_in
 

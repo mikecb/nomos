@@ -3499,3 +3499,75 @@ Short of the design, and known to be:
   view, or an evaluator that can take overrides, before it is run at size.
 - **Not shown with `adopt`.** `nomos adopt` does not yet show the what-if
   before it adopts. Run `nomos what-if --norm FILE` first.
+
+## 53. The Kubernetes collector, and the first cluster norms, 2026-12-04
+
+DESIGN 14 puts cluster APIs in the first phase, beside the clouds. This is
+the collector, and five norms that refer to the CIS Kubernetes Benchmark.
+
+**Reading** (`nomos collect kubernetes NAME [--context CONTEXT]`,
+`nomos/collect/kubernetes.py`). One cluster per run, through `kubectl get
+--raw` and a kubeconfig context. So the cluster's own sign-in (a cloud's,
+OIDC, a token) stays kubectl's business, and Nomos holds no credential. It
+reads every page, 500 at a time. It reads:
+
+- **the cluster:** its name and version;
+- **namespaces:** each, with its owner label. An address, or a name with
+  `--owner-domain`, names a person, as GCP's labels do;
+- **service accounts:** each, and whether it mounts its token by default;
+- **roles:** each ClusterRole and Role, with what it allows, one fact per
+  verb and resource (`get /secrets`, `update apps/*`);
+- **bindings:** each subject of each binding, as a grant to it on the
+  cluster or the namespace, defined by the role. A user named by an
+  address is a person, and links by verified email to the directories. Any
+  other user, or a group, is a name;
+- **workloads:** Deployments, StatefulSets, DaemonSets, Jobs and CronJobs.
+  For each: its service account, its images, whether any container is
+  privileged, whether it shares the node's network, process or IPC
+  namespace, and whether it mounts its token. A Job a CronJob made is left
+  to the CronJob.
+
+Pods are not read: they come and go with their workloads, which say what
+they are. Secrets and ConfigMaps are not read at all. There are three
+scopes per cluster, each read whole: the cluster and its namespaces and
+accounts, its RBAC, and its workloads. A list refused leaves its
+predicates uncovered.
+
+**The norms** (`norms/k8s`), each naming its recommendation of the CIS
+Kubernetes Benchmark v1.9.0 by number. The numbers were checked against
+kube-bench's published mapping for that version (Apache 2.0), reading only
+the numbers and titles.
+
+| Norm | Recommendation | Deviates where |
+|---|---|---|
+| `cluster_admin` | 5.1.1 | cluster-admin is bound to anyone but `system:masters` |
+| `role_wildcards` | 5.1.3 | a role of the estate's own (not `system:`) allows by `*` |
+| `default_service_account` | 5.1.5 | a workload runs as its namespace's `default` account |
+| `privileged` | 5.2.2 | a workload runs a privileged container |
+| `host_namespaces` | 5.2.3, 5.2.4, 5.2.5 | a workload shares the node's process, IPC or network namespace |
+
+The benchmark's 5.2 asks that the cluster not *admit* such pods. These
+norms check the workloads the cluster runs, whatever admitted them. That is
+what Nomos can see, and what matters if admission was ever looser.
+
+**Tested:**
+
+- **Reading, from recorded responses:** what is kept; a refused list
+  uncovered in its own scope only; `kubectl` read page by page, and a
+  refusal.
+- **In Rego:** each norm.
+- **End to end with Postgres and OPA:** each norm's result on one cluster;
+  every norm names its reference; the command, from a recording.
+
+Short of the design, and known to be:
+
+- **No usage.** petrify reads the Kubernetes audit log, but its saved
+  behaviour is not read for clusters yet, so RBAC grants are not judged
+  against use.
+- **Nothing links a cluster to its cloud.** A GKE or EKS cluster is not yet
+  joined to the project or account it runs in, nor a workload's image to the
+  repository it was built from.
+- **Not every CIS recommendation.** Only those that can be judged from the
+  API objects read here. Those about the control plane's flags, the
+  kubelet's files, or admission configuration are not.
+- **Never run against a real cluster.**
