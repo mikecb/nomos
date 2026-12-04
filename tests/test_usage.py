@@ -8,6 +8,7 @@ from nomos import reconcile, rules
 from nomos.collect import aws, gcp, usage, workspace
 from tests.test_auth import issuer  # noqa: F401
 from tests.test_aws import ACCT, APP_POLICY, trails
+from tests.test_aws import TRAIL as AWS_TRAIL
 from tests.test_aws import recorded as aws_recorded
 from tests.test_gcp import NORMS, SA, P
 from tests.test_gcp import recorded as project_recorded
@@ -385,6 +386,14 @@ def test_the_trails_say_what_the_log_could_show(store, opa):  # noqa: F811
 
 def test_a_trail_in_one_region_shows_no_absence(store, opa):  # noqa: F811
     found, (reading,) = aws_results(store, opa, cloudtrail(), **trails(multi_region=False))
+    assert "*" in reading.unrecorded
+    assert found[APP_GRANT][0] == "unknown"
+
+
+def test_a_trail_that_does_not_deliver_shows_no_absence(store, opa):  # noqa: F811
+    status = {f"cloudtrail:GetTrailStatus Name={AWS_TRAIL}": {
+        "IsLogging": True, "LatestDeliveryError": "NoSuchBucket"}}  # fmt: skip
+    found, (reading,) = aws_results(store, opa, cloudtrail(), **status)
     assert "*" in reading.unrecorded
     assert found[APP_GRANT][0] == "unknown"
 

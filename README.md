@@ -70,8 +70,9 @@ Building has started. What exists:
   service accounts and privileges.
 - `nomos/collect/directory.py`: people and groups from any SCIM 2.0
   directory, or a SCIM export; linked to GitHub users by login.
-- `norms/`: forty-three norms in Rego, with tests: six each for AWS, GCP
-  and Azure, referring to recommendations of the CIS AWS Foundations
+- `norms/`: forty-five norms in Rego, with tests: eight for AWS (one of
+  them Nomos's own: a trail that logs and does not deliver), six each for
+  GCP and Azure, the others referring to recommendations of the CIS AWS Foundations
   Benchmark v3.0.0, the CIS Google Cloud Platform Foundation Benchmark
   v3.0.0 and the CIS Microsoft Azure Foundations Benchmark v3.0.0 by
   number, five for Kubernetes, referring to the CIS Kubernetes Benchmark

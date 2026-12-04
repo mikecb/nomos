@@ -3739,3 +3739,41 @@ the account (`<account>.s3-control.<region>.amazonaws.com`).
 
 **Tested:** a bucket call is sent to `https://s3.amazonaws.com/logs`, not
 to a host named for the bucket.
+
+## 56. A trail that logs and delivers nothing, 2026-12-04
+
+The first run against a real account (55) found a CloudTrail trail that
+AWS reported as logging, and that had not delivered a log file since 2021:
+the bucket it wrote to, in another account, had been deleted. Nomos read
+only `IsLogging`, so the trail looked healthy, and usage would have taken
+it as recording the account.
+
+**Reading.** `GetTrailStatus` also gives the last error met delivering log
+files to S3, kept until a delivery succeeds. Each trail now has
+`delivering` (no such error) and, where there is one, `delivery_error`.
+
+**The norms.**
+
+- `cloudtrail_all_regions` (CIS Amazon Web Services Foundations
+  Benchmark 3.0.0, 3.1). At least one trail is logging, records every
+  region and every management event, and is delivering. It deviates
+  where none is, or where there is no trail, and names what each trail
+  lacks. A trail read before delivery was read counts as delivering.
+- `trail_delivers`, Nomos's own. A trail that is logging and has a
+  delivery error deviates, whatever other trails do. This is the finding
+  the real account needed: its other trail met 3.1, so 3.1 alone would
+  have said nothing.
+
+**Usage.** A trail that is not delivering no longer counts as recording
+the account (46).
+
+**Tested:**
+
+- **In Rego:** each norm, including a failing trail beside a good one.
+- **Reading:** a delivery error recorded.
+- **End to end:** the trail's bucket deleted, so both norms deviate; and a
+  role's unused actions become unknown, not absent.
+
+Short of the design, and known to be:
+
+- **Only S3 delivery.** A failing CloudWatch Logs delivery is not read.
