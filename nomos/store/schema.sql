@@ -491,10 +491,13 @@ CREATE TRIGGER finding_answer_no_update BEFORE UPDATE OR DELETE ON finding_answe
 -- granted and revoked them are in `decision`.
 CREATE TABLE IF NOT EXISTS role (
     person     bigint NOT NULL REFERENCES item,   -- a person's view item
-    role       text NOT NULL CHECK (role IN ('nomos_owner')),
+    role       text NOT NULL CHECK (role IN ('nomos_owner', 'auditor')),
     granted_at timestamptz NOT NULL,
     PRIMARY KEY (person, role)
 );
+-- An auditor reads a person's use (DESIGN 6.8), which a Nomos owner does not.
+ALTER TABLE role DROP CONSTRAINT IF EXISTS role_role_check;
+ALTER TABLE role ADD CONSTRAINT role_role_check CHECK (role IN ('nomos_owner', 'auditor'));
 
 -- What people decided, who, and how they signed in (DESIGN 12.1). Append-only.
 CREATE TABLE IF NOT EXISTS decision (

@@ -22,10 +22,13 @@ and this keeps less of it:
                     not use.
 
 Counts, times of day, and everything else petrify says are dropped before
-anything is written. People's use is not read: DESIGN 6.8 admits it only
-where it is read by the grant's owner, the person and audit, and Nomos does
-not limit reading so yet. They are counted and left out, as is anyone the
-log names who is not known not to be a person.
+anything is written. People's use is read only when asked (`people`), and
+only on GCP: DESIGN 6.8 admits it where it is read by the owner of what the
+grant is on, the person and audit, and authority.py limits it so. Their
+profile is narrower: the permissions used and the day each last was, no
+resources and nothing refused, marked `personal`. Otherwise people are
+counted and left out, as is anyone the log names who is not known not to
+be a person.
 
 On GCP that is a service account. On AWS it is a workload's role: one its
 trust policy lets only workloads assume (AWS services, GitHub Actions, an
@@ -89,6 +92,7 @@ class Reading:
     # Whence what the log could not show: the log's own limits and the
     # person reading ("declared"), or the account's trails ("trails").
     coverage: str = "declared"
+    people_read: int = 0
 
 
 @dataclass
@@ -162,11 +166,13 @@ def read(
     recorded: list[str] = (),
     workloads: set[str] = frozenset(),
     trails: Trails | None = None,
+    people: bool = False,
 ) -> Reading:
     """The window and the profiles of the log of one project, folder,
     organisation or AWS account. `workloads` are the AWS roles, as
     `<account>/<name>`, known to be workloads' (none, for GCP). `trails` is
-    what the account's trails recorded for the whole window, where known."""
+    what the account's trails recorded for the whole window, where known.
+    `people` reads people's use too, on GCP, for those 6.8 lets read it."""
     if doc.get("petrify") != "behavior":
         raise Unreadable('not petrify\'s saved behaviour (no "petrify": "behavior")')
     if not isinstance(doc.get("version"), int) or doc["version"] > SHAPE:
@@ -221,12 +227,40 @@ def read(
             )
         hidden.update(missed if trails.every_region else ["*"])
     say(window, "UsageWindow", wtype, "coverage", r.coverage)
+    # Whether a person's absence from this log is known: only where their
+    # use was read. On AWS, CloudTrail names the role a person assumed, not
+    # the person, so it never is.
+    people = people and provider == "gcp"
+    say(window, "UsageWindow", wtype, "people_read", people)
     r.unrecorded = sorted(hidden)
     for glob in r.unrecorded:
         say(window, "UsageWindow", wtype, "unrecorded", glob)
 
     for entry in doc.get("subjects", []):
         who = principal(str(entry.get("subject", "")), provider, workloads)
+        if who == "person" and people:
+            # Held against the grant, read only by the owner of what it is
+            # on, the person and audit (authority.py), and as narrow as the
+            # check needs: what was used and the day it last was, no
+            # resources and nothing refused.
+            r.people_read += 1
+            email = str(entry["subject"]).lower()
+            pkey_ = f"gcp:person:{email}"
+            say(pkey_, "Person", "gcp_user", "verified_email", email)
+            profile = f"{scope}:{email}"
+            for pred, value, is_item in (
+                ("of", pkey_, True),
+                ("on", pkey, True),
+                ("personal", True, False),
+            ):
+                say(profile, "Usage", "gcp_personal_usage", pred, value, is_item)
+            for used in entry.get("allowed", []):
+                say(profile, "Usage", "gcp_personal_usage", "used", used["permission"])
+                days = [d for res in used.get("resources", []) if (d := _day(res.get("last")))]
+                if days:
+                    say(profile, "Usage", "gcp_personal_usage", "last_used",
+                        [used["permission"], max(days).isoformat()])  # fmt: skip
+            continue
         if who == "person":
             r.people += 1
             continue
@@ -302,9 +336,15 @@ def trails_of(store: Store, account: str, since: date) -> Trails | None:
 
 
 def collect(
-    store: Store, doc: dict, target: str, since: date, until: date, recorded: list[str] = ()
+    store: Store,
+    doc: dict,
+    target: str,
+    since: date,
+    until: date,
+    recorded: list[str] = (),
+    people: bool = False,
 ) -> tuple[RunStats, Reading]:
     trails = trails_of(store, target, since) if doc.get("provider") == "aws" else None
-    reading = read(doc, target, since, until, recorded, workloads_of(store, doc), trails)
+    reading = read(doc, target, since, until, recorded, workloads_of(store, doc), trails, people)
     stats = store.collect(GRAPH, [reading.scope], reading.assertions, uncovered=reading.uncovered)
     return stats, reading

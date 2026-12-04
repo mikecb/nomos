@@ -103,6 +103,12 @@ def _main(argv: list[str] | None = None) -> int:
         "and gcp: responses recorded to a file; for usage: what `petrify show --json` "
         "wrote of the audit log",
     )
+    c.add_argument(
+        "--people",
+        action="store_true",
+        help="for usage, on GCP: read people's use too, which only the owner of what a "
+        "grant is on, the person and an auditor may then read (DESIGN 6.8)",
+    )
     c.add_argument("--since", help="for usage: the first day the log covers (YYYY-MM-DD)")
     c.add_argument("--until", help="for usage: the last day the log covers (YYYY-MM-DD)")
     c.add_argument(
@@ -167,9 +173,15 @@ def _main(argv: list[str] | None = None) -> int:
     bs.add_argument("graph")
     bs.add_argument("key")
     for verb in ("grant", "revoke"):
-        g = sub.add_parser(verb, help=f"{verb} the Nomos owner role (a Nomos owner only)")
+        g = sub.add_parser(verb, help=f"{verb} a role (a Nomos owner only)")
         g.add_argument("graph")
         g.add_argument("key")
+        g.add_argument(
+            "--role",
+            choices=["nomos_owner", "auditor"],
+            default="nomos_owner",
+            help="an auditor may read people's use (DESIGN 6.8)",
+        )
     sub.add_parser("decisions", help="the latest decisions, who made them and how")
     an = sub.add_parser("answer", help="answer a finding, signed in by a token")
     an.add_argument("finding", help="its number, or its fnd_ key")
@@ -368,6 +380,7 @@ def _main(argv: list[str] | None = None) -> int:
                 date.fromisoformat(args.since),
                 date.fromisoformat(args.until),
                 args.recorded,
+                args.people,
             )
         except (usage.Unreadable, ValueError) as e:
             print(f"usage: {e}", file=sys.stderr)
@@ -386,6 +399,11 @@ def _main(argv: list[str] | None = None) -> int:
             )
         if reading.unrecorded:
             print(f"  not recorded by the log: {', '.join(reading.unrecorded)}")
+        if reading.people_read:
+            print(
+                f"  {reading.people_read} people's use read, for the owner of what each grant "
+                "is on, the person and audit only"
+            )
         if reading.people:
             print(f"  {reading.people} people's use not read (DESIGN 6.8)")
         if reading.not_workloads:
@@ -587,7 +605,7 @@ def _main(argv: list[str] | None = None) -> int:
         decide.bootstrap(store, answers.record(store, args.graph, args.key), getpass.getuser())
     elif args.cmd in ("grant", "revoke"):
         record = answers.record(store, args.graph, args.key)
-        getattr(decide, args.cmd)(store, signed_in(store), record)
+        getattr(decide, args.cmd)(store, signed_in(store), record, args.role)
     elif args.cmd == "decisions":
         for d in decide.ledger(store):
             who = d["by"] or d["via"].get("by", "-")

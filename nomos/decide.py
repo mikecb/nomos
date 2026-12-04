@@ -10,7 +10,8 @@ may make it and recorded with how they signed in (DESIGN 10.3, 12.1, 12.3).
     approving, refusing or retiring    the sub-control's owner, as Pallas
       a binding; saying why a            names them, or a Nomos owner: a
       sub-control stays unbound          person, not an agent
-    granting and revoking roles        a Nomos owner, signed in recently
+    granting and revoking roles        a Nomos owner, signed in recently;
+      (Nomos owner, auditor)             each grant is in the ledger
     proposing a system                 anyone signed in, an agent included
     confirming a system                the person who will own it
     amending or retiring a system      its owner, or a Nomos owner
@@ -31,7 +32,8 @@ from nomos import answers, auth, controls, graph, rules, severity, systems, team
 from nomos.auth import Forbidden, Principal
 from nomos.store import Store
 
-ROLES = ("nomos_owner",)
+# An auditor reads what a Nomos owner may not: a person's use (DESIGN 6.8).
+ROLES = ("nomos_owner", "auditor")
 
 
 # -- the ledger -------------------------------------------------------------------------

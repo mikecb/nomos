@@ -1,7 +1,7 @@
 # METADATA
-# title: What a role grants a service account or a group is used
+# title: What a role grants a service account, a group or a person is used
 # description: >-
-#   For each role a service account or a group holds on a GCP project,
+#   For each role a service account, a group or a person holds on a GCP project,
 #   folder or organisation, the permissions the role grants that nobody it
 #   grants to used, there or anywhere under it, in the window the audit logs
 #   were read for. An unused permission is an absence, so it is known only
@@ -10,14 +10,17 @@
 #   recording the permission (a read of data is not recorded where Data
 #   Access logs are off). And only where Nomos knows who it grants to: a
 #   group's people, whose use is not read, and members from outside the
-#   directory leave an absence unknown. A permission is counted as used under
-#   every grant that allows it.
+#   directory leave an absence unknown. A person's use is known only where
+#   it was read (DESIGN 6.8), and a finding that rests on it is marked
+#   personal: it is read only by the owner of what the grant is on, the
+#   person and audit, and never published. A permission is counted as used
+#   under every grant that allows it.
 # custom:
 #   nomos:
 #     select:
 #       class: Entitlement
 #       type: [gcp_project_role, gcp_folder_role, gcp_organization_role]
-#       where: {member_type: [serviceAccount, group]}
+#       where: {member_type: [serviceAccount, group, user]}
 #     reads:
 #       role: one
 #       member: one
@@ -37,13 +40,13 @@
 #         steps:
 #           - {follow: [on]}
 #           - {follow: [on], direction: in, class: UsageWindow}
-#         reads: {on: one, window_from: one, window_to: one, unrecorded: many}
+#         reads: {on: one, window_from: one, window_to: one, unrecorded: many, people_read: one}
 #       windows_below:
 #         steps:
 #           - {follow: [on]}
 #           - {follow: [contains], depth: 10}
 #           - {follow: [on], direction: in, class: UsageWindow}
-#         reads: {on: one, window_from: one, window_to: one, unrecorded: many}
+#         reads: {on: one, window_from: one, window_to: one, unrecorded: many, people_read: one}
 #       holder:
 #         follow: [grants_to]
 #         reads: {external_members: one}
@@ -104,7 +107,29 @@ people := {m.key | some m in input.needs.members; m.class == "Person"}
 
 outside := sum([n | some h in input.needs.holder; n := h.attrs.external_members; is_number(n)])
 
-unread_holders := count(people) + outside
+# People's use is read only where every log read says it was.
+people_read if {
+	count(windows) > 0
+	every w in windows {
+		w.attrs.people_read == true
+	}
+}
+
+# The people the grant reaches: a group's, or the person it is to.
+reached_people := count(people) + to_a_person
+
+to_a_person := 1 if input.item.attrs.member_type == "user"
+
+else := 0
+
+unread_people := 0 if people_read
+
+else := reached_people
+
+unread_holders := unread_people + outside
+
+# A finding that rests on a person's use (authority.py).
+personal := reached_people > 0
 
 unused := {p | some p in granted; not p in used; not hidden(p)}
 
@@ -140,6 +165,7 @@ deviation contains d if {
 		"cites": ["role", "on", "member_type", "needs.definition", "needs.below", "needs.windows", "needs.windows_below", "needs.holder", "needs.members", "needs.usage", "needs.members_usage"],
 		"level": "permission",
 		"unused": count(unused),
+		"personal": personal,
 		"narrower": {
 			"grant": input.item.attrs.role,
 			"to": input.item.attrs.member,

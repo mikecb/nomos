@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.38 · 2026-12-04 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.39 · 2026-12-04 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -3142,3 +3142,75 @@ Short of the design, and known to be:
   was used would often be better than a custom one. Nomos holds only the
   roles that are granted somewhere, so it does not look for one.
 - **Never run against a real estate.**
+
+## 48. People's use, read by the owner, the person and audit, 2026-12-04
+
+Until now Nomos left people's use out (42). DESIGN 6.8 admits it on terms:
+held against the grant, not the person; read by the owner of what the
+grant is on, by the person, and by audit; never published in a feed; and
+no finer than the day an access was last used. Those limits are now built,
+and people's use is read when asked.
+
+**Reading** (`nomos collect usage --people`). This works on GCP only:
+CloudTrail names the role a person assumed, not the person. A person's
+profile is narrower than an account's. It keeps the permissions used and
+the day each last was. It keeps no resources and nothing refused, which
+the check does not need. It is marked `personal`. The window says whether
+people's use was read (`people_read`). Without `--people`, people are
+counted and left out as before.
+
+**The rule** (`unused_permissions`). It now also judges roles granted to a
+person (`user:`). A person, and a group's people, count as read only where
+every log read says `people_read`. Otherwise it is undecided, as before. A
+deviation that rests on a person's use is marked `personal`: a role granted
+to a person, or to a group with people in it.
+
+**Who reads it** (`authority.py`):
+
+- **A personal finding** is seen by three people. The owner of what the
+  grant is on, who already sees every grant on what they own. The person
+  holding the grant, themselves or through an account they own. And an
+  auditor.
+- **Not by a norm's owner, nor a Nomos owner as such.** A Nomos owner
+  still sees everything else. For them a personal finding is not found, as
+  anything out of sight is.
+- **A personal usage profile** has the same three readers. They are found
+  through what the profile is `on` and whom it is `of`. Searches and path
+  questions skip it for everyone else.
+- **The auditor role** is new (`nomos grant --role auditor`). A Nomos owner
+  grants it, and each grant is in the ledger. So a Nomos owner can make
+  themselves an auditor, but not without saying so.
+
+**Where it goes:**
+
+- **Feeds.** A personal finding is not published in any feed, and so not
+  in the OCSF export either.
+- **Routing.** A personal finding is sent once, to the owner of what the
+  grant is on, and to no one else. It does not go to a default recipient,
+  a norm's owner, or up a chain of owners. Answers to it are not sent on.
+  With no owner, it is held.
+
+**Tested:**
+
+- **In Rego:** a person's use is unknown unless read, and a deviation once
+  read, marked personal; a group with people is decided where their use
+  was read; a service account's finding is not personal.
+- **Reading:** a person's profile is kept narrow; on AWS no people's use
+  is read.
+- **End to end with Postgres and OPA:** with dana owning a project where
+  ana holds `roles/owner` and used none of it, ana's finding and profile
+  are seen by dana, ana and an auditor, and not by a Nomos owner. It is
+  absent from `get_finding` and `list_findings` for them and from the
+  findings feed, and routed to dana alone.
+
+Short of the design, and known to be:
+
+- **The command line reads everything.** `nomos findings`, `results` and
+  `narrower` run with the database's own access, as whoever runs Nomos.
+  The limits are on the tools and feeds people and agents use.
+- **The person's own view is only of grants to them**, or to an account
+  they own. A grant to a group they are in is not theirs to see.
+- **People's use on AWS, Azure and the directories is not read.** On AWS
+  it would need the session behind an assumed role, which petrify
+  collapses to the role.
+- **Never run against a real estate or log.**

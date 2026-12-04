@@ -141,3 +141,38 @@ test_the_narrower_role_keeps_what_was_used_and_what_cannot_be_seen if {
 		"keep": ["a.b.get"], "keep_unseen": ["a.b.list"], "drop": 1,
 	}
 }
+
+read_people(on) := {"attrs": object.union(window(on, []).attrs, {"people_read": true})}
+
+to_ana(needs) := object.union(
+	grant("P", needs),
+	{"item": {"attrs": {"member": "user:ana@x.org", "member_type": "user"}}},
+)
+
+test_a_persons_use_is_unknown_unless_read if {
+	unread := to_ana(read_p)
+	count(norm.deviation) == 0 with input as unread
+	some u in norm.undecided with input as unread
+	u.reason == "1 of those it grants to are people or outside the directory, whose use is not read"
+
+	read := to_ana({"windows": [read_people("P")], "usage": [used("P", ["a.b.get"])]})
+	some d in norm.deviation with input as read
+	d.personal == true
+	startswith(d.reason, "user:ana@x.org used 1 of the 3")
+}
+
+test_a_group_with_people_is_decided_where_their_use_was_read if {
+	g := group({
+		"windows": [read_people("P")],
+		"members": [{"key": "ana", "class": "Person"}],
+		"members_usage": [used("P", ["a.b.get"])],
+	})
+	some d in norm.deviation with input as g
+	d.personal == true
+	d.unused == 2
+}
+
+test_a_service_accounts_finding_is_not_personal if {
+	some d in norm.deviation with input as grant("P", object.union(read_p, {"usage": [used("P", ["a.b.get"])]}))
+	d.personal == false
+}
