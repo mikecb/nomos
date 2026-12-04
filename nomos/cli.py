@@ -44,21 +44,25 @@ def _main(argv: list[str] | None = None) -> int:
     sub.add_parser("init-db", help="create the tables")
     sub.add_parser("counts", help="row counts of the main tables")
     c = sub.add_parser("collect", help="read a source into its graph")
-    c.add_argument("source", choices=["github", "directory", "pallas", "aws"])
+    c.add_argument("source", choices=["github", "directory", "pallas", "aws", "gcp"])
     c.add_argument(
         "target",
         nargs="*",
         help="for github: owner/repository; for a directory: its name; for pallas with "
-        "--url: which feeds (all three if none)",
+        "--url: which feeds (all three if none); for gcp: project IDs",
     )
     c.add_argument("--url", help="for pallas: its base URL (token in NOMOS_PALLAS_TOKEN)")
     c.add_argument("--profile", help="for aws: the credentials profile boto3 should use")
     c.add_argument("--owner-tag", default="owner", help="for aws: the tag that names an owner")
+    c.add_argument("--owner-label", default="owner", help="for gcp: the label that names an owner")
+    c.add_argument(
+        "--owner-domain", help="for gcp: the email domain that makes an owner label a person"
+    )
     c.add_argument("--scim", help="for a directory: its SCIM base URL (token in NOMOS_SCIM_TOKEN)")
     c.add_argument(
         "--file",
-        help="for a directory: a SCIM export; for pallas: one feed's snapshot; for aws: "
-        "responses recorded to a file",
+        help="for a directory: a SCIM export; for pallas: one feed's snapshot; for aws "
+        "and gcp: responses recorded to a file",
     )
     c.add_argument(
         "--github-attribute", help="for a directory: the attribute holding GitHub logins"
@@ -198,6 +202,20 @@ def _main(argv: list[str] | None = None) -> int:
             )
             for call in reading.refused:
                 print(f"  refused: {call}")
+    elif args.cmd == "collect" and args.source == "gcp" and args.target:
+        from nomos.collect import gcp
+
+        fetch = gcp.file_fetch(args.file) if args.file else gcp.google_fetch()
+        for project in args.target:
+            for stats, reading in gcp.collect(
+                store, fetch, project, args.owner_label, args.owner_domain
+            ):
+                print(
+                    f"{reading.scope}: {stats.staged} facts read, {stats.opened} new, "
+                    f"{stats.closed} closed"
+                )
+                for call in reading.refused:
+                    print(f"  refused: {call}")
     elif args.cmd == "collect" and not args.target:
         print("name what to read", file=sys.stderr)
         return 2

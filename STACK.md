@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.26 · 2026-12-04 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.27 · 2026-12-04 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -2090,7 +2090,8 @@ were checked against Prowler's published mapping of that version (Apache
   held, and an open finding open. `opa test` on each norm. Every AWS norm
   is checked to carry its reference.
 - **The command:** `nomos collect aws --file`, run against a recording
-  with one call refused, prints that refusal.
+  with one call refused, prints that refusal. This was run by hand when this
+  section was written, not by a test; the test came with 36.
 
 Short of the design, and known to be:
 
@@ -2153,3 +2154,108 @@ Short of the design, and known to be:
 - **An email that is in no directory** is still a person, with no name,
   no manager and nothing to say whether they have left. Findings go to
   the address.
+
+## 36. The GCP collector, and the first grants read from a cloud, 2026-12-04
+
+The second cloud, kept to what six norms and the leaver norm need. It is
+the first cloud whose grants are read: a GCP IAM policy names people by
+email, so the identity rule on verified email joins them to the directory,
+and `leaver_access` (31) now asks about cloud projects as well as
+repositories.
+
+**The reader** (`nomos/collect/gcp.py`) reads one project per name given:
+
+| Read | From | As |
+|---|---|---|
+| The project and its labels | Resource Manager `projects.get` | `Account`, `gcp_project` |
+| Its IAM policy | Resource Manager `projects.getIamPolicy` (version 3) | one `Entitlement` (`gcp_project_role`) per role and member, `on` the project, `grants_to` the member |
+| Service accounts | IAM `serviceAccounts.list` | `Account`, `gcp_service_account`, part of the project |
+| Their user-managed keys | IAM `serviceAccounts.keys.list` | `Credential`, `gcp_service_account_key`, part of their account |
+| Buckets | Cloud Storage `buckets.list` (full projection), `buckets.getIamPolicy` | `Datastore`, `gcp_storage_bucket`, part of the project |
+
+Members: a `user:` is a `Person` with that `verified_email`; a
+`serviceAccount:` is the service account's own item; a `group:` is a
+`Group` with that `email`. `domain:`, `allUsers`, `allAuthenticatedUsers`
+and deleted members are kept as the grant's `member` and name no item. A
+grant with a condition is recorded as `conditional`; the condition itself
+is not read, so a conditional grant counts as held.
+
+A bucket is `public_to` each role its IAM policy gives `allUsers` or
+`allAuthenticatedUsers`, and, where uniform access is off, each ACL entry
+that does. An ACL the credentials are not shown leaves `public_to`
+unknown.
+
+**Owners.** GCP labels cannot hold an `@` or a `.`, so a label cannot be
+an email. The `owner` label (`--owner-label` to name another) is kept as
+`owner_label`. Given `--owner-domain example.org`, a value such as `ana`
+names the person ana@example.org, who owns the project or bucket. Without
+a domain, a label names nobody.
+
+Like AWS, each project is three scopes read whole (the project and its
+policy, IAM, storage). A 403 (which is also how Google answers when an API
+is not enabled) leaves the predicates behind that call uncovered in that
+scope; a 404 is an answer. The project and storage scopes declare `active`
+uncovered: Google does not say who has left.
+
+The reader is given a `fetch(path, body=None)`: `google_fetch` reads every
+page with google-auth and Application Default Credentials (an optional
+extra, `gcp`); `file_fetch` reads a recording. `nomos collect gcp PROJECT…
+[--file F] [--owner-label L] [--owner-domain D]` runs it.
+
+**The norms** (`norms/gcp`), Nomos's own Rego and wording, with `origin:
+cis` and references by number to the CIS Google Cloud Platform Foundation
+Benchmark v3.0.0. The numbers were checked against Prowler's published
+mapping of that version, reading only the numbers and Prowler's check
+names.
+
+| Norm | Severity | Recommendation |
+|---|---|---|
+| `service_account_keys`: no enabled user-managed keys | medium | 1.4 |
+| `service_account_admin`: no service account holds Owner, Editor or a role ending in `Admin` on the project | high | 1.5 |
+| `service_account_user`: nobody holds Service Account User or Token Creator on the whole project | high | 1.6 |
+| `service_account_key_age`: enabled keys made within 90 days | medium | 1.7 |
+| `bucket_public`: no role given to `allUsers` or `allAuthenticatedUsers` | high | 5.1 |
+| `bucket_uniform_access`: uniform bucket-level access on | medium | 5.2 |
+
+1.4 and 1.7 overlap: a key that 1.4 finds is also aged by 1.7, for anyone
+who waives 1.4 and keeps keys.
+
+**`leaver_access`** now selects `Account` as well as `Repository`, so a
+GCP project, an AWS account or IAM user, and a service account are each
+asked whether anyone who has left can reach them. Only GCP projects have
+grants read into them yet, so for the rest the answer is "no path".
+
+**Tested:**
+
+- **Reading:** a recorded project read as facts, with every kind of member;
+  an owner label naming a person only with a domain; a refusal uncovered in
+  its own scope only, and a call not recorded taken as refused; an ACL not
+  shown leaving `public_to` unknown; a recording read from a file.
+- **The google-auth path, against a fake session, not Google:** two pages
+  joined; 403 a refusal; 404 an answer; any other status raised; a body
+  sent as a POST.
+- **The norms on one project:** each result, the disabled key unchecked;
+  `opa test` on each norm; every GCP norm carrying its reference.
+- **End to end:** a member the directory says has left found by
+  `leaver_access` on the project, through their grant; the project's owner
+  label, with a domain, routed to the directory's person.
+- **The commands:** `nomos collect gcp --file` and `nomos collect aws
+  --file`, each against a recording with one call refused, print that
+  refusal.
+
+Short of the design, and known to be:
+
+- **Never run against Google.** The live path is tested only against a
+  fake session. Writing it found one bug a recording would not have:
+  Cloud Storage's JSON API keeps `storage/` in its path.
+- **One project, and only these.** No folders or organisation, so a role
+  inherited from either is not seen: a leaver holding Owner on the
+  organisation is not found. No bucket-level grants other than public
+  ones; no Compute, networks, logging or KMS. Azure is not started.
+- **Groups are not expanded.** A grant to a group says nothing of who is
+  in it, since no Google Workspace or Cloud Identity reader exists. A
+  leaver who reaches a project only through a group is not found, and the
+  result does not say it may be incomplete.
+- **Conditions are not read.** A conditional grant is taken as held.
+- **Coarse uncovering**, as for AWS: one bucket's refused policy makes
+  `public_to` unknown for every bucket in the project.
