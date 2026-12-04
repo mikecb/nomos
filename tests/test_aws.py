@@ -53,7 +53,12 @@ def recorded(**over):
         "iam:ListAccessKeys UserName=deploy": {"AccessKeyMetadata": [
             {"AccessKeyId": "AKIANEW", "Status": "Active", "CreateDate": "2026-11-20T10:00:00Z"},
             {"AccessKeyId": "AKIADEAD", "Status": "Inactive", "CreateDate": "2025-01-01T10:00:00Z"}]},
+        "iam:ListUserTags UserName=ana": {"Tags": [{"Key": "Owner", "Value": "Ana@Example.org"}]},
+        "iam:ListUserTags UserName=cy": {"Tags": [{"Key": "owner", "Value": "platform team"}]},
+        "iam:ListUserTags UserName=deploy": {"Tags": []},
         "s3:ListBuckets": {"Buckets": [{"Name": "logs"}, {"Name": "public"}]},
+        "s3:GetBucketTagging Bucket=logs": {"TagSet": [{"Key": "owner", "Value": "dana@example.org"}]},
+        "s3:GetBucketTagging Bucket=public": {"Error": {"Code": "NoSuchTagSet"}},
         "s3:GetPublicAccessBlock Bucket=logs": ON,
         "s3:GetPublicAccessBlock Bucket=public": NO_BLOCK,
         "s3:GetBucketPolicy Bucket=logs": {"Policy": json.dumps(TLS_ONLY)},
@@ -88,7 +93,8 @@ def test_an_account_is_read_as_facts():
     public = said(s3, "aws:s3_bucket:public")
     assert public["block_public_acls"] == [False] and public["has_policy"] == [False]
     assert said(s3, "aws:s3_bucket:logs")["denies_insecure_transport"] == [True]
-    assert not (settings.uncovered or iam.uncovered or s3.uncovered)
+    # Nothing refused; only whether a tag's person has left is not AWS's to say.
+    assert not settings.uncovered and iam.uncovered == s3.uncovered == {"active"}
 
 
 def test_what_aws_says_is_not_there_is_an_answer():
@@ -105,7 +111,7 @@ def test_what_is_refused_is_uncovered_in_its_own_scope_only():
     assert "name" in s3.uncovered and "block_public_acls" in s3.uncovered
     assert s3.refused == ["s3:ListBuckets"] and not settings.uncovered
     # Not recorded is refused too; it leaves only what that call would show.
-    assert iam.uncovered == {"mfa_devices"}
+    assert iam.uncovered == {"mfa_devices", "active"}
     assert "mfa_devices" not in said(iam, f"aws:iam_user:{ACCT}:cy")
 
 
@@ -231,3 +237,77 @@ def test_boto3_reads_every_page_and_says_what_was_refused():
 
         with pytest.raises(ClientError):
             fetch("s3", "GetBucketLocation", Bucket="gone")
+
+
+@pytest.mark.parametrize(
+    "tags, got",
+    [
+        ([{"Key": "Owner", "Value": " Ana@Example.org "}], ("Ana@Example.org", "ana@example.org")),
+        ([{"Key": "OWNER", "Value": "platform team"}], ("platform team", None)),
+        ([{"Key": "owner", "Value": "ana @example.org"}], ("ana @example.org", None)),
+        ([{"Key": "owner", "Value": ""}], (None, None)),
+        ([{"Key": "team", "Value": "ana@example.org"}], (None, None)),
+        ([], (None, None)),
+    ],
+)
+def test_the_owner_tag_is_read_without_regard_to_case(tags, got):
+    assert aws.owner_of(tags) == got
+
+
+def test_an_owner_tag_with_an_email_names_a_person():
+    _, iam, s3 = readings()
+    person = f"aws:person:{KEY}/iam:ana@example.org"
+    ana = said(iam, f"aws:iam_user:{ACCT}:ana")
+    assert ana["owned_by"] == [person] and ana["owner_tag"] == ["Ana@Example.org"]
+    assert said(iam, person) == {"verified_email": ["ana@example.org"]}
+    # Anything else is kept as written, and owns nothing.
+    cy = said(iam, f"aws:iam_user:{ACCT}:cy")
+    assert cy["owner_tag"] == ["platform team"] and "owned_by" not in cy
+    assert "owner_tag" not in said(iam, f"aws:iam_user:{ACCT}:deploy")
+    assert said(s3, "aws:s3_bucket:logs")["owned_by"] == [f"aws:person:{KEY}/s3:dana@example.org"]
+    # No tags at all is an answer, not a refusal.
+    assert "owned_by" not in said(s3, "aws:s3_bucket:public") and "owned_by" not in s3.uncovered
+
+
+def test_a_refused_tag_read_leaves_the_owner_unknown():
+    _, iam, s3 = readings(**{"s3:GetBucketTagging Bucket=logs": {"Error": {"Code": "AccessDenied"}},
+                             "iam:ListUserTags UserName=ana": None})  # fmt: skip
+    assert {"owned_by", "owner_tag"} <= s3.uncovered and {"owned_by", "owner_tag"} <= iam.uncovered
+    assert "owned_by" not in said(s3, "aws:s3_bucket:logs")
+
+
+def test_another_tag_name_can_be_read():
+    _, iam, _ = aws.read_account(aws.dict_fetch(recorded(**{"iam:ListUserTags UserName=cy": {"Tags": [
+        {"Key": "Contact", "Value": "cy@example.org"}]}})), owner_tag="contact")  # fmt: skip
+    assert said(iam, f"aws:iam_user:{ACCT}:cy")["owner_tag"] == ["cy@example.org"]
+    assert "owner_tag" not in said(iam, f"aws:iam_user:{ACCT}:ana")
+
+
+def test_a_tagged_bucket_goes_to_the_directory_person(store, tmp_path, opa):  # noqa: F811
+    from nomos import reconcile, route
+    from nomos.collect import directory
+    from tests.test_directory import CORP, export, user
+
+    rules.adopt(store, rules.load_norms(NORMS.parent / "inventory", opa), "ana")
+    aws.collect(store, aws.dict_fetch(recorded()))
+    fetch = export(tmp_path, [user("dana", "Dana@Example.org", active=False, manager="boss"),
+                              user("boss", "boss@example.org")])  # fmt: skip
+    directory.collect(store, fetch, "corp")
+    reconcile.reconcile(store)
+    dana = reconcile.view_item(store, CORP, "directory:corp:user:dana")
+    boss = reconcile.view_item(store, CORP, "directory:corp:user:boss")
+    # The tag's person and the directory's are one person, by the email.
+    assert reconcile.view_item(store, aws.GRAPH, f"aws:person:{KEY}/s3:dana@example.org") == dana
+    logs = reconcile.view_item(store, aws.GRAPH, "aws:s3_bucket:logs")
+    public = reconcile.view_item(store, aws.GRAPH, "aws:s3_bucket:public")
+    to = route.recipients(store, [logs, public])
+    # The directory says dana has left, so her manager stands in.
+    assert to[logs].item == boss and to[public] is None
+    # ana is in no directory: her findings go to the address on the tag.
+    ana = reconcile.view_item(store, aws.GRAPH, f"aws:iam_user:{ACCT}:ana")
+    assert route.recipients(store, [ana])[ana].email == "ana@example.org"
+
+    rules.evaluate(store, opa)
+    owned = {k: r for n, k, r, _ in rules.results(store) if n == "nomos.norms.inventory.owned"}
+    assert owned["aws:s3_bucket:logs"] == "conforms"
+    assert owned["aws:s3_bucket:public"] == "deviates"

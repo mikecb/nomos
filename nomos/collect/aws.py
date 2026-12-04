@@ -9,6 +9,12 @@ What it reads is what the first cloud norms need (norms/aws), and no more:
                     own with its status and when it was made
     S3 buckets      each bucket's public access block, and whether its
                     policy refuses requests not made over TLS
+    owners          the owner tag of each IAM user and bucket (its name is
+                    given; `owner` by default): an email there makes the
+                    user or bucket owned by the person with that address,
+                    whom the identity rule on verified email links to the
+                    directory's. Any other value is kept as `owner_tag` and
+                    names nobody.
 
 It asserts into `observed/aws`, in three scopes per account, each read
 whole: the account's own settings, its IAM users, and its S3 buckets, so
@@ -50,6 +56,8 @@ PASSWORD = ["password_policy", "password_minimum_length", "password_reuse_preven
 USER = ["console_access", "mfa_devices"]
 KEY = ["status", "created", "part_of"]
 TRANSPORT = ["has_policy", "denies_insecure_transport"]
+OWNER = ["owned_by", "owner_tag"]
+OWNER_TAG = "owner"
 
 
 class Refused(Exception):
@@ -64,7 +72,12 @@ class Missing(Exception):
 Fetch = Callable[..., dict]
 
 _REFUSED = {"AccessDenied", "AccessDeniedException", "UnauthorizedOperation", "AuthorizationError"}
-_MISSING = {"NoSuchEntity", "NoSuchPublicAccessBlockConfiguration", "NoSuchBucketPolicy"}
+_MISSING = {
+    "NoSuchEntity",
+    "NoSuchPublicAccessBlockConfiguration",
+    "NoSuchBucketPolicy",
+    "NoSuchTagSet",
+}
 
 
 def boto3_fetch(profile: str | None = None, clients: dict | None = None) -> Fetch:
@@ -160,12 +173,25 @@ def denies_insecure_transport(policy: dict) -> bool:
     return False
 
 
-def read_account(fetch: Fetch) -> list[Reading]:
+def owner_of(tags: list[dict], name: str = OWNER_TAG) -> tuple[str | None, str | None]:
+    """(the owner tag's value, the email in it if it is one). Tag keys are
+    matched without regard to case, as people write them every way."""
+    value = next((t.get("Value") for t in tags if t.get("Key", "").lower() == name.lower()), None)
+    value = value.strip() if isinstance(value, str) else None
+    email = value.lower() if value and "@" in value and " " not in value else None
+    return value or None, email
+
+
+def read_account(fetch: Fetch, owner_tag: str = OWNER_TAG) -> list[Reading]:
     """The account's settings, its IAM users and its S3 buckets, as three
     readings, one per scope."""
     account = fetch("sts", "GetCallerIdentity")["Account"]
     key = f"aws:account:{account}"
     settings, iam, s3 = Reading(key), Reading(f"{key}/iam"), Reading(f"{key}/s3")
+    # A person named by a tag is an address and nothing more: AWS does not
+    # say whether they still work here (STACK 31).
+    iam.uncovered.add("active")
+    s3.uncovered.add("active")
 
     def say(out, subject, cls, typ, pred, value, is_item=False):
         o = value if is_item else lit(value)
@@ -186,6 +212,15 @@ def read_account(fetch: Fetch) -> list[Reading]:
             return None
         except Missing as e:
             return e
+
+    def own(out, subject, cls, typ, tags):
+        value, email = owner_of(tags, owner_tag)
+        if value:
+            say(out, subject, cls, typ, "owner_tag", value)
+        if email:
+            person = f"aws:person:{out.scope}:{email}"
+            say(out, person, "Person", "aws_owner_tag", "verified_email", email)
+            say(out, subject, cls, typ, "owned_by", person, is_item=True)
 
     acct("account_id", account)
 
@@ -212,7 +247,7 @@ def read_account(fetch: Fetch) -> list[Reading]:
             acct(pred, bool(conf.get(name, False)))
 
     # Refused, nothing about users is known: every predicate they carry.
-    every_user = USER + KEY + ["name", "arn", "key_id"]
+    every_user = USER + KEY + OWNER + ["name", "arn", "key_id"]
     users = get(iam, every_user, "iam", "ListUsers")
     for u in (users or {}).get("Users", []) if isinstance(users, dict) else []:
         name = u["UserName"]
@@ -231,6 +266,9 @@ def read_account(fetch: Fetch) -> list[Reading]:
         mfa = get(iam, ["mfa_devices"], "iam", "ListMFADevices", UserName=name)
         if isinstance(mfa, dict):
             user("mfa_devices", len(mfa.get("MFADevices", [])))
+        tags = get(iam, OWNER, "iam", "ListUserTags", UserName=name)
+        if isinstance(tags, dict):
+            own(iam, ukey, "Account", "aws_iam_user", tags.get("Tags", []))
         keys = get(iam, ["key_id", *KEY], "iam", "ListAccessKeys", UserName=name)
         for k in (keys or {}).get("AccessKeyMetadata", []) if isinstance(keys, dict) else []:
             kkey = f"aws:access_key:{account}:{k['AccessKeyId']}"
@@ -242,7 +280,7 @@ def read_account(fetch: Fetch) -> list[Reading]:
             ):
                 say(iam, kkey, "Credential", "aws_access_key", pred, value, is_item)
 
-    buckets = get(s3, BLOCKS + TRANSPORT + ["name", "part_of"], "s3", "ListBuckets")
+    buckets = get(s3, BLOCKS + TRANSPORT + OWNER + ["name", "part_of"], "s3", "ListBuckets")
     for b in (buckets or {}).get("Buckets", []) if isinstance(buckets, dict) else []:
         name = b["Name"]
         bkey = f"aws:s3_bucket:{name}"
@@ -262,6 +300,9 @@ def read_account(fetch: Fetch) -> list[Reading]:
             )
             for pred, field_ in _BLOCK_FIELDS.items():
                 bucket(pred, bool(conf.get(field_, False)))
+        tags = get(s3, OWNER, "s3", "GetBucketTagging", Bucket=name)
+        if isinstance(tags, dict):
+            own(s3, bkey, "Datastore", "aws_s3_bucket", tags.get("TagSet", []))
         policy = get(s3, TRANSPORT, "s3", "GetBucketPolicy", Bucket=name)
         if isinstance(policy, Missing):
             bucket("has_policy", False)
@@ -288,9 +329,11 @@ def _date(value) -> str | None:
     return str(value)[:10]
 
 
-def collect(store: Store, fetch: Fetch) -> list[tuple[RunStats, Reading]]:
+def collect(
+    store: Store, fetch: Fetch, owner_tag: str = OWNER_TAG
+) -> list[tuple[RunStats, Reading]]:
     out = []
-    for reading in read_account(fetch):
+    for reading in read_account(fetch, owner_tag):
         stats = store.collect(
             GRAPH, [reading.scope], reading.assertions, uncovered=reading.uncovered
         )
