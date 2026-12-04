@@ -44,17 +44,22 @@ def _main(argv: list[str] | None = None) -> int:
     sub.add_parser("init-db", help="create the tables")
     sub.add_parser("counts", help="row counts of the main tables")
     c = sub.add_parser("collect", help="read a source into its graph")
-    c.add_argument("source", choices=["github", "directory", "pallas", "aws", "gcp", "workspace"])
+    c.add_argument(
+        "source",
+        choices=["github", "directory", "pallas", "aws", "gcp", "workspace", "azure", "entra"],
+    )
     c.add_argument(
         "target",
         nargs="*",
         help="for github: owner/repository; for a directory: its name; for pallas with "
-        "--url: which feeds (all three if none); for gcp: project IDs; for workspace: "
-        "a name for the account",
+        "--url: which feeds (all three if none); for gcp: project IDs; for azure: "
+        "subscription IDs; for workspace or entra: a name for the account or tenant",
     )
     c.add_argument("--url", help="for pallas: its base URL (token in NOMOS_PALLAS_TOKEN)")
     c.add_argument("--profile", help="for aws: the credentials profile boto3 should use")
-    c.add_argument("--owner-tag", default="owner", help="for aws: the tag that names an owner")
+    c.add_argument(
+        "--owner-tag", default="owner", help="for aws and azure: the tag that names an owner"
+    )
     c.add_argument("--owner-label", default="owner", help="for gcp: the label that names an owner")
     c.add_argument(
         "--owner-domain", help="for gcp: the email domain that makes an owner label a person"
@@ -226,6 +231,30 @@ def _main(argv: list[str] | None = None) -> int:
         fetch = workspace.file_fetch(args.file) if args.file else workspace.workspace_fetch()
         for name in args.target:
             stats, reading = workspace.collect(store, fetch, name, args.customer)
+            print(
+                f"{name}: {reading.people} people, {reading.groups} groups; "
+                f"{stats.opened} facts new, {stats.closed} closed"
+            )
+            for call in reading.refused:
+                print(f"  refused: {call}")
+    elif args.cmd == "collect" and args.source == "azure" and args.target:
+        from nomos.collect import azure
+
+        fetch = azure.file_fetch(args.file) if args.file else azure.azure_fetch()
+        for subscription in args.target:
+            for stats, reading in azure.collect(store, fetch, subscription, args.owner_tag):
+                print(
+                    f"{reading.scope}: {stats.staged} facts read, {stats.opened} new, "
+                    f"{stats.closed} closed"
+                )
+                for call in reading.refused:
+                    print(f"  refused: {call}")
+    elif args.cmd == "collect" and args.source == "entra" and args.target:
+        from nomos.collect import entra
+
+        fetch = entra.file_fetch(args.file) if args.file else entra.azure_fetch()
+        for name in args.target:
+            stats, reading = entra.collect(store, fetch, name)
             print(
                 f"{name}: {reading.people} people, {reading.groups} groups; "
                 f"{stats.opened} facts new, {stats.closed} closed"

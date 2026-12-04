@@ -267,7 +267,10 @@ INSERT INTO identity_rule (name, class, rank, keys) VALUES
     -- A directory that records someone's GitHub login, and GitHub's own user.
     ('person-by-github-login', 'Person', 20, '{github_login}'),
     -- A group a cloud grants a role to, and the directory's group.
-    ('team-by-email', 'Team', 10, '{email}')
+    ('team-by-email', 'Team', 10, '{email}'),
+    -- An Azure role assignment's principal, and Entra's user or group.
+    ('person-by-entra-id', 'Person', 5, '{entra_object_id}'),
+    ('team-by-entra-id', 'Team', 5, '{entra_object_id}')
 ON CONFLICT (name) DO NOTHING;
 
 -- Each record's value under each rule it satisfies, so that "who else has
