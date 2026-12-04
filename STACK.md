@@ -3365,3 +3365,69 @@ Short of the design, and known to be:
 - **The Recommender's other recommenders** (service account insights,
   lateral movement) are not read.
 - **Never run against a real project.**
+
+## 51. Whether people use their access at all: last sign-in, 2026-12-04
+
+The third of the providers' summaries (49, 50). Entra, Okta and Google
+Workspace each keep the last time a person signed in. That answers the
+coarsest of 6.8's levels: whether a grant is used at all. Someone who has
+not signed in to any directory in 90 days cannot have used what they hold.
+
+**Reading** (`nomos collect sign-in entra|okta|workspace NAME --people`,
+`nomos/collect/sign_in.py`). A person's sign-ins are their use, so the
+command refuses without `--people`. For each person with an address it
+keeps a `UsageSummary` `of` them, marked `personal`:
+
+- the directory it is from;
+- the day it was read;
+- the day they last signed in, or nothing if never;
+- the day their account was made.
+
+From Entra it takes the latest of the interactive, non-interactive and
+last successful sign-in (`signInActivity`, which needs AuditLog.Read.All
+and Entra ID P1). From Okta it takes `lastLogin`. From Workspace it takes
+`lastLoginTime`, where the epoch means never. It keeps a day and nothing
+finer: not the time, the application, the address, or how they signed in.
+Guests are not read. Refused, the scope is uncovered. The person links to
+the directory's own record, and to whoever the clouds name, by verified
+email.
+
+**The rule** (`norms/usage/dormant_access.rego`). It covers each grant
+held by a person directly: a GCP or Azure role, an Identity Center
+assignment, an Okta application. It reports where the person last signed
+in more than 90 days before the directory was read, or never has. The
+latest sign-in in any directory that knows them counts. An account made
+within the window is judged from its making. It is unknown where no
+directory's account was read, or where someone has never signed in and
+their account's age is not known. Every finding is `personal`. 48's limits
+apply: read by the owner of what the grant is on, the person and audit;
+never in a feed; routed only to the owner.
+
+No narrower grant is proposed. Removing a person's last access stays a
+person's decision (9.1), and the finding already says what it would be.
+
+**Also fixed.** An attribute no source gave reaches a norm as `null`,
+which Rego takes as true. The new usage norms now test for it.
+
+**Tested:**
+
+- **In Rego:** a sign-in older than the window; a recent one; the latest
+  of two directories; never, with an old account, a young one, and one of
+  unknown age; no directory read.
+- **Reading:** Okta's, Entra's and Workspace's shapes, guests, the epoch,
+  refusal.
+- **End to end with Postgres and OPA:** on a GCP project, ana (who last
+  signed in in July) and cy (who never has) deviate and bo conforms, all
+  findings personal. Without the sign-ins it is unknown. The command
+  refuses without `--people`.
+
+Short of the design, and known to be:
+
+- **Only grants held directly.** A person's access through a group is not
+  judged; the group's grant is not theirs alone.
+- **GitHub's grants are not judged.** They carry no member type, and GitHub
+  does not give a last sign-in short of Enterprise's audit log.
+- **A directory's sign-in is not the cloud's.** Someone may sign in to
+  Okta every day and never use the AWS account they hold. This catches
+  only the person who uses nothing.
+- **Never run against a real directory.**
