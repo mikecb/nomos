@@ -9,7 +9,7 @@ What it reads is what the first cloud norms need (norms/aws), and no more:
                     own with its status and when it was made
     S3 buckets      each bucket's public access block, and whether its
                     policy refuses requests not made over TLS
-    IAM roles       each role, who may assume it (`trusted`, as
+    IAM roles       each role, when it was made (`created`), who may assume it (`trusted`, as
                     `Service:ec2.amazonaws.com`, `AWS:<arn>`, `Federated:<provider>`),
                     the OIDC subjects it lets assume it (`trusted_subject`),
                     and whether it is a workload's: a role only workloads
@@ -93,7 +93,7 @@ TRANSPORT = ["has_policy", "denies_insecure_transport"]
 OWNER = ["owned_by", "owner_tag"]
 ROLE = [
     "name", "arn", "iam_role", "part_of", "trusted", "trusted_subject", "workload",
-    "service_linked",
+    "service_linked", "created",
 ]  # fmt: skip
 GRANT = ["policy", "grants_to", "on", "member_type", "defined_by"]
 POLICY = ["policy_name", "allows", "allows_except"]
@@ -467,6 +467,8 @@ def read_account(
         role("arn", r.get("Arn"))
         role("iam_role", f"{account}/{name}")
         role("part_of", key, is_item=True)
+        if r.get("CreateDate"):
+            role("created", _date(r["CreateDate"]))
         trust = trusts[name]
         workload = name in workload_roles
         if trust is None:

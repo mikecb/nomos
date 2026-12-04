@@ -3214,3 +3214,86 @@ Short of the design, and known to be:
   it would need the session behind an assumed role, which petrify
   collapses to the role.
 - **Never run against a real estate or log.**
+
+## 49. IAM's own account of use, on AWS, 2026-12-04
+
+DESIGN 6.8 says a provider's own summary of use is read first: it is
+cheaper than the log and is the provider's own account of it. On AWS that
+is IAM's service last accessed. Usage on AWS so far (44 to 46) came only
+from CloudTrail through petrify, which needs a trail, data events for S3
+and Lambda, and someone to run petrify where the log lands. IAM's account
+needs none of these.
+
+**Reading** (`nomos collect aws-last-accessed`, `nomos/collect/last_accessed.py`).
+It runs after the AWS reader, whose roles it reads from the store. For each
+role it asks IAM for its summary (`GenerateServiceLastAccessedDetails`),
+waits for the job, and reads every page of it. It keeps, per role, a
+`UsageSummary` `of` the role, `on` the account:
+
+- the day IAM made it (`reported`);
+- each service IAM listed for the role (`service_reported`): those its
+  policies allow;
+- the day each was last called (`service_last_used`).
+
+It keeps no region, no entity, and no counts. A job that is refused,
+fails, or is not done after a minute is left unread, and the command says
+which. The AWS reader now also keeps when each role was made (`created`).
+
+**Whose use.** A workload's role is always read. Any other role may be
+assumed by people, and IAM's account of it is theirs, as 48 has it. So it
+is read only with `--people`, and is marked `personal`. The limits of 48
+then apply to it unchanged: the summary and its finding are read only by
+the owner of what the grant is on, the person, and an auditor; never sent
+to a feed; and routed only to the owner. A role AWS made for itself is not
+read.
+
+**The rule** (`norms/usage/unused_services.rego`). For each policy on any
+role, it reports the services the policy allows that the role has not
+called in the last 90 days before IAM's report. A role made within the
+window is judged from the day it was made, and the finding says so. It
+works at the level of the service (6.8, level 2), and says so. It is
+unknown:
+
+- where IAM's account of the role has not been read;
+- for a service IAM did not list;
+- for `iam` where the policy's only IAM action is `iam:PassRole`, which is
+  not a call of its own;
+- for a policy with NotAction.
+
+IAM's account is of the role, not of each policy. So a service counts as
+used under every policy that allows it, as 6.8 says. Where CloudTrail was
+read too, both norms judge the policy, at their own levels, as separate
+findings.
+
+**The narrower grant.** The proposal keeps the policy's actions for the
+services the role called, and for those IAM could not show. It drops the
+rest by service. No log is needed for this, so no `petrify generate`
+command is given. For a narrower policy within the services kept, the log
+is still the way.
+
+**Tested:**
+
+- **In Rego:** a service not called; services called within the window; a
+  young role judged from its making; IAM's account not read; services IAM
+  did not list, and `iam:PassRole`; a pattern over services; a personal
+  finding; NotAction.
+- **Reading, from recorded responses:** what is kept; a role people may
+  assume is read only with `--people` and marked `personal`; a job refused,
+  failed or not done is left unread; a job is waited for and read to its
+  last page.
+- **End to end with Postgres and OPA:** the findings for app's two
+  policies, and for admin's with and without people's use; the narrower
+  grant; the command, from a recording.
+
+Short of the design, and known to be:
+
+- **Service level only.** IAM also gives the last day of some actions
+  (S3, EC2, IAM and Lambda's) with `ACTION_LEVEL` granularity. That is not
+  read yet.
+- **IAM users are not judged.** The AWS reader does not read their
+  policies as grants. Nor is Access Analyzer's unused access read.
+- **No check of one source against the other.** Where both CloudTrail and
+  IAM's account are read, a service the log shows used and IAM does not
+  (or the reverse) would be worth a finding of its own.
+- **The window is the norm's (90 days),** and is not set per norm.
+- **Never run against a real account.**
