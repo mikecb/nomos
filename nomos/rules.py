@@ -216,10 +216,19 @@ def _decode(value: str, is_item: bool):
         return value  # written before collectors encoded their values
 
 
-def _ask_opa(opa: str, norm: Norm, inputs: list[dict]) -> list[list[dict]]:
-    """The deviations for each input, in order. One process per batch."""
-    out: list[list[dict]] = []
-    query = f"[ds | some it in input.items; ds := data.{norm.name}.deviation with input as it]"
+def _ask_opa(opa: str, norm: Norm, inputs: list[dict]) -> list[tuple[list[dict], list[dict]]]:
+    """(the deviations, what the rule could not decide) for each input, in
+    order. One process per batch. A rule says what it cannot decide in a
+    set `undecided`, as it says what deviates in `deviation`: for what turns
+    on more than whether a fact is known, such as an absence that a log only
+    partly records. A rule that has no such set decides everything."""
+    out: list[tuple[list[dict], list[dict]]] = []
+    rules = f"data.{norm.name}"
+    undecided = f"{rules}.undecided" if re.search(r"^undecided\b", norm.module, re.M) else "[]"
+    query = (
+        f"[[ds, us] | some it in input.items; ds := {rules}.deviation with input as it; "
+        f"us := {undecided} with input as it]"
+    )
     with tempfile.TemporaryDirectory() as tmp:
         module = Path(tmp) / "norm.rego"
         module.write_text(norm.module)
@@ -232,7 +241,9 @@ def _ask_opa(opa: str, norm: Norm, inputs: list[dict]) -> list[list[dict]]:
             )
             if p.returncode:
                 raise RuntimeError(f"{norm.name}: opa failed: {p.stderr.strip() or p.stdout}")
-            out += json.loads(p.stdout)["result"][0]["expressions"][0]["value"]
+            out += [
+                (ds, us) for ds, us in json.loads(p.stdout)["result"][0]["expressions"][0]["value"]
+            ]
     return out
 
 
@@ -604,7 +615,11 @@ def _evaluate_norm(
 
     answers = _ask_opa(opa, norm, [p[1] for p in pending]) if pending else []
     with store.conn.transaction():
-        for (id_, _doc, digest, unknown, facts), deviations in zip(pending, answers, strict=True):
+        for (id_, _doc, digest, unknown, facts), (deviations, undecided) in zip(
+            pending, answers, strict=True
+        ):
+            # What the rule could not decide is unknown, as an unknown fact is.
+            unknown = unknown + [f"undecided: {u.get('reason', u)}" for u in undecided]
             # A deviation rests on what it cites, or failing that on everything
             # the rule was shown.
             everything = [*reads, *(f"needs.{n}" for n in norm.needs)]

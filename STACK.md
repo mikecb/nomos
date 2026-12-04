@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.32 · 2026-12-04 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.33 · 2026-12-04 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -2681,3 +2681,115 @@ Short of the design, and known to be:
   external ID, which is not read (40).
 - **`close_gone` reads a scope as empty**, so a scope removed and later
   listed again starts afresh. The history of what was said of it is kept.
+
+## 42. Usage, first for GCP service accounts, 2026-12-04
+
+The first of DESIGN's phase 5 (6.8): what is granted, set beside what was
+used. GCP comes first because its audit log names the permission each call
+needed, and Google publishes what each role grants. So both sides are
+exact, and are compared at the level of the permission, the finest but one
+(6.8 Levels).
+
+**What a role grants.** The GCP reader (36) now reads each role a policy
+grants, `iam/v1/<role>`, for `includedPermissions`, into a `Role`
+(`gcp_role`) with one `permission` fact each, and each grant is
+`defined_by` it. Each role is a scope of its own, `gcp:role:<name>`, read
+again by every project that grants it, as folders are (38). A role Google
+refuses to show leaves its `permission` unknown, there only. A service
+account a grant names now carries its `service_account_email`, even when
+its own project is not read.
+
+**What was used** (`nomos/collect/usage.py`). petrify reads the project's
+audit log where it lands and writes what each principal did (`petrify
+show --json`). The reader takes that file, the project, and the days the
+log covers, which the person reading states, since petrify does not know
+them. It writes into `observed/usage`, in one scope per project,
+`usage:gcp:<project>`, read whole:
+
+| Item | Class | What |
+|---|---|---|
+| The window | `UsageWindow`, `gcp_usage_window` | `on` the project; `window_from`, `window_to`; `unrecorded`, the permissions the log does not record, as globs |
+| A profile, per service account that acted | `Usage`, `gcp_usage` | `of` the account, `on` the project; `used`; `last_used` and `used_on`, each a [permission, day] or [permission, resource] pair; `refused`, kept apart |
+
+`unrecorded` comes from petrify's limits, the same ones `petrify show`
+lists. A limit that cannot say which permissions it hides, as Google's
+Data Access logs cannot, is `*`. Then nothing can be said to be unused
+unless the person reading says the log recorded it
+(`--recorded data-access`). Counts, times of day, and everything else in
+the file are dropped. People's use is not read at all: 6.8 admits it
+only where it is read by the grant's owner, the person and audit, and
+Nomos does not limit reading that way yet. They are counted in the output
+and left out.
+
+The project and the account carry `project_id` and
+`service_account_email`. Two new identity rules
+(`gcp-project-by-id`, `gcp-service-account-by-email`) link them to the GCP
+reader's.
+
+**The norm** (`norms/usage/unused_permissions.rego`, kind `excess`). It
+covers each role a service account holds on a project. It follows the grant
+to its role's permissions, to the project's window, and to the account's
+profiles on that project. It deviates if any permission the role grants
+was not used in the window and is not one the log fails to record. It
+names how many were used, and the first five that were not.
+
+**What a rule cannot decide.** An absence is known only where the log
+would have recorded the use (6.8 "Unused needs coverage"), and that turns
+on which permission it is, not on whether a fact is known. So a rule may
+now say what it could not decide, in a set `undecided`, beside
+`deviation`. If no deviation stands, the result is unknown, and the
+reasons are kept with it as `undecided: <reason>`. A rule without the set
+decides everything, as before. The usage norm is undecided:
+
+- for a grant on a project whose log has not been read;
+- for one whose only unused permissions are ones the log does not record.
+
+`nomos collect usage PROJECT --file F --since DAY --until DAY
+[--recorded LIMIT]…` runs it. It refuses:
+
+- a file that is not petrify's;
+- a later version of petrify's shape;
+- usage of any cloud but Google's;
+- use outside the stated window;
+- a limit the file does not have.
+
+**Tested:**
+
+- **Reading.** Only the day last used is kept. A refusal is kept apart.
+  A person and a system principal are left out. With Data Access logs
+  not said to be on, `*` is unrecorded; with `--recorded data-access`,
+  nothing is.
+- **Refusals.** Each of the reader's refusals.
+- **Roles.** Each role the project's policy grants is read for its
+  permissions. A role not shown is unknown there alone.
+- **The norm, in Rego and end to end with Postgres and OPA.**
+  - A role partly used deviates, with kind `excess`, and so does one used
+    on another project only.
+  - A role used whole conforms.
+  - An account that did nothing in the window used none of its role.
+  - With Data Access logs not recorded, the result is unknown, and so is
+    a grant on a project whose log was not read.
+  - A later window replaces the earlier profile.
+- **The command**, against a file: what is printed, `--recorded`, and its
+  refusals.
+
+Short of the design, and known to be:
+
+- **Only GCP, only service accounts, only roles granted on the project.**
+  A role held on a folder or the organisation is not judged. Nor is one
+  held through a group, or by a person.
+- **No provider summaries.** IAM Recommender's role recommendations are
+  not read (6.8 What is read).
+- **Never run against a real log.** petrify's GCP reading has been run
+  against public sample logs only. No log has been read through it into
+  Nomos.
+- **A grant younger than the window is judged on the whole window**, not
+  on the time it has existed, and is not marked so.
+- **One window per project at a time.** Profiles are facts on items, not
+  the content-addressed sets of 5.6, so a hundred accounts that do the
+  same share nothing.
+- **Coverage of the days is the person's word.** Nomos does not check
+  that the log was read every day of the window.
+- **Nothing proposes the narrower role.** `petrify generate` writes it from
+  the same log; Nomos does not yet propose it as a change (6.8 The
+  narrower grant).

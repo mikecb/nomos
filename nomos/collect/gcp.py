@@ -12,12 +12,19 @@ need, and no more:
                     rule on email links to the directory's group, whose
                     members a directory reads and GCP does not. Anyone else
                     (`domain:`, `allUsers`, a deleted member) is kept as the
-                    grant's `member` and names no item.
+                    grant's `member` and names no item. A service account
+                    a grant names carries its `service_account_email`,
+                    by which usage (collect/usage.py) is linked to it.
     above it        the folders and organisation the project is in, each
                     `inherits_from` the next, and their IAM policies, read
                     as the project's is: a role held on a folder holds on
                     every project in it. Each is a scope of its own, read
                     again by every project under it.
+    roles           the permissions of each role a policy grants, read from
+                    IAM (`roles/...`, or a custom role's own name), each in
+                    a scope of its own, `gcp:role:<name>`; each grant is
+                    `defined_by` its role. A role Google refuses to show
+                    leaves its `permission` unknown.
     service accounts each account, whether it is disabled, and its
                     user-managed keys, each an item of its own with when it
                     was made and whether it is disabled. Keys Google
@@ -60,12 +67,12 @@ from nomos.collect import lit
 from nomos.store import Assertion, RunStats, Store
 
 GRAPH = "observed/gcp"
-GRANT = ["role", "member", "member_type", "grants_to", "on", "conditional"]
+GRANT = ["role", "member", "member_type", "grants_to", "on", "conditional", "defined_by"]
 # A refused policy: what its grants would say is unknown, and so is what is
 # granted on the thing it is the policy of. Not `on` itself, which would
 # make every grant from every source that says `on` unknown.
 REFUSED_POLICY = [p for p in GRANT if p != "on"] + ["^on"]
-ACCOUNT = ["email", "disabled", "part_of"]
+ACCOUNT = ["email", "service_account_email", "disabled", "part_of"]
 KEY = ["key_id", "created", "disabled", "part_of"]
 BUCKET = ["uniform_access", "public_access_prevention", "public_to"]
 OWNER = ["owned_by", "owner_label"]
@@ -232,6 +239,8 @@ def read_project(
         p("name", meta.get("displayName") or project)
         own(proj, key, "Account", "gcp_project", meta.get("labels"))
 
+    roles: set[str] = set()
+
     def bind(out, on, name, typ, policy):
         """Each role each member holds on `on`, as a grant `gcp:grant:<name>:
         <role>:<member>`, asserted in `out`."""
@@ -250,12 +259,19 @@ def read_project(
                 g("member_type", kind)
                 g("conditional", "condition" in b)
                 g("on", on, is_item=True)
+                g("defined_by", f"gcp:role:{role}", is_item=True)
+                roles.add(role)
                 if kind == "user" and email:
                     person = f"gcp:person:{out.scope}:{email}"
                     say(out, person, "Person", "gcp_user", "verified_email", email)
                     g("grants_to", person, is_item=True)
                 elif kind == "serviceAccount" and email:
-                    g("grants_to", f"gcp:service_account:{email}", is_item=True)
+                    account = f"gcp:service_account:{email}"
+                    # Possibly another project's, which this run does not
+                    # read: its email is known from the grant all the same.
+                    say(out, account, "Account", "gcp_service_account",
+                        "service_account_email", email)  # fmt: skip
+                    g("grants_to", account, is_item=True)
                 elif kind == "group" and email:
                     group = f"gcp:group:{email}"
                     say(groups, group, "Team", "gcp_group", "email", email)
@@ -309,6 +325,7 @@ def read_project(
 
         acct("name", a.get("displayName") or email)
         acct("email", email)
+        acct("service_account_email", email)
         acct("disabled", bool(a.get("disabled", False)))
         acct("part_of", key, is_item=True)
         keys = get(
@@ -364,7 +381,20 @@ def read_project(
             bucket("public_to", who)
     if "role" in proj.uncovered:  # the policy was refused: no groups were read
         groups.uncovered.add("email")
-    return [proj, iam, gcs, groups, *above]
+
+    # What each role granted here allows, each role a scope of its own: a
+    # predefined role is read again by every project that grants it.
+    defined = []
+    for role in sorted(roles):
+        out = Reading(f"gcp:role:{role}")
+        defined.append(out)
+        got = get(out, ["permission"], f"iam/v1/{role}")
+        if isinstance(got, dict):
+            rkey = f"gcp:role:{role}"
+            say(out, rkey, "Role", "gcp_role", "role_name", role)
+            for permission in got.get("includedPermissions", []):
+                say(out, rkey, "Role", "gcp_role", "permission", permission)
+    return [proj, iam, gcs, groups, *above, *defined]
 
 
 def collect(
