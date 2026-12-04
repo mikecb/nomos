@@ -3431,3 +3431,71 @@ Short of the design, and known to be:
   Okta every day and never use the AWS account they hold. This catches
   only the person who uses nothing.
 - **Never run against a real directory.**
+
+## 52. What if, 2026-12-04
+
+DESIGN 7.3 says that before a norm is adopted or changed, Nomos shows its
+effect: the findings that would open and close, on whose items. TOOLS 3.2
+specifies the tool. It now exists, as the tool `what_if` and the command
+`nomos what-if`.
+
+**How** (`nomos/whatif.py`). The hypothetical runs through the same
+evaluator, against the same facts, inside one database transaction that is
+always rolled back. The evaluator runs twice in it: once as things are, and
+once with the changes. What is reported is the difference, so it is the
+effect of the changes alone, and not of whatever changed in the estate
+since the last evaluation. Nothing is kept: no finding, result, feed entry,
+decision or identity link. The tests check the tables before and after.
+
+**What can be asked:**
+
+- **`add_norm` and `change_norm`,** with a Rego module, which is loaded as
+  a norm's would be: one module, with a declaration.
+- **`retire_norm`,** by name.
+- **`change_fact`:** an item, a predicate and a value. It is said by a
+  source of its own, `what-if`, ranked above every other for that
+  predicate, and linked to the item's first record. So the reconciler takes
+  its value as it takes any source's, and every norm that reads it sees it.
+  Only values can be changed, not relationships.
+- **`add_identity_link` and `remove_identity_link`,** between two items.
+
+`add_binding`, `add_mapping` and `apply_action` are refused as not yet
+supported.
+
+**What comes back:**
+
+- the findings that would open, close, or change their deviations. Each
+  shows its norm, severity, item, systems, owner and reasons;
+- counts by owner and by system;
+- the control results that would change;
+- how many results would be conforming, deviating and unknown, which is
+  how much of the scope could be evaluated.
+
+It is marked `hypothetical`. A `scope` of one system limits it to that
+system's items.
+
+**Who may ask.** Anyone, as 7.3 says, and it is read-only. But it shows
+only what the caller may see (authority.py). A finding they could not see
+if it were real is counted in `not_shown`, and nothing more. A fact may be
+changed, or a link made, only on items the caller can see. A personal
+finding (48) is shown only to those 48 lets read it. The command line, like
+the rest of it, reads everything.
+
+**Tested:**
+
+- a new norm's findings, by owner, with nothing kept;
+- a changed fact that undoes a new norm's finding, in one call with it;
+- a retired norm's findings closing;
+- what the caller may not see is counted, not shown, and a fact on it
+  cannot be changed;
+- each refusal;
+- the command.
+
+Short of the design, and known to be:
+
+- **Bindings, mappings and actions** are not yet changes it can make.
+- **It holds a transaction for two evaluations.** At the size in 5.6 that
+  is long, and it would block collection meanwhile. It needs a copy of the
+  view, or an evaluator that can take overrides, before it is run at size.
+- **Not shown with `adopt`.** `nomos adopt` does not yet show the what-if
+  before it adopts. Run `nomos what-if --norm FILE` first.
