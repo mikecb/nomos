@@ -59,9 +59,12 @@ Building has started. What exists:
 - `nomos/collect/last_accessed.py`: IAM's own account of what each AWS role
   used (service last accessed): the services it called and the day each
   last was, with no trail needed.
+- `nomos/collect/recommender.py`: Google's own account of what each GCP
+  role binding used (IAM's policy insights), and the roles the IAM
+  Recommender would grant instead.
 - `nomos/collect/directory.py`: people and groups from any SCIM 2.0
   directory, or a SCIM export; linked to GitHub users by login.
-- `norms/`: thirty-six norms in Rego, with tests: six each for AWS, GCP
+- `norms/`: thirty-seven norms in Rego, with tests: six each for AWS, GCP
   and Azure, referring to recommendations of the CIS AWS Foundations
   Benchmark v3.0.0, the CIS Google Cloud Platform Foundation Benchmark
   v3.0.0 and the CIS Microsoft Azure Foundations Benchmark v3.0.0 by
@@ -69,11 +72,12 @@ Building has started. What exists:
   about the inventory itself (unowned, unplaced, answered by nobody current),
   and three for people (required documents accepted, by each person and by
   whoever holds access to a system; nobody who has left still holding
-  access, the first norm that asks a path question), and three about use: a
+  access, the first norm that asks a path question), and four about use: a
   service account, group or person that has not used what its role on a GCP
   project, folder or organisation grants, a workload's AWS role that
   has not used what a policy attached to it allows, and an AWS role that
-  has not called the services a policy allows, by IAM's own account.
+  has not called the services a policy allows, and a GCP role binding
+  whose permissions were not used, each by the provider's own account.
 - `nomos/reconcile.py`: the reconciler. Identity rules and links between
   source records, one reconciled item per thing, precedence between
   sources, and where they disagree.
@@ -110,7 +114,7 @@ Runs at full design size are written up in STACK 13, with the raw results
 in `docs/loadtest/`. The slice from GitHub to findings is STACK 15, with
 what it leaves out; the reconciler is STACK 16, ownership and systems STACK 17,
 the feeds STACK 18, routing STACK 19,
-answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24, reads and tools STACK 25, control results STACK 26, severity STACK 27, Pallas's feeds STACK 28, access against acknowledgements STACK 29, OSCAL and OCSF exports STACK 30, IAM's account of use STACK 49.
+answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24, reads and tools STACK 25, control results STACK 26, severity STACK 27, Pallas's feeds STACK 28, access against acknowledgements STACK 29, OSCAL and OCSF exports STACK 30, IAM's account of use STACK 49, Google's STACK 50.
 
 Not yet: the other collectors, most of the tools, agents, the actuator.
 

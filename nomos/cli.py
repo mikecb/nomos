@@ -54,6 +54,7 @@ def _main(argv: list[str] | None = None) -> int:
             "aws-last-accessed",
             "aws-sso",
             "gcp",
+            "gcp-recommender",
             "workspace",
             "azure",
             "entra",
@@ -65,7 +66,8 @@ def _main(argv: list[str] | None = None) -> int:
         "target",
         nargs="*",
         help="for github: owner/repository; for a directory: its name; for pallas with "
-        "--url: which feeds (all three if none); for gcp: project IDs; for azure: "
+        "--url: which feeds (all three if none); for gcp: project IDs; for "
+        "gcp-recommender: project IDs, folders/ID or organizations/ID; for azure: "
         "subscription IDs; for workspace, entra or okta: a name for the account, tenant "
         "or org; for usage: the GCP project, folders/ID or organizations/ID, or the AWS "
         "account ID, whose audit log petrify read",
@@ -102,13 +104,13 @@ def _main(argv: list[str] | None = None) -> int:
     c.add_argument(
         "--file",
         help="for a directory: a SCIM export; for pallas: one feed's snapshot; for aws, "
-        "aws-last-accessed and gcp: responses recorded to a file; for usage: what `petrify show --json` "
+        "aws-last-accessed, gcp and gcp-recommender: responses recorded to a file; for usage: what `petrify show --json` "
         "wrote of the audit log",
     )
     c.add_argument(
         "--people",
         action="store_true",
-        help="for usage on GCP, and aws-last-accessed: read people's use too, which only the "
+        help="for usage on GCP, aws-last-accessed and gcp-recommender: read people's use too, which only the "
         "owner of what a grant is on, the person and an auditor may then read (DESIGN 6.8)",
     )
     c.add_argument("--since", help="for usage: the first day the log covers (YYYY-MM-DD)")
@@ -286,6 +288,28 @@ def _main(argv: list[str] | None = None) -> int:
             print(f"  {reading.people} roles people may assume not read (DESIGN 6.8; --people)")
         for call in reading.unread:
             print(f"  not read: {call}")
+    elif args.cmd == "collect" and args.source == "gcp-recommender" and args.target:
+        from nomos.collect import gcp, recommender
+
+        fetch = gcp.file_fetch(args.file) if args.file else gcp.google_fetch()
+        for target in args.target:
+            stats, reading = recommender.collect(store, fetch, target, args.people)
+            print(
+                f"{reading.scope}: {reading.bindings} service accounts' bindings; "
+                f"{stats.opened} facts new, {stats.closed} closed"
+            )
+            if reading.people_read:
+                print(
+                    f"  {reading.people_read} people's or groups' bindings read, for the owner "
+                    "of what each grant is on, the person and audit only"
+                )
+            if reading.people:
+                print(
+                    f"  {reading.people} people's or groups' bindings not read "
+                    "(DESIGN 6.8; --people)"
+                )
+            for call in reading.refused:
+                print(f"  refused: {call}")
     elif args.cmd == "collect" and args.source == "gcp" and args.target:
         from nomos.collect import gcp
 
@@ -523,9 +547,11 @@ def _main(argv: list[str] | None = None) -> int:
             for perm in p["keep"]:
                 print(f"  keep {perm}")
             for perm in p["keep_unseen"]:
-                print(f"  keep {perm}  (the log could not show whether it was used)")
+                why = p.get("unseen_why", "the log could not show whether it was used")
+                print(f"  keep {perm}  ({why})")
             if p.get("write_with"):
                 print(f"  write it with: {p['write_with']}")
+            if p.get("note"):
                 print(f"  {p['note']}")
             print(f"  to be approved by {p['approved_by']}; Nomos does not apply it")
     elif args.cmd == "findings":

@@ -3297,3 +3297,71 @@ Short of the design, and known to be:
   (or the reverse) would be worth a finding of its own.
 - **The window is the norm's (90 days),** and is not set per norm.
 - **Never run against a real account.**
+
+## 50. Google's own account of use, on GCP, 2026-12-04
+
+The second of the providers' summaries (49 was AWS's). On GCP, IAM keeps a
+policy insight on each role binding: the role's permissions the member
+exercised over the last 90 days, and those it infers they will need. The
+IAM Recommender may then recommend removing the role, or replacing it with
+smaller ones. Both are Google's account of its own authorisation, not of a
+log. So they need no Data Access logs and no petrify run. And they are of
+the binding itself (this role, this member, held here), which a log is
+not.
+
+**Reading** (`nomos collect gcp-recommender TARGET`, `nomos/collect/recommender.py`).
+A target is a project, `folders/ID` or `organizations/ID`, as for usage.
+For each binding it keeps a `UsageSummary` `on` the target, naming the
+`role` and `member`:
+
+- the day Google last refreshed it (`reported`) and the days observed;
+- the permissions `exercised` and `inferred`;
+- whether the binding is `conditional`;
+- the Recommender's change, where it gives one (`recommended`), and the
+  roles it would grant instead (`recommended_role`).
+
+The insight's text, etag and priority are not kept. Refused, the scope's
+predicates are uncovered: unknown, not empty.
+
+**Whose use.** A service account's binding is always read. A person's or a
+group's is read only with `--people`, and marked `personal`. The limits of
+48 then apply unchanged. Other members (a domain, all users) are left out.
+
+**The rule** (`norms/usage/unused_by_insight.rego`). For each role a
+service account, group or person holds, it reports the permissions the
+member neither exercised nor is inferred to need. It matches the insight
+by role, member, and whether the binding is conditional. It is unknown
+where there is no insight on the binding, or the role's permissions are
+not known. Where every unused permission is inferred to be needed, it is
+unknown, not conforming. It works at the level of the permission.
+
+**The narrower grant.** Where the Recommender names roles, the proposal is
+to grant those in its place. This answers a gap 47 left: an existing role
+that covers what was used. Where it names none, the proposal is a custom
+role of the permissions kept. A recommendation to remove the role is a
+proposal to remove it. No log is needed, so none is named. `nomos
+narrower` now says, for what is kept unseen, why: the log could not show
+it, IAM's account could not, or IAM infers it is needed.
+
+**Tested:**
+
+- **In Rego:** permissions not used; inferred ones not called unused; an
+  insight on another binding, or a conditional one, says nothing; a role's
+  permissions unknown; a role used whole; the Recommender's roles; a
+  personal finding.
+- **Reading, from recorded responses:** what is kept; `--people`; refusals
+  of either call; folders and organisations.
+- **End to end with Postgres and OPA:** deploy's editor role, the ops
+  group's and ana's with and without people's use, the proposal with the
+  Recommender's role, and the command, from a recording.
+
+Short of the design, and known to be:
+
+- **No check against the audit log.** Where petrify's account of the log
+  was read too (42, 43), both norms judge the binding, as separate
+  findings. Their disagreement is not looked for.
+- **Inferred permissions are taken on Google's word.** They are kept, not
+  called unused. That is the cautious reading, but it is Google's guess.
+- **The Recommender's other recommenders** (service account insights,
+  lateral movement) are not read.
+- **Never run against a real project.**
