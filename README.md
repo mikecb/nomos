@@ -64,13 +64,18 @@ Building has started. What exists:
   Recommender would grant instead.
 - `nomos/collect/sign_in.py`: the day each person last signed in to Entra,
   Okta or Workspace, read only when asked (`--people`).
+- `nomos/collect/kubernetes.py`: one Kubernetes cluster at a time, through
+  `kubectl get --raw`: namespaces and their owners by label, service
+  accounts, roles and bindings as grants, and workloads with their images,
+  service accounts and privileges.
 - `nomos/collect/directory.py`: people and groups from any SCIM 2.0
   directory, or a SCIM export; linked to GitHub users by login.
-- `norms/`: thirty-eight norms in Rego, with tests: six each for AWS, GCP
+- `norms/`: forty-three norms in Rego, with tests: six each for AWS, GCP
   and Azure, referring to recommendations of the CIS AWS Foundations
   Benchmark v3.0.0, the CIS Google Cloud Platform Foundation Benchmark
   v3.0.0 and the CIS Microsoft Azure Foundations Benchmark v3.0.0 by
-  number, nine for GitHub, three
+  number, five for Kubernetes, referring to the CIS Kubernetes Benchmark
+  v1.9.0, nine for GitHub, three
   about the inventory itself (unowned, unplaced, answered by nobody current),
   and three for people (required documents accepted, by each person and by
   whoever holds access to a system; nobody who has left still holding
@@ -117,7 +122,7 @@ Runs at full design size are written up in STACK 13, with the raw results
 in `docs/loadtest/`. The slice from GitHub to findings is STACK 15, with
 what it leaves out; the reconciler is STACK 16, ownership and systems STACK 17,
 the feeds STACK 18, routing STACK 19,
-answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24, reads and tools STACK 25, control results STACK 26, severity STACK 27, Pallas's feeds STACK 28, access against acknowledgements STACK 29, OSCAL and OCSF exports STACK 30, IAM's account of use STACK 49, Google's STACK 50, last sign-in STACK 51, what-if STACK 52.
+answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24, reads and tools STACK 25, control results STACK 26, severity STACK 27, Pallas's feeds STACK 28, access against acknowledgements STACK 29, OSCAL and OCSF exports STACK 30, IAM's account of use STACK 49, Google's STACK 50, last sign-in STACK 51, what-if STACK 52, Kubernetes STACK 53.
 
 Not yet: the other collectors, most of the tools, agents, the actuator.
 
