@@ -51,6 +51,7 @@ def _main(argv: list[str] | None = None) -> int:
             "directory",
             "pallas",
             "aws",
+            "aws-last-accessed",
             "aws-sso",
             "gcp",
             "workspace",
@@ -76,7 +77,8 @@ def _main(argv: list[str] | None = None) -> int:
         "NOMOS_OKTA_TOKEN, an API token; NOMOS_OKTA_OAUTH=1 if it is an OAuth access token)",
     )
     c.add_argument(
-        "--profile", help="for aws and aws-sso: the credentials profile boto3 should use"
+        "--profile",
+        help="for aws, aws-last-accessed and aws-sso: the credentials profile boto3 should use",
     )
     c.add_argument(
         "--owner-tag", default="owner", help="for aws and azure: the tag that names an owner"
@@ -99,15 +101,15 @@ def _main(argv: list[str] | None = None) -> int:
     c.add_argument("--scim", help="for a directory: its SCIM base URL (token in NOMOS_SCIM_TOKEN)")
     c.add_argument(
         "--file",
-        help="for a directory: a SCIM export; for pallas: one feed's snapshot; for aws "
-        "and gcp: responses recorded to a file; for usage: what `petrify show --json` "
+        help="for a directory: a SCIM export; for pallas: one feed's snapshot; for aws, "
+        "aws-last-accessed and gcp: responses recorded to a file; for usage: what `petrify show --json` "
         "wrote of the audit log",
     )
     c.add_argument(
         "--people",
         action="store_true",
-        help="for usage, on GCP: read people's use too, which only the owner of what a "
-        "grant is on, the person and an auditor may then read (DESIGN 6.8)",
+        help="for usage on GCP, and aws-last-accessed: read people's use too, which only the "
+        "owner of what a grant is on, the person and an auditor may then read (DESIGN 6.8)",
     )
     c.add_argument("--since", help="for usage: the first day the log covers (YYYY-MM-DD)")
     c.add_argument("--until", help="for usage: the last day the log covers (YYYY-MM-DD)")
@@ -266,6 +268,24 @@ def _main(argv: list[str] | None = None) -> int:
             )
             for call in reading.refused:
                 print(f"  refused: {call}")
+    elif args.cmd == "collect" and args.source == "aws-last-accessed":
+        from nomos.collect import aws, last_accessed
+
+        fetch = aws.file_fetch(args.file) if args.file else aws.boto3_fetch(args.profile)
+        stats, reading = last_accessed.collect(store, fetch, args.people)
+        print(
+            f"{reading.scope}: {reading.roles} workload roles; "
+            f"{stats.opened} facts new, {stats.closed} closed"
+        )
+        if reading.people_read:
+            print(
+                f"  {reading.people_read} roles people may assume read, for the owner of what "
+                "each grant is on, the person and audit only"
+            )
+        if reading.people:
+            print(f"  {reading.people} roles people may assume not read (DESIGN 6.8; --people)")
+        for call in reading.unread:
+            print(f"  not read: {call}")
     elif args.cmd == "collect" and args.source == "gcp" and args.target:
         from nomos.collect import gcp
 

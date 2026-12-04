@@ -17,6 +17,7 @@ from collections.abc import Callable
 USAGE_NORMS = {
     "nomos.norms.usage.unused_permissions": "gcp",
     "nomos.norms.usage.unused_actions": "aws",
+    "nomos.norms.usage.unused_services": "aws-services",
 }
 
 
@@ -48,6 +49,8 @@ def namer(store) -> Callable[[str], str]:
 def _proposal(provider: str, n: dict) -> dict:
     keep, unseen = n["keep"], n["keep_unseen"]
     member = n["to"]
+    if provider == "aws-services":
+        return _by_service(n)
     if provider == "gcp":
         what = "role"
         subject = member.split(":", 1)[1] if member.startswith("serviceAccount:") else None
@@ -87,4 +90,44 @@ def _proposal(provider: str, n: dict) -> dict:
             "petrify writes all the subject used, under every grant it holds; "
             "keep only what is listed here."
         )
+    return out
+
+
+def _by_service(n: dict) -> dict:
+    """From IAM's account of use, which names services and not actions: the
+    same policy without the services the role did not call. No log is
+    needed to write it, and none is named."""
+    dropped = n["drop_services"]
+    keep, unseen = n["keep"], n["keep_unseen"]
+    out = {
+        "grant": n["grant"],
+        "to": n["to"],
+        "on": n["on"],
+        "keep": keep,
+        "keep_unseen": unseen,
+        "drop": n["drop"],
+        "drop_services": dropped,
+        "approved_by": f"the owner of {n['on']}",
+    }
+    if not keep and not unseen:
+        out["change"] = "remove"
+        out["summary"] = (
+            f"Remove {n['grant']} from {n['to']} on {n['on']}: it called none of the "
+            "services the policy allows."
+        )
+        return out
+    out["change"] = "replace"
+    out["summary"] = (
+        f"Narrow {n['grant']} held by {n['to']} on {n['on']} to the services it called"
+        + (" and those IAM could not show" if unseen else "")
+        + f", dropping {', '.join(dropped)}."
+    )
+    out["write_with"] = (
+        f"remove the actions of {', '.join(dropped)} from {n['grant']}; "
+        "for a narrower policy within the services kept, petrify generate from the log"
+    )
+    out["note"] = (
+        "IAM's account is of the role, not of this policy: a service counts as used "
+        "here if the role called it under any policy that allows it."
+    )
     return out
