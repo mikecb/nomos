@@ -5,7 +5,9 @@ from datetime import date
 import pytest
 
 from nomos import reconcile, rules
-from nomos.collect import gcp, usage, workspace
+from nomos.collect import aws, gcp, usage, workspace
+from tests.test_aws import ACCT, APP_POLICY
+from tests.test_aws import recorded as aws_recorded
 from tests.test_gcp import NORMS, SA, P
 from tests.test_gcp import recorded as project_recorded
 from tests.test_github import said
@@ -79,7 +81,7 @@ def test_the_log_is_kept_as_usage_and_no_more():
     ("over", "since", "said_"),
     [
         ({"version": 2}, SINCE, "version 2"),
-        ({"provider": "aws"}, SINCE, "only Google Cloud"),
+        ({"provider": "azure"}, SINCE, "only GCP.s and AWS.s"),
         ({"petrify": None}, SINCE, "not petrify"),
         ({}, date(2026, 11, 10), "outside the window"),
     ],
@@ -253,3 +255,117 @@ def test_a_log_may_be_a_folders_or_the_organisations():
     for bad in ("folders/x", "projects/p", ""):
         with pytest.raises(usage.Unreadable, match="not a project ID"):
             usage.read(nobody(), bad, SINCE, UNTIL)
+
+
+ROLE_ARN = f"arn:aws:iam::{ACCT}:role/service-role/app"
+APP_GRANT = f"aws:role_policy:{ACCT}:app:{APP_POLICY}"
+QUEUE_GRANT = f"aws:role_policy:{ACCT}:app:inline:queue"
+
+
+def cloudtrail(used=("sqs:SendMessage", "ec2:DescribeInstances")):
+    """What `petrify show --json` writes of the account's CloudTrail: the app
+    role's calls; and an administrator's and a user's, which are people's
+    or may be."""
+    return {
+        "petrify": "behavior", "version": 1, "provider": "aws", "formats": ["cloudtrail"],
+        "first": "2026-11-02T08:00:00Z", "last": "2026-11-20T09:30:00Z",
+        "subjects": [
+            {"subject": ROLE_ARN, "events": 9, "allowed": [
+                {"permission": p, "calls": 3, "resources": [resource("*", "2026-11-20T09:30:00Z")]}
+                for p in used], "denied": []},
+            {"subject": f"arn:aws:iam::{ACCT}:role/admin", "events": 2,
+             "allowed": [{"permission": "iam:CreateUser", "calls": 1, "resources": []}]},
+            {"subject": f"arn:aws:iam::{ACCT}:user/ana", "events": 1, "allowed": []},
+        ],
+        "limits": [
+            {"format": "cloudtrail", "id": "data-events", "permissions": ["s3:*Object*", "lambda:InvokeFunction"],
+             "text": "Data events ... are recorded only if the trail is set to record them"},
+            {"format": "cloudtrail", "id": "no-call-of-its-own", "permissions": ["iam:PassRole"],
+             "text": "iam:PassRole above all, are never recorded"}],
+        "notes": [],
+    }  # fmt: skip
+
+
+def aws_results(store, opa, *docs, read_account=True):  # noqa: F811
+    rules.adopt(store, rules.load_norms(NORMS / "usage", opa), "ana")
+    if read_account:
+        aws.collect(store, aws.dict_fetch(aws_recorded()))
+    readings = [usage.collect(store, doc, ACCT, SINCE, UNTIL)[1] for doc in docs]
+    reconcile.reconcile(store)
+    rules.evaluate(store, opa)
+    found = {
+        k: (r, u) for n, k, r, u in rules.results(store) if n == "nomos.norms.usage.unused_actions"
+    }
+    return found, readings
+
+
+def test_an_aws_workload_role_is_read_and_no_one_else():
+    r = usage.read(cloudtrail(), ACCT, SINCE, UNTIL, workloads={f"{ACCT}/app"})
+    assert r.scope == f"usage:aws:{ACCT}" and (r.accounts, r.not_workloads) == (1, 2)
+    assert said(r, f"aws:account:{ACCT}") == {"account_id": [ACCT]}
+    assert said(r, f"aws:iam_role:{ACCT}:app") == {"iam_role": [f"{ACCT}/app"]}
+    profile = said(r, f"usage:aws:{ACCT}:{ACCT}/app")
+    assert sorted(profile["used"]) == ["ec2:DescribeInstances", "sqs:SendMessage"]
+    assert profile["of"] == [f"aws:iam_role:{ACCT}:app"]
+    assert said(r, f"usage:aws:{ACCT}")["unrecorded"] == [
+        "iam:PassRole",
+        "lambda:InvokeFunction",
+        "s3:*Object*",
+    ]
+    assert not any("admin" in a.s_key or "ana" in a.s_key for a in r.assertions)
+    # Not known to be a workload's, the role is not read either.
+    assert usage.read(cloudtrail(), ACCT, SINCE, UNTIL).accounts == 0
+    with pytest.raises(usage.Unreadable, match="not an AWS account ID"):
+        usage.read(cloudtrail(), P, SINCE, UNTIL)
+
+
+def test_an_unused_action_of_a_workload_role_is_excess(store, opa):  # noqa: F811
+    found, (reading,) = aws_results(store, opa, cloudtrail())
+    assert reading.accounts == 1
+    assert found[APP_GRANT] == ("deviates", [])
+    assert found[QUEUE_GRANT] == ("conforms", [])
+    # Roles people may assume are not judged at all.
+    assert not any(":admin:" in k for k in found)
+    (reason,) = [
+        d["reason"]
+        for (ds,) in store.conn.execute(
+            "SELECT deviations FROM evaluation WHERE result = 'deviates'"
+        )
+        for d in ds
+        if "app-policy" in d["reason"]
+    ]
+    assert reason == (
+        "role app used 1 of the 2 actions and patterns policy app-policy allows, "
+        "from 2026-11-01 to 2026-11-30; unused: s3:getbuckettagging"
+    )
+
+
+def test_an_aws_role_whose_log_was_not_read_is_unknown(store, opa):  # noqa: F811
+    found, _ = aws_results(store, opa)
+    assert found[APP_GRANT] == (
+        "unknown",
+        ["undecided: the audit log of the account the role is in has not been read"],
+    )
+
+
+def test_a_role_aws_has_not_described_is_not_read(store, opa):  # noqa: F811
+    _, (reading,) = aws_results(store, opa, cloudtrail(), read_account=False)
+    assert (reading.accounts, reading.not_workloads) == (0, 3)
+
+
+def test_the_command_reads_an_aws_accounts_log(store, tmp_path, monkeypatch, capsys):
+    import json
+
+    from nomos import cli
+    from tests.conftest import TEST_DSN
+
+    monkeypatch.setenv("NOMOS_DATABASE_URL", TEST_DSN)
+    aws.collect(store, aws.dict_fetch(aws_recorded()))
+    path = tmp_path / "cloudtrail.json"
+    path.write_text(json.dumps(cloudtrail()))
+    args = ["collect", "usage", ACCT, "--file", str(path), "--since", "2026-11-01"]
+    assert cli.main([*args, "--until", "2026-11-30", "--recorded", "data-events"]) == 0
+    out = capsys.readouterr().out
+    assert f"usage:aws:{ACCT}: 1 workload roles" in out
+    assert "not recorded by the log: iam:PassRole" in out
+    assert "2 users and roles not known to be workloads', not read" in out

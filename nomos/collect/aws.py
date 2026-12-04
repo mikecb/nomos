@@ -9,6 +9,24 @@ What it reads is what the first cloud norms need (norms/aws), and no more:
                     own with its status and when it was made
     S3 buckets      each bucket's public access block, and whether its
                     policy refuses requests not made over TLS
+    IAM roles       each role, who may assume it (`trusted`, as
+                    `Service:ec2.amazonaws.com`, `AWS:<arn>`, `Federated:<provider>`),
+                    and whether it is a workload's: a role only AWS services
+                    may assume, and not one AWS made for itself (a service-
+                    linked role). Only a workload's role is known not to be
+                    a person acting, which is what lets its use be read
+                    (nomos/collect/usage.py, DESIGN 6.8).
+    role policies   each policy attached to a role, managed or inline, as a
+                    grant (an Entitlement) `grants_to` the role, `on` the
+                    account, `defined_by` the policy, whose `allows` are the
+                    actions and action patterns its Allow statements name.
+                    A policy that allows all but some actions (NotAction)
+                    says so (`allows_except`), since what it allows cannot be
+                    listed. Deny statements, resources and conditions are not
+                    read: an action is allowed here if any statement allows
+                    it on anything. A managed policy is a scope of its own,
+                    `aws:policy:<arn>`, read again by each account that
+                    attaches it.
     owners          the owner tag of each IAM user and bucket (its name is
                     given; `owner` by default): an email there makes the
                     user or bucket owned by the person with that address,
@@ -36,6 +54,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from urllib.parse import unquote
 
 from nomos.collect import lit
 from nomos.store import Assertion, RunStats, Store
@@ -57,6 +76,9 @@ USER = ["console_access", "mfa_devices"]
 KEY = ["status", "created", "part_of"]
 TRANSPORT = ["has_policy", "denies_insecure_transport"]
 OWNER = ["owned_by", "owner_tag"]
+ROLE = ["name", "arn", "iam_role", "part_of", "trusted", "workload", "service_linked"]
+GRANT = ["policy", "grants_to", "on", "member_type", "defined_by"]
+POLICY = ["policy_name", "allows", "allows_except"]
 OWNER_TAG = "owner"
 
 
@@ -150,6 +172,7 @@ class Reading:
     uncovered: set[str] = field(default_factory=set)
     refused: list[str] = field(default_factory=list)
     users: int = 0
+    roles: int = 0
     buckets: int = 0
 
 
@@ -173,6 +196,59 @@ def denies_insecure_transport(policy: dict) -> bool:
     return False
 
 
+def policy_document(value) -> dict | None:
+    """A policy document as IAM gives it: boto3 gives a dict, the API
+    URL-encoded JSON. None if it cannot be read."""
+    if isinstance(value, dict):
+        return value
+    if not isinstance(value, str):
+        return None
+    for text in (value, unquote(value)):
+        try:
+            doc = json.loads(text)
+        except ValueError:
+            continue
+        return doc if isinstance(doc, dict) else None
+    return None
+
+
+def _list(value) -> list:
+    if value is None:
+        return []
+    return value if isinstance(value, list) else [value]
+
+
+def statements(doc: dict) -> list[dict]:
+    return [s for s in _list(doc.get("Statement")) if isinstance(s, dict)]
+
+
+def allows(doc: dict) -> tuple[list[str], bool]:
+    """(the actions and action patterns the Allow statements name, whether
+    any allows by NotAction)."""
+    named, excepting = set(), False
+    for s in statements(doc):
+        if s.get("Effect") != "Allow":
+            continue
+        named.update(a for a in _list(s.get("Action")) if isinstance(a, str))
+        excepting = excepting or "NotAction" in s
+    return sorted(named), excepting
+
+
+def trusted(doc: dict) -> list[str]:
+    """Who a role's trust policy lets assume it, as `<kind>:<principal>`."""
+    out = set()
+    for s in statements(doc):
+        if s.get("Effect") != "Allow":
+            continue
+        principal = s.get("Principal")
+        if principal == "*" or "NotPrincipal" in s:
+            out.add("AWS:*")
+            continue
+        for kind, who in (principal or {}).items() if isinstance(principal, dict) else []:
+            out.update(f"{kind}:{w}" for w in _list(who))
+    return sorted(out)
+
+
 def owner_of(tags: list[dict], name: str = OWNER_TAG) -> tuple[str | None, str | None]:
     """(the owner tag's value, the email in it if it is one). Tag keys are
     matched without regard to case, as people write them every way."""
@@ -183,8 +259,9 @@ def owner_of(tags: list[dict], name: str = OWNER_TAG) -> tuple[str | None, str |
 
 
 def read_account(fetch: Fetch, owner_tag: str = OWNER_TAG) -> list[Reading]:
-    """The account's settings, its IAM users and its S3 buckets, as three
-    readings, one per scope."""
+    """The account's settings, its IAM users and roles, and its S3 buckets,
+    as three readings, one per scope, and a reading for each managed policy
+    a role has attached."""
     account = fetch("sts", "GetCallerIdentity")["Account"]
     key = f"aws:account:{account}"
     settings, iam, s3 = Reading(key), Reading(f"{key}/iam"), Reading(f"{key}/s3")
@@ -280,6 +357,79 @@ def read_account(fetch: Fetch, owner_tag: str = OWNER_TAG) -> list[Reading]:
             ):
                 say(iam, kkey, "Credential", "aws_access_key", pred, value, is_item)
 
+    def describe(out, pkey, typ, name, doc):
+        """What a policy allows, or, unreadable, nothing (uncovered)."""
+        if doc is None:
+            out.uncovered.update(POLICY)
+            out.refused.append(f"{pkey} (not a policy document)")
+            return
+        named, excepting = allows(doc)
+        say(out, pkey, "Role", typ, "policy_name", name)
+        for action in named:
+            say(out, pkey, "Role", typ, "allows", action)
+        say(out, pkey, "Role", typ, "allows_except", excepting)
+
+    # Refused, nothing about roles is known, nor what is granted to them.
+    managed: set[str] = set()
+    roles = get(iam, ROLE + GRANT + POLICY, "iam", "ListRoles")
+    for r in (roles or {}).get("Roles", []) if isinstance(roles, dict) else []:
+        name = r["RoleName"]
+        rkey = f"aws:iam_role:{account}:{name}"
+        iam.roles += 1
+
+        def role(pred, value, is_item=False, rkey=rkey):
+            say(iam, rkey, "Account", "aws_iam_role", pred, value, is_item)
+
+        role("name", name)
+        role("arn", r.get("Arn"))
+        role("iam_role", f"{account}/{name}")
+        role("part_of", key, is_item=True)
+        linked = r.get("Path", "/").startswith("/aws-service-role/")
+        trust = policy_document(r.get("AssumeRolePolicyDocument"))
+        if trust is None:
+            iam.uncovered.update(["trusted", "workload"])
+            workload = False
+        else:
+            who = trusted(trust)
+            for principal in who:
+                role("trusted", principal)
+            workload = bool(who) and not linked and all(p.startswith("Service:") for p in who)
+            role("workload", workload)
+        role("service_linked", linked)
+
+        def grant(gkey, policy, defined_by, rkey=rkey, workload=workload):
+            for pred, value, is_item in (
+                ("policy", policy, False),
+                ("grants_to", rkey, True),
+                ("on", key, True),
+                ("member_type", "workload_role" if workload else "role", False),
+                ("defined_by", defined_by, True),
+            ):
+                say(iam, gkey, "Entitlement", "aws_role_policy", pred, value, is_item)
+
+        attached = get(iam, GRANT, "iam", "ListAttachedRolePolicies", RoleName=name)
+        for a in attached.get("AttachedPolicies", []) if isinstance(attached, dict) else []:
+            arn = a["PolicyArn"]
+            grant(
+                f"aws:role_policy:{account}:{name}:{arn}", a.get("PolicyName"), f"aws:policy:{arn}"
+            )
+            managed.add(arn)
+        inline = get(iam, GRANT, "iam", "ListRolePolicies", RoleName=name)
+        for pname in inline.get("PolicyNames", []) if isinstance(inline, dict) else []:
+            pkey = f"aws:inline_policy:{account}:{name}:{pname}"
+            grant(f"aws:role_policy:{account}:{name}:inline:{pname}", pname, pkey)
+            got = get(iam, POLICY, "iam", "GetRolePolicy", RoleName=name, PolicyName=pname)
+            if isinstance(got, dict):
+                describe(
+                    iam,
+                    pkey,
+                    "aws_inline_policy",
+                    pname,
+                    policy_document(got.get("PolicyDocument")),
+                )
+            elif isinstance(got, Missing):
+                iam.uncovered.update(POLICY)
+
     buckets = get(s3, BLOCKS + TRANSPORT + OWNER + ["name", "part_of"], "s3", "ListBuckets")
     for b in (buckets or {}).get("Buckets", []) if isinstance(buckets, dict) else []:
         name = b["Name"]
@@ -316,7 +466,32 @@ def read_account(fetch: Fetch, owner_tag: str = OWNER_TAG) -> list[Reading]:
                 continue
             bucket("has_policy", True)
             bucket("denies_insecure_transport", denies_insecure_transport(doc))
-    return [settings, iam, s3]
+
+    # What each managed policy a role has attached allows, each a scope of
+    # its own: AWS's own are the same in every account that attaches them.
+    policies = []
+    for arn in sorted(managed):
+        out = Reading(f"aws:policy:{arn}")
+        policies.append(out)
+        got = get(out, POLICY, "iam", "GetPolicy", PolicyArn=arn)
+        if not isinstance(got, dict):
+            out.uncovered.update(POLICY)
+            continue
+        p = got.get("Policy", {})
+        version = get(
+            out,
+            POLICY,
+            "iam",
+            "GetPolicyVersion",
+            PolicyArn=arn,
+            VersionId=p.get("DefaultVersionId"),
+        )
+        if not isinstance(version, dict):
+            out.uncovered.update(POLICY)
+            continue
+        doc = policy_document(version.get("PolicyVersion", {}).get("Document"))
+        describe(out, f"aws:policy:{arn}", "aws_managed_policy", p.get("PolicyName"), doc)
+    return [settings, iam, s3, *policies]
 
 
 def _date(value) -> str | None:

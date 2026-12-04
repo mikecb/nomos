@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.34 · 2026-12-04 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.35 · 2026-12-04 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -2889,3 +2889,91 @@ Short of the design, and known to be:
 - **Groups with people stay undecided** until people's use is read with
   the limits 6.8 sets.
 - **Never run against a real estate or log.**
+
+## 44. Usage on AWS: workload roles, 2026-12-04
+
+The usage norms of 42 and 43 judged GCP. AWS is next, through CloudTrail,
+which petrify reads as it reads Google's audit log: each action used, as
+the IAM action that allowed it, on what, and when.
+
+**What is granted.** Nomos read no IAM role until now. The AWS reader (15)
+now reads each role in the account's IAM scope: its name, ARN, an
+`iam_role` of `<account>/<name>`, and who its trust policy lets assume it
+(`trusted`, as `Service:ec2.amazonaws.com`, `AWS:<arn>`,
+`Federated:<provider>`). Each policy attached to a role is a grant
+(`aws_role_policy`) `grants_to` the role, `on` the account, `defined_by`
+the policy. A policy's `allows` are the actions and action patterns its
+Allow statements name. A managed policy is a scope of its own,
+`aws:policy:<arn>`, read again by each account that attaches it, as GCP's
+roles are (42). An inline policy is read in the role's IAM scope. A policy
+that allows all but some actions (NotAction) says so (`allows_except`),
+since what it allows cannot be listed. Deny statements, resources and
+conditions are not read.
+
+**Whose use.** DESIGN 6.8 does not let a person's use be read until
+reading it is limited to the grant's owner, the person and audit. On GCP a
+service account is not a person. On AWS a role may be assumed by anyone it
+trusts, people included, and CloudTrail names the role, not who assumed it.
+So a role is a workload's (`workload`) only where its trust policy lets
+AWS services assume it and nothing else, and it is not one AWS made for
+itself (a service-linked role, whose policies cannot be changed). Usage
+reads the use of those roles only. It asks the store which roles the AWS
+reader found to be workloads', so the account must be read first. IAM
+users, the root user, and every other role are counted and left out, as
+people are on GCP. A new identity rule, `aws-role-by-name`, joins the
+role usage names to the AWS reader's.
+
+**The rule** (`norms/usage/unused_actions`). For each policy attached to a
+workload's role, the actions and patterns it allows that the role did not
+use in the window the account's log was read for. IAM matches actions
+without regard to case, and so does the rule. A pattern is used if any
+action it matches was used. Whether it allows more than was used is the
+narrower-policy question, and is not asked here. As on GCP, an absence is
+known only where it could have been recorded:
+
+- **The log.** Where the log of the account the role is in has not been
+  read, it is undecided.
+- **What CloudTrail does not record.** petrify names two limits: data
+  events (S3 object reads and writes, Lambda invocations, DynamoDB item
+  operations), recorded only where the trail is set to record them, and
+  actions checked without a call of their own, `iam:PassRole` above all,
+  never recorded. `--recorded data-events` says the trail records data
+  events. What is allowed is a pattern here, not a list, so the rule asks
+  whether a pattern allowed and a pattern not recorded could match one
+  action. It judges that from the text before the first wildcard and
+  after the last, which can say "could" when they could not, never the
+  reverse. So `s3:Get*` is unknown while data events are off, and
+  `iam:*` unless some IAM action was used.
+- **NotAction.** A policy that allows by exclusion is undecided.
+
+**Tested:**
+
+- **Reading.** Roles and who may assume them; a workload's role, a role
+  people may assume, and a service-linked role; a managed policy in its
+  own scope, a Deny left out; an inline policy URL-encoded, as the API
+  gives it; refusals leave what they hide unknown.
+- **Usage.** Only the workload's role is read from a log that names an
+  administrator's role and a user too. A role the AWS reader has not
+  described is not read.
+- **The rule, in Rego:** unused actions; case; patterns used by any
+  action they match; patterns the log could not show; patterns that
+  cannot meet what the log does not record; NotAction; a log not read.
+- **End to end with Postgres and OPA:** a workload role's managed policy
+  deviates, naming the unused action, and its inline policy conforms; a
+  role people may assume is not judged; with no log read, it is unknown.
+  The command, with `--recorded data-events`.
+
+Short of the design, and known to be:
+
+- **Workloads are only roles only services assume.** A role assumed
+  through OIDC (GitHub Actions, EKS service accounts) or by another
+  account's workload is a workload's too, but Nomos cannot tell it from
+  a person's from the trust policy, so its use is not read.
+- **One account's log.** A role's calls into another account are recorded
+  there. Read that account's log too, or its use there is missed. An
+  organisation trail holding many accounts is read as the one account
+  named. Nomos does not check that the log covers every region, nor read
+  the trail's own settings to know whether it records data events.
+- **Resources and denials are not read**, so an action allowed only on
+  one bucket, or denied by the same policy, counts as allowed.
+- **Never run against a real account or log.**

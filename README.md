@@ -49,13 +49,15 @@ Building has started. What exists:
   through the Admin SDK; whether someone has left, their manager, and who
   is in each group, which GCP's group grants are joined to by email.
 - `nomos/collect/usage.py`: what service accounts used of their grants on
-  a GCP project, folder or organisation, from what
-  [petrify](https://github.com/mikecb/petrify) wrote of its audit log: the permissions, the day each was last
+  a GCP project, folder or organisation, and what workload roles (those
+  only AWS services assume) used of their policies in an AWS account, from
+  what
+  [petrify](https://github.com/mikecb/petrify) wrote of the audit log: the permissions, the day each was last
   used, and what the log cannot show. No counts, no times of day, and no
   person's use.
 - `nomos/collect/directory.py`: people and groups from any SCIM 2.0
   directory, or a SCIM export; linked to GitHub users by login.
-- `norms/`: thirty-four norms in Rego, with tests: six each for AWS, GCP
+- `norms/`: thirty-five norms in Rego, with tests: six each for AWS, GCP
   and Azure, referring to recommendations of the CIS AWS Foundations
   Benchmark v3.0.0, the CIS Google Cloud Platform Foundation Benchmark
   v3.0.0 and the CIS Microsoft Azure Foundations Benchmark v3.0.0 by
@@ -63,9 +65,10 @@ Building has started. What exists:
   about the inventory itself (unowned, unplaced, answered by nobody current),
   and three for people (required documents accepted, by each person and by
   whoever holds access to a system; nobody who has left still holding
-  access, the first norm that asks a path question), and one about use: a
-  service account or group that has not used what its role on a project,
-  folder or organisation grants.
+  access, the first norm that asks a path question), and two about use: a
+  service account or group that has not used what its role on a GCP
+  project, folder or organisation grants, and a workload's AWS role that
+  has not used what a policy attached to it allows.
 - `nomos/reconcile.py`: the reconciler. Identity rules and links between
   source records, one reconciled item per thing, precedence between
   sources, and where they disagree.

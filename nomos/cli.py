@@ -66,8 +66,8 @@ def _main(argv: list[str] | None = None) -> int:
         help="for github: owner/repository; for a directory: its name; for pallas with "
         "--url: which feeds (all three if none); for gcp: project IDs; for azure: "
         "subscription IDs; for workspace, entra or okta: a name for the account, tenant "
-        "or org; for usage: the GCP project, folders/ID or organizations/ID whose audit log "
-        "petrify read",
+        "or org; for usage: the GCP project, folders/ID or organizations/ID, or the AWS "
+        "account ID, whose audit log petrify read",
     )
     c.add_argument("--url", help="for pallas: its base URL (token in NOMOS_PALLAS_TOKEN)")
     c.add_argument(
@@ -93,7 +93,7 @@ def _main(argv: list[str] | None = None) -> int:
         "--file",
         help="for a directory: a SCIM export; for pallas: one feed's snapshot; for aws "
         "and gcp: responses recorded to a file; for usage: what `petrify show --json` "
-        "wrote of the project's audit log",
+        "wrote of the audit log",
     )
     c.add_argument("--since", help="for usage: the first day the log covers (YYYY-MM-DD)")
     c.add_argument("--until", help="for usage: the last day the log covers (YYYY-MM-DD)")
@@ -342,7 +342,7 @@ def _main(argv: list[str] | None = None) -> int:
 
         if not (args.file and args.since and args.until) or len(args.target) != 1:
             print(
-                "usage reads one log: PROJECT|folders/ID|organizations/ID --file FILE "
+                "usage reads one log: PROJECT|folders/ID|organizations/ID|ACCOUNT --file FILE "
                 "--since DAY --until DAY",
                 file=sys.stderr,
             )
@@ -362,13 +362,19 @@ def _main(argv: list[str] | None = None) -> int:
             print(f"usage: {e}", file=sys.stderr)
             return 2
         print(
-            f"{reading.scope}: {reading.accounts} service accounts; "
+            f"{reading.scope}: {reading.accounts} "
+            f"{'workload roles' if reading.scope.startswith('usage:aws:') else 'service accounts'}; "
             f"{stats.opened} facts new, {stats.closed} closed"
         )
         if reading.unrecorded:
             print(f"  not recorded by the log: {', '.join(reading.unrecorded)}")
         if reading.people:
             print(f"  {reading.people} people's use not read (DESIGN 6.8)")
+        if reading.not_workloads:
+            print(
+                f"  {reading.not_workloads} users and roles not known to be workloads', "
+                "not read (DESIGN 6.8)"
+            )
         if reading.others:
             print(f"  {reading.others} others the log names, not read")
     elif args.cmd == "collect" and not args.target:
