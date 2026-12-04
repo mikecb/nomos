@@ -13,7 +13,8 @@
 #   younger than the window is judged on the days it has existed. A role
 #   people may assume is judged only where their use was read, and its
 #   finding is theirs: read by the owner of what the grant is on, the
-#   person and audit.
+#   person and audit. A service-linked role, which AWS makes and defines
+#   for itself and no one can narrow, is not judged: its grants conform.
 # custom:
 #   nomos:
 #     select:
@@ -30,7 +31,7 @@
 #         reads: {allows: many, allows_except: one}
 #       holder:
 #         follow: [grants_to]
-#         reads: {name: one, created: one}
+#         reads: {name: one, created: one, service_linked: one}
 #       summary:
 #         steps:
 #           - {follow: [grants_to]}
@@ -120,7 +121,14 @@ personal if {
 	s.attrs.personal == true
 } else := false
 
+# AWS's own role: no one in the account can change what it allows.
+linked if {
+	some h in input.needs.holder
+	h.attrs.service_linked == true
+}
+
 decided if {
+	not linked
 	count(summaries) > 0
 	not excepting
 }
@@ -165,11 +173,13 @@ deviation contains d if {
 }
 
 undecided contains {"reason": "IAM's account of the role's use has not been read (for a role people may assume, it is read only with their use)"} if {
+	not linked
 	count(summaries) == 0
 	count(allowed) > 0
 }
 
 undecided contains {"reason": "the policy allows every action but those it names (NotAction), which cannot be listed"} if {
+	not linked
 	excepting
 }
 

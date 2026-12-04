@@ -3847,3 +3847,18 @@ The README also lists the read-only permissions the AWS reader uses.
 **Tested:** an OPA that does not give a module's place is named; a record
 asked for in the wrong graph names where it is; the README's steps, from
 the directory file to adoption and evaluation, on an empty database.
+
+## 60. AWS's own roles not judged for unused services, 2026-12-04
+
+The first run against a real account (55) left seven of the unused-services
+norm's grants unknown for good. They were service-linked roles, which AWS
+makes for a service and defines itself. Nomos does not read their use (6.8),
+and no one in the account can narrow what they allow, so asking whether
+they use it can never lead to a change. The norm now reads the holder's
+`service_linked` fact, and a grant to such a role conforms: it is neither
+excess nor unknown. Nomos has no "does not apply" result, and conforming is
+the honest one here: there is nothing for an owner to do.
+
+**Tested:** in Rego, a service-linked role is not judged and an ordinary
+role still is; end to end, AWS's Support role given a policy conforms where
+before it was unknown, and the workload role's grant still deviates.

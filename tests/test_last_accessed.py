@@ -207,3 +207,21 @@ def test_every_job_is_asked_for_first_and_waited_for_together():
     r = last_accessed.read(fetch, ACCT, roles, wait=waited.append)
     assert calls[:2] == ["GenerateServiceLastAccessedDetails"] * 2
     assert r.roles == 2 and waited == [2.0, 2.0] and rounds == {"j0": 1, "j1": 3}
+
+
+def test_a_service_linked_role_is_not_judged(store, opa):  # noqa: F811
+    # AWS's Support role, given app-policy too: AWS made it and defines it,
+    # and no one in the account can narrow it, so it is neither excess nor
+    # unknown, though its use is never read.
+    linked = {"iam:ListAttachedRolePolicies RoleName=AWSServiceRoleForSupport": {
+        "AttachedPolicies": [{"PolicyName": "app-policy", "PolicyArn": APP_POLICY}]}}  # fmt: skip
+    rules.adopt(store, rules.load_norms(NORMS / "usage", opa), "ana")
+    read(store, **linked)
+    reconcile.reconcile(store)
+    rules.evaluate(store, opa)
+    found = {k: (r, u) for n, k, r, u in rules.results(store) if n == NORM}
+    assert found[f"aws:role_policy:{ACCT}:AWSServiceRoleForSupport:{APP_POLICY}"] == (
+        "conforms",
+        [],
+    )
+    assert found[APP_GRANT] == ("deviates", [])
