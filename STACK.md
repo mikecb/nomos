@@ -3802,3 +3802,25 @@ Short of the design, and known to be:
   access and transport settings unknown for every bucket in the account,
   since Nomos cannot say that bucket's settings are absent. Allowing the
   bucket's regional host is the fix.
+
+## 58. IAM's jobs asked for together, 2026-12-04
+
+On the real account (55), reading IAM's account of use took 48 seconds for
+26 roles, about five of them in AWS's calls. Each role's job was asked
+for, then waited on two seconds at a time, before the next role's was
+asked for. At a thousand roles that would be about half an hour.
+
+Now every role's job is asked for first, and all are then asked after in
+rounds, with one wait between rounds. The time taken is about the slowest
+job's, not the sum of all of them. A job refused, failed or not done in
+the last round is unread as before.
+
+**Tested:** two roles, one done at once and one on the third round; both
+jobs asked for before any is asked after, and two waits in all, not one
+per role per round.
+
+Short of the design, and known to be:
+
+- **IAM's limits are not paced.** Asking for every job at once at
+  thousands of roles may be throttled. boto3 retries a throttled request a
+  few times; past that it is an error, not a refusal, and stops the read.

@@ -28,9 +28,10 @@ It asserts into `observed/usage`, in one scope per account,
 did not give this time has none. Each role carries its `iam_role`, by which
 the identity rule links it to the AWS reader's (schema.sql).
 
-IAM makes a summary as a job: asked for one, it answers later. `wait` is
-how to pass the time between asking whether it is done; a job not done
-after `attempts` is left unread, as one IAM refused is.
+IAM makes a summary as a job: asked for one, it answers later. Every
+role's job is asked for first, and then all are asked after together.
+`wait` is how to pass the time between rounds of asking; a job not done
+after `attempts` rounds is left unread, as one IAM refused is.
 """
 
 from __future__ import annotations
@@ -87,29 +88,47 @@ def roles_of(store: Store, account: str) -> list[Role]:
     return out
 
 
-def summary(fetch: Fetch, arn: str, wait: Callable[[float], None], attempts: int) -> dict | None:
-    """IAM's summary of a role's use, every page of it, or None if refused,
-    failed or not done in time."""
-    try:
-        job = fetch("iam", "GenerateServiceLastAccessedDetails", Arn=arn)["JobId"]
-        for attempt in range(attempts):
-            got = fetch("iam", "GetServiceLastAccessedDetails", JobId=job)
-            status = got.get("JobStatus")
-            if status == "COMPLETED":
-                services = list(got.get("ServicesLastAccessed", []))
-                while got.get("IsTruncated"):
-                    got = fetch(
-                        "iam", "GetServiceLastAccessedDetails", JobId=job, Marker=got["Marker"]
-                    )
-                    services += got.get("ServicesLastAccessed", [])
-                return {"completed": got.get("JobCompletionDate"), "services": services}
-            if status == "FAILED":
-                return None
-            if attempt + 1 < attempts:
-                wait(2.0)
-    except (Refused, Missing, KeyError):
-        return None
-    return None
+def _pages(fetch: Fetch, job: str, got: dict) -> dict:
+    services = list(got.get("ServicesLastAccessed", []))
+    while got.get("IsTruncated"):
+        got = fetch("iam", "GetServiceLastAccessedDetails", JobId=job, Marker=got["Marker"])
+        services += got.get("ServicesLastAccessed", [])
+    return {"completed": got.get("JobCompletionDate"), "services": services}
+
+
+def summaries(
+    fetch: Fetch, arns: list[str], wait: Callable[[float], None], attempts: int
+) -> dict[str, dict | None]:
+    """IAM's summary of each role's use, every page of it, or None where
+    refused, failed or not done in time. Every job is asked for first and
+    then all are polled together, so the wait is about the slowest job's,
+    not the sum of them all."""
+    out: dict[str, dict | None] = {}
+    pending: dict[str, str] = {}
+    for arn in arns:
+        try:
+            pending[arn] = fetch("iam", "GenerateServiceLastAccessedDetails", Arn=arn)["JobId"]
+        except (Refused, Missing, KeyError):
+            out[arn] = None
+    for attempt in range(attempts):
+        for arn, job in list(pending.items()):
+            try:
+                got = fetch("iam", "GetServiceLastAccessedDetails", JobId=job)
+                status = got.get("JobStatus")
+                if status == "COMPLETED":
+                    out[arn] = _pages(fetch, job, got)
+                elif status == "FAILED":
+                    out[arn] = None
+                else:
+                    continue
+            except (Refused, Missing, KeyError):
+                out[arn] = None
+            del pending[arn]
+        if not pending:
+            break
+        if attempt + 1 < attempts:
+            wait(2.0)
+    return out | dict.fromkeys(pending)
 
 
 def read(
@@ -129,13 +148,17 @@ def read(
         r.assertions.append(Assertion("+", subject, cls, typ, scope, pred, is_item, o))
 
     say(akey, "Account", "aws_account", "account_id", account)
+    asked = []
     for role in roles:
         if role.service_linked:
             continue
         if not role.workload and not people:
             r.people += 1
             continue
-        got = summary(fetch, role.arn, wait, attempts)
+        asked.append(role)
+    got_all = summaries(fetch, [role.arn for role in asked], wait, attempts)
+    for role in asked:
+        got = got_all[role.arn]
         if got is None:
             r.unread.append(call_key("iam", "GenerateServiceLastAccessedDetails", Arn=role.arn))
             continue
