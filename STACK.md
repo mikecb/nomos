@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.35 · 2026-12-04 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.36 · 2026-12-04 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -2977,3 +2977,49 @@ Short of the design, and known to be:
 - **Resources and denials are not read**, so an action allowed only on
   one bucket, or denied by the same policy, counts as allowed.
 - **Never run against a real account or log.**
+
+## 45. Workloads that sign in through OIDC, 2026-12-04
+
+44 read the use of a role only where its trust policy let AWS services
+assume it and nothing else. Many workloads instead hold a token from an
+OIDC provider and exchange it for a role: a GitHub Actions job, a pod in
+an EKS cluster. Others assume a role from another workload's role. Their
+use was not read, though none of it is a person's.
+
+**Which roles.** A role is a workload's when each principal its trust
+policy names is one of:
+
+- an AWS service;
+- an OIDC provider whose tokens only workloads hold. GitHub Actions
+  (`token.actions.githubusercontent.com`) and EKS clusters
+  (`oidc.eks.*.amazonaws.com/id/*`) are known. Others are named with
+  `nomos collect aws --workload-issuer URL`, a glob. SAML providers and
+  Cognito identity pools are how people sign in, and are not;
+- another role of the same account that is a workload's. This is worked
+  out to a fixed point, so a chain of roles from a GitHub job is a
+  workload's however long it is. Two roles that trust only each other are
+  not, since nothing workload-like reaches them.
+
+A role still is not one AWS made for itself (service-linked).
+
+**What is recorded.** The OIDC subjects a trust policy admits are kept
+(`trusted_subject`, as `<issuer>:sub=<pattern>`): which repository and
+branch, or which Kubernetes service account, may assume the role. Nothing
+judges them yet.
+
+**Tested:** which roles are workloads': GitHub Actions and EKS; SAML and
+Cognito not; another issuer only when named; a chain of three roles from a
+GitHub job; a chain from a person's role, and a pair that trust only each
+other, not; another account's role not; a role that trusts a service and a
+person not. A GitHub Actions role read from a recorded account, with its
+subject.
+
+Short of the design, and known to be:
+
+- **Another account's workload role is not followed.** A role that
+  another account's workload role assumes is not known to be a workload's,
+  since the reader reads one account at a time.
+- **An OIDC trust with no `sub` condition** lets any repository on GitHub
+  assume the role. That is a weakness of its own, which no norm checks
+  yet. It is still a workload's.
+- **Never run against a real account.**

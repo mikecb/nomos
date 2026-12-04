@@ -81,6 +81,14 @@ def _main(argv: list[str] | None = None) -> int:
     c.add_argument(
         "--owner-tag", default="owner", help="for aws and azure: the tag that names an owner"
     )
+    c.add_argument(
+        "--workload-issuer",
+        action="append",
+        default=[],
+        metavar="URL",
+        help="for aws: an OIDC provider (its URL without https://, globs allowed) whose "
+        "tokens only workloads hold, besides GitHub Actions and EKS (repeatable)",
+    )
     c.add_argument("--owner-label", default="owner", help="for gcp: the label that names an owner")
     c.add_argument(
         "--owner-domain", help="for gcp: the email domain that makes an owner label a person"
@@ -236,7 +244,8 @@ def _main(argv: list[str] | None = None) -> int:
 
         # One account: the one the credentials (or the recording) are for.
         fetch = aws.file_fetch(args.file) if args.file else aws.boto3_fetch(args.profile)
-        for stats, reading in aws.collect(store, fetch, args.owner_tag):
+        issuers = [*aws.WORKLOAD_ISSUERS, *args.workload_issuer]
+        for stats, reading in aws.collect(store, fetch, args.owner_tag, issuers):
             print(
                 f"{reading.scope}: {stats.staged} facts read, {stats.opened} new, "
                 f"{stats.closed} closed"

@@ -404,3 +404,60 @@ def test_a_refused_policy_is_unknown():
 def test_who_may_assume_a_role(statement, who):
     doc = {"Statement": [{"Effect": "Allow", "Action": "sts:AssumeRole"} | statement]}
     assert aws.trusted(doc) == who
+
+
+GITHUB = f"Federated:arn:aws:iam::{ACCT}:oidc-provider/token.actions.githubusercontent.com"
+EKS = f"Federated:arn:aws:iam::{ACCT}:oidc-provider/oidc.eks.eu-west-1.amazonaws.com/id/ABC"
+SAML = f"Federated:arn:aws:iam::{ACCT}:saml-provider/okta"
+
+
+def as_role(name):
+    return f"AWS:arn:aws:iam::{ACCT}:role/ci/{name}"
+
+
+@pytest.mark.parametrize(
+    "trust, issuers, found",
+    [
+        ({"gh": [GITHUB], "eks": [EKS]}, aws.WORKLOAD_ISSUERS, {"gh", "eks"}),
+        # People sign in through SAML, and through Cognito's identity pools.
+        ({"saml": [SAML], "pool": ["Federated:cognito-identity.amazonaws.com"]},
+         aws.WORKLOAD_ISSUERS, set()),
+        # Another issuer only when named.
+        ({"gl": [f"Federated:arn:aws:iam::{ACCT}:oidc-provider/gitlab.com"]},
+         aws.WORKLOAD_ISSUERS, set()),
+        ({"gl": [f"Federated:arn:aws:iam::{ACCT}:oidc-provider/gitlab.com"]},
+         [*aws.WORKLOAD_ISSUERS, "gitlab.com"], {"gl"}),
+        # A role only a workload's role may assume, however deep; not one a
+        # person's may, nor one that trusts only itself and its twin.
+        ({"gh": [GITHUB], "deploy": [as_role("gh")], "prod": [as_role("deploy")],
+          "admin": [f"AWS:arn:aws:iam::{ACCT}:root"], "break": [as_role("admin")],
+          "a": [as_role("b")], "b": [as_role("a")]},
+         aws.WORKLOAD_ISSUERS, {"gh", "deploy", "prod"}),
+        # Another account's role is not known here.
+        ({"x": ["AWS:arn:aws:iam::444455556666:role/gh"]}, aws.WORKLOAD_ISSUERS, set()),
+        ({"mixed": ["Service:lambda.amazonaws.com", SAML], "none": [], "unread": None},
+         aws.WORKLOAD_ISSUERS, set()),
+    ],
+)  # fmt: skip
+def test_which_roles_only_workloads_may_assume(trust, issuers, found):
+    assert aws.workloads(trust, ACCT, issuers) == found
+
+
+def test_a_role_github_actions_assumes_is_a_workloads():
+    deploy = {
+        "RoleName": "deploy", "Path": "/", "Arn": f"arn:aws:iam::{ACCT}:role/deploy",
+        "AssumeRolePolicyDocument": {"Statement": [{
+            "Effect": "Allow", "Action": "sts:AssumeRoleWithWebIdentity",
+            "Principal": {"Federated": GITHUB.removeprefix("Federated:")},
+            "Condition": {
+                "StringEquals": {"token.actions.githubusercontent.com:aud": "sts.amazonaws.com"},
+                "StringLike": {"token.actions.githubusercontent.com:sub": "repo:acme/site:*"}}}]},
+    }  # fmt: skip
+    _, iam, _ = readings(**{
+        "iam:ListRoles": {"Roles": [deploy]},
+        "iam:ListAttachedRolePolicies RoleName=deploy": {"AttachedPolicies": []},
+        "iam:ListRolePolicies RoleName=deploy": {"PolicyNames": []},
+    })  # fmt: skip
+    role = said(iam, f"aws:iam_role:{ACCT}:deploy")
+    assert role["workload"] == [True]
+    assert role["trusted_subject"] == ["token.actions.githubusercontent.com:sub=repo:acme/site:*"]
