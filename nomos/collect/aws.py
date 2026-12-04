@@ -11,9 +11,13 @@ What it reads is what the first cloud norms need (norms/aws), and no more:
                     policy refuses requests not made over TLS
     IAM roles       each role, who may assume it (`trusted`, as
                     `Service:ec2.amazonaws.com`, `AWS:<arn>`, `Federated:<provider>`),
-                    and whether it is a workload's: a role only AWS services
+                    the OIDC subjects it lets assume it (`trusted_subject`),
+                    and whether it is a workload's: a role only workloads
                     may assume, and not one AWS made for itself (a service-
-                    linked role). Only a workload's role is known not to be
+                    linked role). A workload is an AWS service, an OIDC
+                    provider whose tokens workloads hold (GitHub Actions and
+                    EKS clusters, and any named with `--workload-issuer`),
+                    or another of the account's workload roles. Only a workload's role is known not to be
                     a person acting, which is what lets its use be read
                     (nomos/collect/usage.py, DESIGN 6.8).
     role policies   each policy attached to a role, managed or inline, as a
@@ -52,8 +56,10 @@ which is what those lack in any case for the settings read here.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
 from urllib.parse import unquote
 
 from nomos.collect import lit
@@ -76,9 +82,16 @@ USER = ["console_access", "mfa_devices"]
 KEY = ["status", "created", "part_of"]
 TRANSPORT = ["has_policy", "denies_insecure_transport"]
 OWNER = ["owned_by", "owner_tag"]
-ROLE = ["name", "arn", "iam_role", "part_of", "trusted", "workload", "service_linked"]
+ROLE = [
+    "name", "arn", "iam_role", "part_of", "trusted", "trusted_subject", "workload",
+    "service_linked",
+]  # fmt: skip
 GRANT = ["policy", "grants_to", "on", "member_type", "defined_by"]
 POLICY = ["policy_name", "allows", "allows_except"]
+# OIDC providers whose tokens a workload holds, not a person: GitHub
+# Actions, and an EKS cluster's service accounts. Others are named with
+# `--workload-issuer`.
+WORKLOAD_ISSUERS = ("token.actions.githubusercontent.com", "oidc.eks.*.amazonaws.com/id/*")
 OWNER_TAG = "owner"
 
 
@@ -249,6 +262,53 @@ def trusted(doc: dict) -> list[str]:
     return sorted(out)
 
 
+def web_subjects(doc: dict) -> list[str]:
+    """The subjects a trust policy lets assume a role through OIDC, as
+    `<issuer>:sub=<pattern>`: a GitHub repository and branch, a Kubernetes
+    service account."""
+    out = set()
+    for s in statements(doc):
+        if s.get("Effect") != "Allow":
+            continue
+        for test in (s.get("Condition") or {}).values():
+            for k, v in test.items() if isinstance(test, dict) else []:
+                if k.endswith(":sub"):
+                    out.update(f"{k}={w}" for w in _list(v))
+    return sorted(out)
+
+
+def workloads(trust: dict[str, list[str] | None], account: str, issuers: Iterable[str]) -> set[str]:
+    """The roles, by name, that only workloads may assume: each principal
+    its trust policy names is an AWS service, an OIDC provider whose tokens
+    are a workload's (`issuers`, matched as globs against the provider's
+    URL), or another role of this account that only workloads may assume.
+    `trust` is each role's principals, None where its trust policy could
+    not be read. A role that trusts nothing is not a workload's."""
+    issuers = list(issuers)
+    chained = re.compile(rf"^AWS:arn:[^:]+:iam::{account}:role/(?:.*/)?([^/]+)$")
+    found: set[str] = set()
+
+    def theirs(principal: str) -> bool:
+        kind, _, who = principal.partition(":")
+        if kind == "Service":
+            return True
+        if kind == "Federated":
+            _, _, url = who.partition(":oidc-provider/")
+            return bool(url) and any(fnmatchcase(url, i) for i in issuers)
+        role = chained.match(principal)
+        return bool(role) and role[1] in found
+
+    while True:
+        more = {
+            name
+            for name, who in trust.items()
+            if name not in found and who and all(theirs(p) for p in who)
+        }
+        if not more:
+            return found
+        found |= more
+
+
 def owner_of(tags: list[dict], name: str = OWNER_TAG) -> tuple[str | None, str | None]:
     """(the owner tag's value, the email in it if it is one). Tag keys are
     matched without regard to case, as people write them every way."""
@@ -258,7 +318,9 @@ def owner_of(tags: list[dict], name: str = OWNER_TAG) -> tuple[str | None, str |
     return value or None, email
 
 
-def read_account(fetch: Fetch, owner_tag: str = OWNER_TAG) -> list[Reading]:
+def read_account(
+    fetch: Fetch, owner_tag: str = OWNER_TAG, issuers: Iterable[str] = WORKLOAD_ISSUERS
+) -> list[Reading]:
     """The account's settings, its IAM users and roles, and its S3 buckets,
     as three readings, one per scope, and a reading for each managed policy
     a role has attached."""
@@ -372,7 +434,15 @@ def read_account(fetch: Fetch, owner_tag: str = OWNER_TAG) -> list[Reading]:
     # Refused, nothing about roles is known, nor what is granted to them.
     managed: set[str] = set()
     roles = get(iam, ROLE + GRANT + POLICY, "iam", "ListRoles")
-    for r in (roles or {}).get("Roles", []) if isinstance(roles, dict) else []:
+    roles = (roles or {}).get("Roles", []) if isinstance(roles, dict) else []
+    trusts = {r["RoleName"]: policy_document(r.get("AssumeRolePolicyDocument")) for r in roles}
+    linked = {r["RoleName"] for r in roles if r.get("Path", "/").startswith("/aws-service-role/")}
+    workload_roles = workloads(
+        {n: None if d is None else trusted(d) for n, d in trusts.items() if n not in linked},
+        account,
+        issuers,
+    )
+    for r in roles:
         name = r["RoleName"]
         rkey = f"aws:iam_role:{account}:{name}"
         iam.roles += 1
@@ -384,18 +454,17 @@ def read_account(fetch: Fetch, owner_tag: str = OWNER_TAG) -> list[Reading]:
         role("arn", r.get("Arn"))
         role("iam_role", f"{account}/{name}")
         role("part_of", key, is_item=True)
-        linked = r.get("Path", "/").startswith("/aws-service-role/")
-        trust = policy_document(r.get("AssumeRolePolicyDocument"))
+        trust = trusts[name]
+        workload = name in workload_roles
         if trust is None:
-            iam.uncovered.update(["trusted", "workload"])
-            workload = False
+            iam.uncovered.update(["trusted", "trusted_subject", "workload"])
         else:
-            who = trusted(trust)
-            for principal in who:
+            for principal in trusted(trust):
                 role("trusted", principal)
-            workload = bool(who) and not linked and all(p.startswith("Service:") for p in who)
+            for subject in web_subjects(trust):
+                role("trusted_subject", subject)
             role("workload", workload)
-        role("service_linked", linked)
+        role("service_linked", name in linked)
 
         def grant(gkey, policy, defined_by, rkey=rkey, workload=workload):
             for pred, value, is_item in (
@@ -505,10 +574,13 @@ def _date(value) -> str | None:
 
 
 def collect(
-    store: Store, fetch: Fetch, owner_tag: str = OWNER_TAG
+    store: Store,
+    fetch: Fetch,
+    owner_tag: str = OWNER_TAG,
+    issuers: Iterable[str] = WORKLOAD_ISSUERS,
 ) -> list[tuple[RunStats, Reading]]:
     out = []
-    for reading in read_account(fetch, owner_tag):
+    for reading in read_account(fetch, owner_tag, issuers):
         stats = store.collect(
             GRAPH, [reading.scope], reading.assertions, uncovered=reading.uncovered
         )

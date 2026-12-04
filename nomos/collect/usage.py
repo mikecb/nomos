@@ -28,8 +28,9 @@ not limit reading so yet. They are counted and left out, as is anyone the
 log names who is not known not to be a person.
 
 On GCP that is a service account. On AWS it is a workload's role: one its
-trust policy lets only AWS services assume, as the AWS reader found it
-(`workload`, nomos/collect/aws.py). A role may be assumed by anyone it
+trust policy lets only workloads assume (AWS services, GitHub Actions, an
+EKS cluster's service accounts, another workload's role), as the AWS reader
+found it (`workload`, nomos/collect/aws.py). A role may be assumed by anyone it
 trusts, and CloudTrail names the role, not who assumed it, so any other
 role, an IAM user and the root user are counted and left out. The AWS
 reader must have read the account first; a role it has not described is
