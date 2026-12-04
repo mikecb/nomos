@@ -1814,9 +1814,9 @@ Short of the design, and known to be:
 
 ## 30. OSCAL and OCSF exports, 2026-12-03
 
-The last of DESIGN's phase 6: control results as OSCAL assessment results,
-and findings as OCSF Compliance Finding events (`nomos/exports.py`, FEEDS 5
-and 7).
+The last of DESIGN's phase 7 (6 before usage was added): control results
+as OSCAL assessment results, and findings as OCSF Compliance Finding events
+(`nomos/exports.py`, FEEDS 5 and 7).
 
 **Built from the feeds.** Each export is made from its feed's snapshot,
 never from the tables behind it, so it says no more than the feed says and
