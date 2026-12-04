@@ -48,9 +48,14 @@ Building has started. What exists:
 - `nomos/collect/workspace.py`: people and groups from Google Workspace,
   through the Admin SDK; whether someone has left, their manager, and who
   is in each group, which GCP's group grants are joined to by email.
+- `nomos/collect/usage.py`: what service accounts used of their grants on
+  a GCP project, from what [petrify](https://github.com/mikecb/petrify)
+  wrote of the project's audit log: the permissions, the day each was last
+  used, and what the log cannot show. No counts, no times of day, and no
+  person's use.
 - `nomos/collect/directory.py`: people and groups from any SCIM 2.0
   directory, or a SCIM export; linked to GitHub users by login.
-- `norms/`: thirty-three norms in Rego, with tests: six each for AWS, GCP
+- `norms/`: thirty-four norms in Rego, with tests: six each for AWS, GCP
   and Azure, referring to recommendations of the CIS AWS Foundations
   Benchmark v3.0.0, the CIS Google Cloud Platform Foundation Benchmark
   v3.0.0 and the CIS Microsoft Azure Foundations Benchmark v3.0.0 by
@@ -58,7 +63,8 @@ Building has started. What exists:
   about the inventory itself (unowned, unplaced, answered by nobody current),
   and three for people (required documents accepted, by each person and by
   whoever holds access to a system; nobody who has left still holding
-  access, the first norm that asks a path question).
+  access, the first norm that asks a path question), and one about use: a
+  service account that has not used what its role on a project grants.
 - `nomos/reconcile.py`: the reconciler. Identity rules and links between
   source records, one reconciled item per thing, precedence between
   sources, and where they disagree.

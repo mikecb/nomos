@@ -75,6 +75,11 @@ def readings(domain=None, **over):
     return gcp.read_project(gcp.dict_fetch(recorded(**over)), P, owner_domain=domain)
 
 
+def places(**over):
+    """The readings of the project and what is above it, not of roles."""
+    return [r for r in readings(**over) if not r.scope.startswith("gcp:role:")]
+
+
 def grant(role, member):
     return f"gcp:grant:{P}:{role}:{member}"
 
@@ -89,10 +94,13 @@ def test_a_project_is_read_as_facts():
     person = f"gcp:person:{KEY}:ana@example.org"
     assert owner == {"role": ["roles/owner"], "member": ["user:Ana@Example.org"],
                      "member_type": ["user"], "conditional": [False], "on": [KEY],
-                     "grants_to": [person]}  # fmt: skip
+                     "grants_to": [person], "defined_by": ["gcp:role:roles/owner"]}  # fmt: skip
     assert said(proj, person) == {"verified_email": ["ana@example.org"]}
     sa = said(proj, grant("roles/editor", f"serviceAccount:{SA}"))
     assert sa["grants_to"] == [f"gcp:service_account:{SA}"]
+    # Named by a grant, the account carries its email even if its own
+    # project is never read.
+    assert said(proj, f"gcp:service_account:{SA}") == {"service_account_email": [SA]}
     assert said(groups, "gcp:group:ops@example.org") == {"email": ["ops@example.org"]}
     assert said(proj, grant("roles/iam.serviceAccountUser", "user:cy@example.org"))["conditional"] == [True]  # fmt: skip
     # Members that name no one are kept on the grant, and lead nowhere.
@@ -101,7 +109,8 @@ def test_a_project_is_read_as_facts():
     assert proj.grants == 7
 
     assert said(iam, f"gcp:service_account:{SA}") == {
-        "name": ["deploy"], "email": [SA], "disabled": [False], "part_of": [KEY]}  # fmt: skip
+        "name": ["deploy"], "email": [SA], "service_account_email": [SA], "disabled": [False],
+        "part_of": [KEY]}  # fmt: skip
     assert said(iam, f"gcp:service_account_key:{P}:k1") == {
         "key_id": ["k1"], "created": ["2026-06-01"], "disabled": [False],
         "part_of": [f"gcp:service_account:{SA}"]}  # fmt: skip
@@ -296,12 +305,31 @@ def test_the_commands_read_a_recording_and_say_what_was_refused(
     assert "  refused: iam:ListUserTags UserName=cy" in capsys.readouterr().out
 
 
+def test_each_role_granted_is_read_for_its_permissions():
+    roles = {r.scope: r for r in readings(**{
+        "iam/v1/roles/editor": {"name": "roles/editor",
+                                "includedPermissions": ["storage.buckets.get", "run.services.get"]},
+        "iam/v1/roles/owner": {"name": "roles/owner", "includedPermissions": ["resourcemanager.projects.delete"]},
+    }) if r.scope.startswith("gcp:role:")}  # fmt: skip
+    # The roles the project's policy grants (the buckets' policies are not grants here).
+    assert sorted(roles) == [
+        "gcp:role:roles/editor", "gcp:role:roles/iam.serviceAccountUser",
+        "gcp:role:roles/owner", "gcp:role:roles/viewer"]  # fmt: skip
+    editor = roles["gcp:role:roles/editor"]
+    assert said(editor, "gcp:role:roles/editor") == {
+        "role_name": ["roles/editor"], "permission": ["storage.buckets.get", "run.services.get"]}  # fmt: skip
+    assert not editor.uncovered
+    # Not recorded, so refused: what that role allows is unknown, and only that.
+    viewer = roles["gcp:role:roles/viewer"]
+    assert viewer.uncovered == {"permission"} and not viewer.assertions
+
+
 ORG_POLICY = "cloudresourcemanager/v3/organizations/1:getIamPolicy"
 ANCESTRY = f"cloudresourcemanager/v1/projects/{P}:getAncestry"
 
 
 def test_the_folders_and_organisation_above_are_read():
-    *_, folder, org = readings(**{ORG_POLICY: {"bindings": [
+    *_, folder, org = places(**{ORG_POLICY: {"bindings": [
         {"role": "roles/owner", "members": ["user:bo@example.org"]}]}})  # fmt: skip
     assert (folder.scope, org.scope) == ("gcp:folder:77", "gcp:organization:1")
     assert said(folder, "gcp:folder:77") == {
@@ -314,9 +342,9 @@ def test_the_folders_and_organisation_above_are_read():
 
 
 def test_a_refused_ancestry_or_policy_is_unknown_there_only():
-    proj, *rest = readings(**{ANCESTRY: REFUSED})
+    proj, *rest = places(**{ANCESTRY: REFUSED})
     assert "inherits_from" in proj.uncovered and len(rest) == 3  # no folder, no organisation
-    *_, org = readings(**{ORG_POLICY: REFUSED})
+    *_, org = places(**{ORG_POLICY: REFUSED})
     # Unknown what is granted on it; not every grant's `on`, everywhere.
     assert "^on" in org.uncovered and "on" not in org.uncovered
 

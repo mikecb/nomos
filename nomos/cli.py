@@ -57,6 +57,7 @@ def _main(argv: list[str] | None = None) -> int:
             "azure",
             "entra",
             "okta",
+            "usage",
         ],  # fmt: skip
     )
     c.add_argument(
@@ -65,7 +66,7 @@ def _main(argv: list[str] | None = None) -> int:
         help="for github: owner/repository; for a directory: its name; for pallas with "
         "--url: which feeds (all three if none); for gcp: project IDs; for azure: "
         "subscription IDs; for workspace, entra or okta: a name for the account, tenant "
-        "or org",
+        "or org; for usage: the GCP project whose audit log petrify read",
     )
     c.add_argument("--url", help="for pallas: its base URL (token in NOMOS_PALLAS_TOKEN)")
     c.add_argument(
@@ -90,7 +91,18 @@ def _main(argv: list[str] | None = None) -> int:
     c.add_argument(
         "--file",
         help="for a directory: a SCIM export; for pallas: one feed's snapshot; for aws "
-        "and gcp: responses recorded to a file",
+        "and gcp: responses recorded to a file; for usage: what `petrify show --json` "
+        "wrote of the project's audit log",
+    )
+    c.add_argument("--since", help="for usage: the first day the log covers (YYYY-MM-DD)")
+    c.add_argument("--until", help="for usage: the last day the log covers (YYYY-MM-DD)")
+    c.add_argument(
+        "--recorded",
+        action="append",
+        default=[],
+        metavar="LIMIT",
+        help="for usage: a limit of the log (as petrify names it, e.g. data-access) that "
+        "does not apply, because the log was set up to record it (repeatable)",
     )
     c.add_argument(
         "--github-attribute", help="for a directory: the attribute holding GitHub logins"
@@ -322,6 +334,41 @@ def _main(argv: list[str] | None = None) -> int:
                     print(f"  refused: {call}")
             for scope in gone:
                 print(f"{scope}: no longer listed; closed")
+    elif args.cmd == "collect" and args.source == "usage" and args.target:
+        from datetime import date
+
+        from nomos.collect import usage
+
+        if not (args.file and args.since and args.until) or len(args.target) != 1:
+            print(
+                "usage reads one project: PROJECT --file FILE --since DAY --until DAY",
+                file=sys.stderr,
+            )
+            return 2
+        with open(args.file) as f:
+            doc = json.load(f)
+        try:
+            stats, reading = usage.collect(
+                store,
+                doc,
+                args.target[0],
+                date.fromisoformat(args.since),
+                date.fromisoformat(args.until),
+                args.recorded,
+            )
+        except (usage.Unreadable, ValueError) as e:
+            print(f"usage: {e}", file=sys.stderr)
+            return 2
+        print(
+            f"{reading.scope}: {reading.accounts} service accounts; "
+            f"{stats.opened} facts new, {stats.closed} closed"
+        )
+        if reading.unrecorded:
+            print(f"  not recorded by the log: {', '.join(reading.unrecorded)}")
+        if reading.people:
+            print(f"  {reading.people} people's use not read (DESIGN 6.8)")
+        if reading.others:
+            print(f"  {reading.others} others the log names, not read")
     elif args.cmd == "collect" and not args.target:
         print("name what to read", file=sys.stderr)
         return 2

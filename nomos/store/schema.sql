@@ -272,7 +272,11 @@ INSERT INTO identity_rule (name, class, rank, keys) VALUES
     ('person-by-entra-id', 'Person', 5, '{entra_object_id}'),
     ('team-by-entra-id', 'Team', 5, '{entra_object_id}'),
     -- An AWS account as its own reader sees it, and as Identity Center does.
-    ('aws-account-by-id', 'Account', 5, '{account_id}')
+    ('aws-account-by-id', 'Account', 5, '{account_id}'),
+    -- A GCP project, and a service account, as GCP's reader sees them and
+    -- as usage read from audit logs names them.
+    ('gcp-project-by-id', 'Account', 5, '{project_id}'),
+    ('gcp-service-account-by-email', 'Account', 5, '{service_account_email}')
 ON CONFLICT (name) DO NOTHING;
 
 -- Each record's value under each rule it satisfies, so that "who else has
