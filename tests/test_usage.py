@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime
 
 import pytest
 
 from nomos import reconcile, rules
 from nomos.collect import aws, gcp, usage, workspace
-from tests.test_aws import ACCT, APP_POLICY
+from tests.test_aws import ACCT, APP_POLICY, trails
 from tests.test_aws import recorded as aws_recorded
 from tests.test_gcp import NORMS, SA, P
 from tests.test_gcp import recorded as project_recorded
@@ -59,7 +59,7 @@ def test_the_log_is_kept_as_usage_and_no_more():
     # Data Access logs were not said to be on: no permission can be called unused.
     assert window == {
         "on": [f"gcp:project:{P}"], "window_from": ["2026-11-01"], "window_to": ["2026-11-30"],
-        "unrecorded": ["*"]}  # fmt: skip
+        "unrecorded": ["*"], "coverage": ["declared"]}  # fmt: skip
     assert said(r, f"gcp:project:{P}") == {"project_id": [P]}
     assert said(r, f"gcp:service_account:{SA}") == {"service_account_email": [SA]}
     profile = said(r, f"usage:gcp:{P}:{SA}")
@@ -258,6 +258,7 @@ def test_a_log_may_be_a_folders_or_the_organisations():
 
 
 ROLE_ARN = f"arn:aws:iam::{ACCT}:role/service-role/app"
+BEFORE = datetime(2026, 10, 1, tzinfo=UTC)
 APP_GRANT = f"aws:role_policy:{ACCT}:app:{APP_POLICY}"
 QUEUE_GRANT = f"aws:role_policy:{ACCT}:app:inline:queue"
 
@@ -286,11 +287,14 @@ def cloudtrail(used=("sqs:SendMessage", "ec2:DescribeInstances")):
     }  # fmt: skip
 
 
-def aws_results(store, opa, *docs, read_account=True):  # noqa: F811
+def aws_results(store, opa, *docs, read_account=True, recorded=(), **over):  # noqa: F811
+    """`over` changes what AWS says; read before the window began, so its
+    trails speak for it."""
     rules.adopt(store, rules.load_norms(NORMS / "usage", opa), "ana")
     if read_account:
-        aws.collect(store, aws.dict_fetch(aws_recorded()))
-    readings = [usage.collect(store, doc, ACCT, SINCE, UNTIL)[1] for doc in docs]
+        aws.collect(store, aws.dict_fetch(aws_recorded(**over)), observed_at=BEFORE)
+        aws.collect(store, aws.dict_fetch(aws_recorded(**over)))
+    readings = [usage.collect(store, doc, ACCT, SINCE, UNTIL, list(recorded))[1] for doc in docs]
     reconcile.reconcile(store)
     rules.evaluate(store, opa)
     found = {
@@ -369,3 +373,27 @@ def test_the_command_reads_an_aws_accounts_log(store, tmp_path, monkeypatch, cap
     assert f"usage:aws:{ACCT}: 1 workload roles" in out
     assert "not recorded by the log: iam:PassRole" in out
     assert "2 users and roles not known to be workloads', not read" in out
+
+
+def test_the_trails_say_what_the_log_could_show(store, opa):  # noqa: F811
+    _, (reading,) = aws_results(store, opa, cloudtrail())
+    # Every bucket's object events are recorded; Lambda's are not.
+    assert reading.coverage == "trails"
+    assert reading.unrecorded == ["iam:PassRole", "lambda:InvokeFunction"]
+
+
+def test_a_trail_in_one_region_shows_no_absence(store, opa):  # noqa: F811
+    found, (reading,) = aws_results(store, opa, cloudtrail(), **trails(multi_region=False))
+    assert "*" in reading.unrecorded
+    assert found[APP_GRANT][0] == "unknown"
+
+
+def test_what_the_trails_did_not_record_cannot_be_declared(store, opa):  # noqa: F811
+    with pytest.raises(usage.Unreadable, match="have not recorded every data event"):
+        aws_results(store, opa, cloudtrail(), recorded=["data-events"])
+
+
+def test_trails_seen_only_since_the_window_began_do_not_speak_for_it(store):
+    aws.collect(store, aws.dict_fetch(aws_recorded()))  # now: after the window
+    _, reading = usage.collect(store, cloudtrail(), ACCT, SINCE, UNTIL, ["data-events"])
+    assert reading.coverage == "declared" and reading.unrecorded == ["iam:PassRole"]

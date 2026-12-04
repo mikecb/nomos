@@ -375,6 +375,13 @@ def _main(argv: list[str] | None = None) -> int:
             f"{'workload roles' if reading.scope.startswith('usage:aws:') else 'service accounts'}; "
             f"{stats.opened} facts new, {stats.closed} closed"
         )
+        if reading.scope.startswith("usage:aws:"):
+            print(
+                "  what the log could show: from the account's trails"
+                if reading.coverage == "trails"
+                else "  the account's trails are not known for the whole window: "
+                "what the log could show is taken from its limits and --recorded"
+            )
         if reading.unrecorded:
             print(f"  not recorded by the log: {', '.join(reading.unrecorded)}")
         if reading.people:

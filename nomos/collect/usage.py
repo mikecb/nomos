@@ -61,7 +61,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import UTC, date, datetime, time
 
 from nomos.collect import lit
 from nomos.collect.aws import GRAPH as aws_graph
@@ -86,6 +86,20 @@ class Reading:
     people: int = 0
     others: int = 0
     not_workloads: int = 0
+    # Whence what the log could not show: the log's own limits and the
+    # person reading ("declared"), or the account's trails ("trails").
+    coverage: str = "declared"
+
+
+@dataclass
+class Trails:
+    """What an AWS account's trails recorded, through the whole of a window,
+    as far as Nomos has held: whether a trail that was logging recorded
+    every region's management events, and the services whose data events
+    such a trail recorded whole."""
+
+    every_region: bool
+    services: set[str]
     unrecorded: list[str] = field(default_factory=list)
 
 
@@ -147,10 +161,12 @@ def read(
     until: date,
     recorded: list[str] = (),
     workloads: set[str] = frozenset(),
+    trails: Trails | None = None,
 ) -> Reading:
     """The window and the profiles of the log of one project, folder,
     organisation or AWS account. `workloads` are the AWS roles, as
-    `<account>/<name>`, known to be workloads' (none, for GCP)."""
+    `<account>/<name>`, known to be workloads' (none, for GCP). `trails` is
+    what the account's trails recorded for the whole window, where known."""
     if doc.get("petrify") != "behavior":
         raise Unreadable('not petrify\'s saved behaviour (no "petrify": "behavior")')
     if not isinstance(doc.get("version"), int) or doc["version"] > SHAPE:
@@ -189,9 +205,22 @@ def read(
     say(window, "UsageWindow", wtype, "window_to", until.isoformat())
     hidden = set()
     for lid, permissions in limits.items():
+        if trails is not None and lid == "data-events":
+            continue  # the trails say, below
         if lid in recorded:
             continue
         hidden.update(["*"] if permissions is None else permissions)
+    if trails is not None:
+        r.coverage = "trails"
+        globs = limits.get("data-events") or []
+        missed = [g for g in globs if g.split(":")[0] not in trails.services]
+        if "data-events" in recorded and (missed or not trails.every_region):
+            raise Unreadable(
+                f"the account's trails have not recorded every data event since {since}; "
+                "the log cannot have"
+            )
+        hidden.update(missed if trails.every_region else ["*"])
+    say(window, "UsageWindow", wtype, "coverage", r.coverage)
     r.unrecorded = sorted(hidden)
     for glob in r.unrecorded:
         say(window, "UsageWindow", wtype, "unrecorded", glob)
@@ -251,9 +280,31 @@ def workloads_of(store: Store, doc: dict) -> set[str]:
     return out
 
 
+def trails_of(store: Store, account: str, since: date) -> Trails | None:
+    """What the account's trails recorded from `since` on, as the AWS reader
+    found them: a fact counts only if Nomos has held it since before the
+    window began. None where Nomos has held nothing of the account's trails
+    for that long."""
+    held = store.scope_facts(aws_graph, f"aws:account:{account}/cloudtrail")
+    start = datetime.combine(since, time.min, UTC)
+    if not any(f.valid_from <= start for facts in held.values() for f in facts):
+        return None
+    every, services = False, set()
+    for facts in held.values():
+        old: dict[str, set] = {}
+        for f in facts:
+            if not f.o_is_item and f.valid_from <= start:
+                old.setdefault(f.predicate, set()).add(json.loads(f.o))
+        if all(old.get(p) == {True} for p in ("logging", "multi_region", "records_management")):
+            every = True
+            services |= old.get("records_data", set())
+    return Trails(every, services)
+
+
 def collect(
     store: Store, doc: dict, target: str, since: date, until: date, recorded: list[str] = ()
 ) -> tuple[RunStats, Reading]:
-    reading = read(doc, target, since, until, recorded, workloads_of(store, doc))
+    trails = trails_of(store, target, since) if doc.get("provider") == "aws" else None
+    reading = read(doc, target, since, until, recorded, workloads_of(store, doc), trails)
     stats = store.collect(GRAPH, [reading.scope], reading.assertions, uncovered=reading.uncovered)
     return stats, reading
