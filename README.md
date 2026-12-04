@@ -33,15 +33,22 @@ Building has started. What exists:
   policy and those of the folders and organisation above it as grants to
   people, service accounts and their keys, Cloud Storage buckets, and
   owners by label.
+- `nomos/collect/azure.py`: one Azure subscription at a time, through
+  Resource Manager (`uv sync --extra azure`) or from recorded responses:
+  role assignments, inherited ones included, custom roles, storage
+  accounts, and owners by tag.
+- `nomos/collect/entra.py`: people and groups from an Entra ID tenant,
+  through Microsoft Graph, which Azure's role assignments are joined to.
 - `nomos/collect/workspace.py`: people and groups from Google Workspace,
   through the Admin SDK; whether someone has left, their manager, and who
   is in each group, which GCP's group grants are joined to by email.
 - `nomos/collect/directory.py`: people and groups from any SCIM 2.0
   directory, or a SCIM export; linked to GitHub users by login.
-- `norms/`: twenty-seven norms in Rego, with tests: six for AWS and six
-  for GCP, referring to recommendations of the CIS AWS Foundations
-  Benchmark v3.0.0 and the CIS Google Cloud Platform Foundation Benchmark
-  v3.0.0 by number, nine for GitHub, three
+- `norms/`: thirty-three norms in Rego, with tests: six each for AWS, GCP
+  and Azure, referring to recommendations of the CIS AWS Foundations
+  Benchmark v3.0.0, the CIS Google Cloud Platform Foundation Benchmark
+  v3.0.0 and the CIS Microsoft Azure Foundations Benchmark v3.0.0 by
+  number, nine for GitHub, three
   about the inventory itself (unowned, unplaced, answered by nobody current),
   and three for people (required documents accepted, by each person and by
   whoever holds access to a system; nobody who has left still holding

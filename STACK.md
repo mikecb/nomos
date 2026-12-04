@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.29 · 2026-12-04 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.30 · 2026-12-04 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -2397,3 +2397,103 @@ Short of the design, and known to be:
 - **Many findings for one leaver.** One organisation role gives a finding
   on every project. They are true, and each owner should know, but nothing
   yet groups them as one cause.
+
+## 39. Azure and Entra ID, 2026-12-04
+
+The third cloud of DESIGN's phases 1 and 2, and the directory its role
+assignments name people in.
+
+**The Azure reader** (`nomos/collect/azure.py`) reads one subscription per
+name given, through Azure Resource Manager, into `observed/azure`, in four
+scopes:
+
+| Read | From | As |
+|---|---|---|
+| The subscription | `subscriptions/{id}` | `Account`, `azure_subscription`, with its tenant and owner tag |
+| Role assignments | `roleAssignments`, `$filter=atScope()` | one `Entitlement` (`azure_role_assignment`) each, `on` the subscription |
+| Their principals | the assignments | `Person`, `Team` or `Account` by principal type, each with `entra_object_id` |
+| Custom roles | `roleDefinitions` | `Role`, `azure_custom_role`, with its actions and assignable scopes |
+| Storage accounts | `Microsoft.Storage/storageAccounts` | `Datastore`, `azure_storage_account`, with its owner tag |
+
+`atScope()` lists the assignments made on the subscription and those
+inherited from the management groups and root above it, so inheritance is
+read without walking the hierarchy (as GCP needed in 38); where each was
+made is kept as `assigned_at`. Assignments made below the subscription,
+on resource groups or resources, are not read.
+
+A role assignment names its principal by Entra object ID only. The
+principals' scope says it cannot see whether a person has left (`active`)
+or who is in a group (`^member_of`, 37). A refused assignment list leaves
+`^on` unknown for the subscription (38).
+
+**The Entra reader** (`nomos/collect/entra.py`) reads a tenant through
+Microsoft Graph into `observed/entra/<name>`: people with
+`entra_object_id`, `active` (the account is enabled), name, title,
+department, manager, and `verified_email` (their mail, else their user
+principal name; never for a guest, whose address the tenant did not
+issue); groups as Teams with `entra_object_id`, name and mail; and who is
+in each group, groups within groups included. Members that are neither
+(service principals, devices) are counted.
+
+**Joined.** New identity rules, `person-by-entra-id` and
+`team-by-entra-id`, make an assignment's principal the Entra user or group
+with that object ID. Through `person-by-verified-email`, the Entra person
+is also the person other directories and clouds name by email. So
+`leaver_access` covers Azure: someone disabled in Entra who reaches a
+subscription through a group is found, with no change to the norm.
+
+**The norms** (`norms/azure`), Nomos's own Rego and wording, referring by
+number to the CIS Microsoft Azure Foundations Benchmark v3.0.0. The
+numbers were checked against Prowler's published mapping of that version,
+reading only numbers and check names.
+
+| Norm | Severity | Recommendation |
+|---|---|---|
+| `custom_owner_role`: no custom role with every action, assignable to a subscription or wider | medium | 2.23 |
+| `storage_https`: only HTTPS accepted | medium | 4.1 |
+| `storage_key_age`: each access key made within 90 days; a key with no date has not been made since Azure began recording it | medium | 4.4 |
+| `storage_public_network`: public network access disabled | medium | 4.6 |
+| `storage_default_deny`: network rules deny by default | medium | 4.7 |
+| `storage_tls`: TLS 1.2 or later | medium | 4.15 |
+
+Both readers take a `fetch(path)`: `azure_fetch` reads every page
+(`nextLink`, `@odata.nextLink`) with azure-identity's
+DefaultAzureCredential, a token per API (an optional extra, `azure`);
+`file_fetch` reads a recording. `nomos collect azure SUBSCRIPTION…
+[--file F] [--owner-tag T]` and `nomos collect entra NAME [--file F]` run
+them.
+
+**Tested:**
+
+- **Reading Azure:** a recorded subscription with an inherited Owner, a
+  group, a service principal with a conditional custom role, and a group
+  from another tenant (kept, naming no item); built-in roles not made
+  items; storage defaults where Azure leaves a field out; a refused
+  assignment list uncovering `^on` and not `on`; a refused storage list
+  uncovering storage only; a recording from a file.
+- **Reading Entra:** people, a disabled member with a manager, a guest
+  with no verified email, a mail-less user's principal name, nested
+  groups, a service principal counted; a refused user list saying nothing
+  and closing nothing; a refused member list uncovering `member_of`.
+- **The live path, against a fake session, not Azure:** pages joined for
+  both APIs; 403 refused, 404 an answer, anything else raised.
+- **The norms on one subscription:** each storage norm conforming on one
+  account and deviating on the other; the custom role deviating; `opa
+  test` on each; every Azure norm carrying its reference.
+- **End to end:** the assignment's group and Entra's are one item; a
+  disabled member of a Reader group deviates on the subscription, with the
+  path; without Entra, the result is unknown; with only a current Owner,
+  conforms. The subscription's owner tag routes to the Entra person.
+- **The commands**, each against a recording.
+
+Short of the design, and known to be:
+
+- **Never run against Azure or Microsoft Graph.**
+- **One subscription, at its own scope.** Assignments on resource groups
+  and resources are not read, so a leaver with Contributor on one resource
+  group is not found, and nothing says so. Deny assignments and Privileged
+  Identity Management's eligible (not active) roles are not read either.
+- **Entra's own settings are not read.** Most of CIS Azure's section 2
+  (MFA, conditional access, guest settings) needs them.
+- **One refused member list** makes membership unknown for the whole
+  tenant, as for Workspace (37).

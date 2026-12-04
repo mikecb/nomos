@@ -62,7 +62,7 @@ def state(store):
 
 def test_the_norms_in_the_repository_load(opa):
     norms = rules.load_norms(NORMS, opa)
-    assert len(norms) == 27
+    assert len(norms) == 33
     hub = [n for n in norms if n.name.startswith("nomos.norms.github.")]
     assert len(hub) == 9
     assert all("archived" in n.reads or "state" in n.reads for n in hub)
