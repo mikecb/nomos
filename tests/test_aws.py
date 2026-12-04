@@ -219,6 +219,8 @@ def test_the_norms_on_one_account(store, opa):  # noqa: F811
     # `public` has no block of its own, and the account's covers it.
     assert got["bucket_public_access"] == {"aws:s3_bucket:logs": "conforms",
                                            "aws:s3_bucket:public": "conforms"}  # fmt: skip
+    assert got["cloudtrail_all_regions"] == {KEY: "conforms"}
+    assert got["trail_delivers"] == {f"aws:trail:{TRAIL}": "conforms"}
     titles = {f["norm"]: f for f in rules.findings(store)}
     assert titles["nomos.norms.aws.root_account"]["severity"] == "critical"
     reasons = [d["reason"] for d in titles["nomos.norms.aws.password_policy"]["deviations"]]
@@ -230,6 +232,16 @@ def test_the_norms_on_one_account(store, opa):  # noqa: F811
     aws.collect(store, aws.dict_fetch(recorded(**{f"s3control:GetPublicAccessBlock AccountId={ACCT}": off})))  # fmt: skip
     rules.evaluate(store, opa)
     assert by_norm(store)["bucket_public_access"]["aws:s3_bucket:public"] == "deviates"
+
+    # The trail's bucket is deleted: it logs, delivers nothing, and records
+    # nothing anyone can read.
+    gone = {f"cloudtrail:GetTrailStatus Name={TRAIL}": {
+        "IsLogging": True, "LatestDeliveryError": "NoSuchBucket"}}  # fmt: skip
+    aws.collect(store, aws.dict_fetch(recorded(**gone)))
+    rules.evaluate(store, opa)
+    got = by_norm(store)
+    assert got["trail_delivers"] == {f"aws:trail:{TRAIL}": "deviates"}
+    assert got["cloudtrail_all_regions"] == {KEY: "deviates"}
 
 
 def test_a_refused_read_is_unknown_and_keeps_what_was_known(store, opa):  # noqa: F811
@@ -262,8 +274,12 @@ def test_responses_recorded_to_a_file(tmp_path):
 
 def test_every_aws_norm_names_its_reference(opa):  # noqa: F811
     for n in rules.load_norms(NORMS, opa):
+        # Nomos's own norms name no benchmark; a benchmark's name its number.
+        if n.meta.get("origin") != "cis":
+            assert n.name == "nomos.norms.aws.trail_delivers" and not n.meta.get("references")
+            continue
         refs = n.meta["references"]
-        assert n.meta["origin"] == "cis" and refs
+        assert refs
         for r in refs:
             assert r["benchmark"] == "CIS Amazon Web Services Foundations Benchmark"
             assert r["version"] == "3.0.0" and r["recommendation"]
@@ -507,7 +523,12 @@ def test_the_trails_that_record_the_account():
     assert said(trail_reading, f"aws:trail:{TRAIL}") == {
         "trail_name": ["org"], "part_of": [KEY], "home_region": ["us-east-1"],
         "multi_region": [True], "organization_trail": [True], "logging": [True],
-        "records_management": [True], "records_data": ["s3"]}  # fmt: skip
+        "delivering": [True], "records_management": [True], "records_data": ["s3"]}  # fmt: skip
+    # Logging, and nothing delivered: the bucket it writes to is gone.
+    gone = {f"cloudtrail:GetTrailStatus Name={TRAIL}": {
+        "IsLogging": True, "LatestDeliveryError": "NoSuchBucket"}}  # fmt: skip
+    failing = said(aws.read_account(aws.dict_fetch(recorded(**gone)))[3], f"aws:trail:{TRAIL}")
+    assert failing["delivering"] == [False] and failing["delivery_error"] == ["NoSuchBucket"]
     refused = aws.read_account(aws.dict_fetch(recorded(**{"cloudtrail:DescribeTrails": None})))[3]
     assert "records_data" in refused.uncovered and not refused.assertions
 

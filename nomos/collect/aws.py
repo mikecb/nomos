@@ -99,6 +99,7 @@ GRANT = ["policy", "grants_to", "on", "member_type", "defined_by"]
 POLICY = ["policy_name", "allows", "allows_except"]
 TRAIL = [
     "trail_name", "home_region", "multi_region", "organization_trail", "logging",
+    "delivering", "delivery_error",
     "records_management", "records_data",
 ]  # fmt: skip
 # OIDC providers whose tokens a workload holds, not a person: GitHub
@@ -652,9 +653,16 @@ def read_trails(fetch: Fetch, account: str, say) -> Reading:
         trail("home_region", t.get("HomeRegion"))
         trail("multi_region", bool(t.get("IsMultiRegionTrail")))
         trail("organization_trail", bool(t.get("IsOrganizationTrail")))
-        status = fetch_or(out, ["logging"], fetch, "cloudtrail", "GetTrailStatus", Name=arn)
+        status = fetch_or(out, ["logging", "delivering", "delivery_error"], fetch, "cloudtrail",
+                          "GetTrailStatus", Name=arn)  # fmt: skip
         if isinstance(status, dict):
             trail("logging", bool(status.get("IsLogging")))
+            # A trail can log and still not deliver: its bucket gone, or its
+            # policy changed. AWS keeps the last error until a delivery works.
+            error = status.get("LatestDeliveryError")
+            trail("delivering", not error)
+            if error:
+                trail("delivery_error", error)
         selectors = fetch_or(
             out, ["records_management", "records_data"], fetch, "cloudtrail",
             "GetEventSelectors", TrailName=arn,

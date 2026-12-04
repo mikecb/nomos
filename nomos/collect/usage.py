@@ -329,7 +329,12 @@ def trails_of(store: Store, account: str, since: date) -> Trails | None:
         for f in facts:
             if not f.o_is_item and f.valid_from <= start:
                 old.setdefault(f.predicate, set()).add(json.loads(f.o))
-        if all(old.get(p) == {True} for p in ("logging", "multi_region", "records_management")):
+        # A trail that is not delivering records nothing a log reader sees.
+        # Trails read before delivery was read say nothing of it either way.
+        delivers = old.get("delivering", {True}) == {True}
+        if delivers and all(
+            old.get(p) == {True} for p in ("logging", "multi_region", "records_management")
+        ):
             every = True
             services |= old.get("records_data", set())
     return Trails(every, services)
