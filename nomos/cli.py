@@ -59,6 +59,7 @@ def _main(argv: list[str] | None = None) -> int:
             "azure",
             "entra",
             "okta",
+            "sign-in",
             "usage",
         ],  # fmt: skip
     )
@@ -69,7 +70,8 @@ def _main(argv: list[str] | None = None) -> int:
         "--url: which feeds (all three if none); for gcp: project IDs; for "
         "gcp-recommender: project IDs, folders/ID or organizations/ID; for azure: "
         "subscription IDs; for workspace, entra or okta: a name for the account, tenant "
-        "or org; for usage: the GCP project, folders/ID or organizations/ID, or the AWS "
+        "or org; for sign-in: the directory (entra, okta or workspace) and its name as "
+        "given when it was read; for usage: the GCP project, folders/ID or organizations/ID, or the AWS "
         "account ID, whose audit log petrify read",
     )
     c.add_argument("--url", help="for pallas: its base URL (token in NOMOS_PALLAS_TOKEN)")
@@ -288,6 +290,51 @@ def _main(argv: list[str] | None = None) -> int:
             print(f"  {reading.people} roles people may assume not read (DESIGN 6.8; --people)")
         for call in reading.unread:
             print(f"  not read: {call}")
+    elif args.cmd == "collect" and args.source == "sign-in":
+        from nomos.collect import sign_in
+
+        if len(args.target) != 2 or args.target[0] not in sign_in.SOURCES:
+            print("sign-in reads one directory: entra|okta|workspace NAME", file=sys.stderr)
+            return 2
+        if not args.people:
+            print(
+                "a person's sign-ins are their use, read only when asked: add --people "
+                "(DESIGN 6.8; only the owner of what a grant is on, the person and an "
+                "auditor may then read it)",
+                file=sys.stderr,
+            )
+            return 2
+        source, name = args.target
+        if source == "entra":
+            from nomos.collect import entra
+
+            fetch = entra.file_fetch(args.file) if args.file else entra.azure_fetch()
+        elif source == "okta":
+            from nomos.collect import okta
+
+            if args.file:
+                fetch = okta.file_fetch(args.file)
+            elif args.domain and os.environ.get("NOMOS_OKTA_TOKEN"):
+                fetch = okta.okta_fetch(
+                    args.domain,
+                    os.environ["NOMOS_OKTA_TOKEN"],
+                    oauth=os.environ.get("NOMOS_OKTA_OAUTH") == "1",
+                )
+            else:
+                print("okta needs --domain and NOMOS_OKTA_TOKEN, or --file", file=sys.stderr)
+                return 2
+        else:
+            from nomos.collect import workspace
+
+            fetch = workspace.file_fetch(args.file) if args.file else workspace.workspace_fetch()
+        stats, reading = sign_in.collect(store, fetch, source, name, args.customer)
+        print(
+            f"{reading.scope}: {reading.people} people's last sign-in, {reading.never} never; "
+            f"{stats.opened} facts new, {stats.closed} closed"
+        )
+        print("  for the owner of what each grant is on, the person and audit only")
+        for call in reading.refused:
+            print(f"  refused: {call}")
     elif args.cmd == "collect" and args.source == "gcp-recommender" and args.target:
         from nomos.collect import gcp, recommender
 
