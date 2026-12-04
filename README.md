@@ -141,8 +141,11 @@ export NOMOS_TEST_DATABASE_URL=postgresql://nomos:nomos@localhost/nomos_test
 uv run pytest -q
 ```
 
-From a repository to findings. It needs `opa` on the path (or `NOMOS_OPA`)
-and a `gh` that is signed in. Decisions (adopting norms, confirming
+Norms are evaluated by OPA, tested with release 1.23.0 (as CI is); older
+releases may fail to adopt norms. Put `opa` on the path, at
+`.nomos/bin/opa`, or name it in `NOMOS_OPA`.
+
+From a repository to findings. It needs `opa` and a `gh` that is signed in. Decisions (adopting norms, confirming
 systems, answering findings) take a token from the identity provider in
 `NOMOS_TOKEN`; without a provider, a development issuer on disk stands in.
 The person a token names is found by their verified email, so they must be
@@ -164,6 +167,50 @@ uv run nomos systems suggest
 uv run nomos systems confirm 1 --owner GRAPH KEY
 uv run nomos decisions
 ```
+
+### A first run against one AWS account
+
+The AWS reader needs only reads (STACK 55 lists the hosts it calls). Give
+it a read-only key: `sts:GetCallerIdentity`, the `iam:Get*` and `iam:List*`
+it uses, `iam:GenerateServiceLastAccessedDetails`,
+`s3:ListAllMyBuckets`, `s3:GetBucketPublicAccessBlock`,
+`s3:GetAccountPublicAccessBlock`, `s3:GetBucketPolicy`,
+`s3:GetBucketTagging`, and `cloudtrail:DescribeTrails`, `GetTrailStatus`
+and `GetEventSelectors`. A call refused leaves what it reads unknown, not
+wrong.
+
+Adopting norms is a decision, so it needs a Nomos owner who is a person
+in the inventory, and an AWS account names nobody. A one-person SCIM
+export stands in until a directory is read:
+
+```bash
+uv sync --extra aws
+export AWS_DEFAULT_REGION=us-east-1        # and the key, as boto3 reads it
+export NOMOS_DATABASE_URL=postgresql://nomos:nomos@localhost/nomos
+export NOMOS_ISSUER=file:.nomos/dev-issuer.pem NOMOS_AUDIENCE=nomos
+uv run nomos init-db
+uv run nomos collect aws
+uv run nomos collect aws-last-accessed      # --people to read roles people assume
+cat > me.json <<'JSON'
+{"Users": [{"id": "me", "userName": "you@example.org", "active": true,
+            "emails": [{"value": "you@example.org", "primary": true}]}]}
+JSON
+uv run nomos collect directory local --file me.json
+uv run nomos reconcile                      # before bootstrap: it names a person in the view
+uv run nomos bootstrap observed/directory/local directory:local:user:me
+export NOMOS_TOKEN=$(uv run nomos dev-token --email you@example.org)
+uv run nomos adopt norms/aws
+uv run nomos adopt norms/usage
+uv run nomos adopt norms/inventory
+uv run nomos reconcile
+uv run nomos evaluate
+uv run nomos findings
+```
+
+A directory's graph is `observed/directory/<name>`; `bootstrap` names the
+graph a key is in when it is given the wrong one. Do not run
+`nomos actuate` with a read-only key: it has nothing to do, and the
+actuator is never given the reader's key.
 
 Who each finding goes to, first without sending anything:
 

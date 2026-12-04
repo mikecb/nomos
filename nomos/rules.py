@@ -38,6 +38,11 @@ STALE_AFTER = graph.STALE_AFTER
 _UNITS = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}
 
 
+# The OPA release Nomos is tested with (CI); older ones may not say where
+# each module is, which adoption needs.
+OPA_VERSION = "1.23.0"
+
+
 def find_opa() -> str:
     for candidate in (os.environ.get("NOMOS_OPA"), shutil.which("opa"), ".nomos/bin/opa"):
         if candidate and Path(candidate).exists():
@@ -118,6 +123,10 @@ def load_norms(directory: str | Path, opa: str | None = None) -> list[Norm]:
         if ann.get("scope") != "package" or not decl:
             continue
         name = ".".join(part["value"] for part in entry["path"][1:])
+        if "location" not in entry:
+            raise RuntimeError(
+                f"{opa} does not say where each module is; Nomos is tested with OPA {OPA_VERSION}"
+            )
         module = Path(entry["location"]["file"]).read_text()
         decl.setdefault("reads", {})
         for required in ("select", "severity"):
