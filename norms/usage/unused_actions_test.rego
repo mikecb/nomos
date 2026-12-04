@@ -81,3 +81,14 @@ test_everything_allowed_is_used_if_anything_is if {
 	count(norm.deviation) == 0 with input as star
 	count(norm.undecided) == 0 with input as star
 }
+
+test_the_narrower_policy_keeps_what_was_used_and_what_cannot_be_seen if {
+	p := {"definition": [{"attrs": {"allows": ["s3:Get*", "s3:GetBucketTagging", "ec2:Describe*", "sqs:*"], "allows_except": false}}]}
+	some d in norm.deviation with input as grant(object.union(p, object.union(used(["ec2:DescribeInstances", "ec2:DescribeVpcs"]), {"windows": [window(["s3:*Object*"])]})))
+	d.narrower == {
+		"grant": "app-policy", "to": "app", "on": "A",
+		"keep": ["ec2:DescribeInstances", "ec2:DescribeVpcs"],
+		"keep_unseen": ["s3:get*"],
+		"drop": 2,
+	}
+}

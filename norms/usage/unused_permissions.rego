@@ -140,6 +140,14 @@ deviation contains d if {
 		"cites": ["role", "on", "member_type", "needs.definition", "needs.below", "needs.windows", "needs.windows_below", "needs.holder", "needs.members", "needs.usage", "needs.members_usage"],
 		"level": "permission",
 		"unused": count(unused),
+		"narrower": {
+			"grant": input.item.attrs.role,
+			"to": input.item.attrs.member,
+			"on": input.item.attrs.on,
+			"keep": sort(granted & used),
+			"keep_unseen": sort(unseen),
+			"drop": count(unused),
+		},
 	}
 }
 

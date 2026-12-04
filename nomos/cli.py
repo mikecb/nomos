@@ -149,6 +149,8 @@ def _main(argv: list[str] | None = None) -> int:
     sy.add_argument("--name")
     sub.add_parser("evaluate", help="evaluate adopted norms and settle findings")
     sub.add_parser("results", help="every norm's current result for every item")
+    nw = sub.add_parser("narrower", help="the narrower grant a usage finding proposes")
+    nw.add_argument("finding", help="its number or fnd_ identifier")
     f = sub.add_parser("findings", help="list findings")
     f.add_argument("--all", action="store_true", help="resolved ones too")
     no = sub.add_parser("norm-owner", help="name who owns a norm")
@@ -463,6 +465,31 @@ def _main(argv: list[str] | None = None) -> int:
         for norm, item, result, unknown in rules.results(store):
             note = f"  (not known: {', '.join(unknown)})" if unknown else ""
             print(f"{result:9} {norm.removeprefix('nomos.norms.'):32} {item}{note}")
+    elif args.cmd == "narrower":
+        from nomos import narrow
+
+        try:
+            ident = answers.finding_id(store, args.finding)
+        except ValueError:
+            print(f"no finding {args.finding}", file=sys.stderr)
+            return 2
+        row = store.conn.execute(
+            "SELECT norm, deviations FROM finding WHERE id = %s", (ident,)
+        ).fetchone()
+        found = narrow.proposals(row[0], row[1] or [], narrow.namer(store)) if row else []
+        if not found:
+            print(f"finding {args.finding} proposes no narrower grant", file=sys.stderr)
+            return 2
+        for p in found:
+            print(p["summary"])
+            for perm in p["keep"]:
+                print(f"  keep {perm}")
+            for perm in p["keep_unseen"]:
+                print(f"  keep {perm}  (the log could not show whether it was used)")
+            if p.get("write_with"):
+                print(f"  write it with: {p['write_with']}")
+                print(f"  {p['note']}")
+            print(f"  to be approved by {p['approved_by']}; Nomos does not apply it")
     elif args.cmd == "findings":
         for f in rules.findings(store, None if args.all else "open"):
             a = f["answered"]

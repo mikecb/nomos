@@ -47,6 +47,7 @@ from nomos import (
     controls,
     decide,
     graph,
+    narrow,
     reconcile,
     route,
     severity,
@@ -648,6 +649,7 @@ def get_finding(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
             {"predicate": pred, "source": src} | _observed(value=v) for pred, v, src in cites
         ],
         "history": [{"at": _t(at), "event": ev} | _observed(detail=d) for at, ev, d in history],
+        "narrower": narrow.proposals(row["norm"], row["deviations"] or [], narrow.namer(store)),
         "answered_by_caller": s.answers_for(row["item"]),
         "norm_owned_by_caller": row["norm"] in s.norms or s.everything,
     }

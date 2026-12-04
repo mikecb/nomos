@@ -62,6 +62,14 @@ from := max({w.attrs.window_from | some w in windows})
 
 to := min({w.attrs.window_to | some w in windows})
 
+# The actions used that the policy allows, as the log names them.
+used_allowed := {u |
+	some x in input.needs.usage
+	some u in x.attrs.used
+	some a in allowed
+	glob.match(a, null, lower(u))
+}
+
 in_use(a) if {
 	some u in used
 	glob.match(a, null, u)
@@ -136,6 +144,14 @@ deviation contains d if {
 		"cites": ["policy", "grants_to", "on", "needs.definition", "needs.windows", "needs.holder", "needs.usage"],
 		"level": "permission",
 		"unused": count(unused),
+		"narrower": {
+			"grant": input.item.attrs.policy,
+			"to": role,
+			"on": input.item.attrs.on,
+			"keep": sort(used_allowed),
+			"keep_unseen": sort(unseen),
+			"drop": count(unused),
+		},
 	}
 }
 
