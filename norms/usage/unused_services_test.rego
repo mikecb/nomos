@@ -88,3 +88,14 @@ test_notaction_is_undecided if {
 	some u in norm.undecided with input as x
 	startswith(u.reason, "the policy allows every action but")
 }
+
+test_a_service_linked_role_is_not_judged if {
+	linked := grant({"holder": [{"attrs": {"name": "AWSServiceRoleForSupport", "created": "2024-01-01", "service_linked": true}}], "summary": []})
+	count(norm.deviation) == 0 with input as linked
+	count(norm.undecided) == 0 with input as linked
+}
+
+test_a_role_not_service_linked_is_still_judged if {
+	unread := grant({"holder": [{"attrs": {"name": "app", "created": "2024-01-01", "service_linked": false}}], "summary": []})
+	count(norm.undecided) == 1 with input as unread
+}
