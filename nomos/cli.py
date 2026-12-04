@@ -53,6 +53,7 @@ def _main(argv: list[str] | None = None) -> int:
     )
     c.add_argument("--url", help="for pallas: its base URL (token in NOMOS_PALLAS_TOKEN)")
     c.add_argument("--profile", help="for aws: the credentials profile boto3 should use")
+    c.add_argument("--owner-tag", default="owner", help="for aws: the tag that names an owner")
     c.add_argument("--scim", help="for a directory: its SCIM base URL (token in NOMOS_SCIM_TOKEN)")
     c.add_argument(
         "--file",
@@ -190,7 +191,7 @@ def _main(argv: list[str] | None = None) -> int:
 
         # One account: the one the credentials (or the recording) are for.
         fetch = aws.file_fetch(args.file) if args.file else aws.boto3_fetch(args.profile)
-        for stats, reading in aws.collect(store, fetch):
+        for stats, reading in aws.collect(store, fetch, args.owner_tag):
             print(
                 f"{reading.scope}: {stats.staged} facts read, {stats.opened} new, "
                 f"{stats.closed} closed"

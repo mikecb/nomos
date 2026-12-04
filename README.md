@@ -26,7 +26,8 @@ Building has started. What exists:
 - `nomos/collect/github.py`: the first collector. One repository per run.
 - `nomos/collect/aws.py`: one AWS account at a time, through boto3
   (`uv sync --extra aws`) or from recorded responses: the root user, the
-  password policy, IAM users and their access keys, S3 buckets.
+  password policy, IAM users and their access keys, S3 buckets, and who
+  owns each user and bucket by its `owner` tag.
 - `nomos/collect/directory.py`: people and groups from any SCIM 2.0
   directory, or a SCIM export; linked to GitHub users by login.
 - `norms/`: twenty-one norms in Rego, with tests: six for AWS, referring

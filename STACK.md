@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.25 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.26 · 2026-12-04 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -2104,3 +2104,52 @@ Short of the design, and known to be:
   and Azure are not started.
 - **Coarse uncovering within a scope.** A refused call for one user
   uncovers that predicate for every user in the account.
+
+## 35. AWS items owned by their owner tag, 2026-12-04
+
+Section 34 read AWS items with no owner. Every finding on them went to
+nobody, and the inventory's `owned` norm found every bucket unowned. Most
+AWS estates say who owns what by a tag, so the reader now reads one.
+
+**What is read.** `iam:ListUserTags` for each user, `s3:GetBucketTagging`
+for each bucket. The tag is `owner` by default (`--owner-tag` to name
+another); its key is matched without regard to case.
+
+- **A value that is an email** (an `@`, no spaces) is lowercased and
+  becomes a `Person` (`aws_owner_tag`) with that `verified_email`, and the
+  item is `owned_by` that person. The identity rule `person-by-verified-email`
+  makes that person the directory's person with the same email, so
+  findings route to them, and to their manager's stand-in if the directory
+  says they have left.
+- **Any other value** (a team name, a cost centre) is kept as `owner_tag`
+  and owns nothing. Nomos does not guess who "platform team" is.
+- **No tags** (`NoSuchTagSet`, or no tag of that name) is an answer: the
+  item has no owner of its own, and the `owned` norm may say so.
+- **A refused tag read** leaves `owned_by` and `owner_tag` uncovered in
+  that scope, so ownership there is unknown, not absent.
+
+A person named by a tag is an address and nothing more: AWS does not say
+whether they still work here. The IAM and S3 scopes therefore declare
+`active` uncovered, as GitHub and Pallas do (31), so a path question about
+leavers does not take a tag's person as current.
+
+**Tested:** the tag read in six shapes (case, spaces, blank, other keys,
+none); an email naming a person and an owner, any other value kept only;
+no tag set an answer; a refused or unrecorded tag read uncovered; another
+tag name; and, end to end, a bucket tagged with an email reconciled to the
+directory's person, routed to their manager because the directory says
+they have left; a user whose tag names someone in no directory routed
+to that address; and `owned` conforming for the tagged bucket and
+deviating for the untagged one.
+
+Short of the design, and known to be:
+
+- **Never run against AWS**, as in 34.
+- **Users and buckets only.** Access keys are owned through their user;
+  the account itself has no owner tag read (AWS Organizations holds
+  account tags, which is not read).
+- **One tag, one owner.** A tag with several addresses, or several owner
+  tags, is kept as written and owns nothing.
+- **An email that is in no directory** is still a person, with no name,
+  no manager and nothing to say whether they have left. Findings go to
+  the address.
