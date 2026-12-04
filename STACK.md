@@ -3723,3 +3723,19 @@ Short of the design, and known to be:
   profile. There is not yet one least-privilege identity per action per
   account.
 - **Never run against AWS.**
+
+## 55. Path-style S3, for a network allowlist, 2026-12-04
+
+The first run against a real account is from a cloud session whose network
+allows only named hosts, with no wildcards. By default boto3 reaches a
+bucket at a host named for it, `<bucket>.s3.amazonaws.com`, which no fixed
+list can name. The collector's and the actuator's S3 clients are now
+path-style, `s3.amazonaws.com/<bucket>`: in us-east-1 every bucket call
+goes to one host. Nothing else changes: the same calls, the same answers.
+
+The hosts the AWS collector reaches in one region are IAM's and STS's
+global endpoints, S3's, CloudTrail's, and S3 Control's, which is named for
+the account (`<account>.s3-control.<region>.amazonaws.com`).
+
+**Tested:** a bucket call is sent to `https://s3.amazonaws.com/logs`, not
+to a host named for the bucket.

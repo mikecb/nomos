@@ -301,6 +301,25 @@ def test_boto3_reads_every_page_and_says_what_was_refused():
             fetch("s3", "GetBucketLocation", Bucket="gone")
 
 
+def test_buckets_are_reached_at_the_regional_host_not_their_own():
+    import boto3
+
+    session = boto3.Session(
+        aws_access_key_id="x", aws_secret_access_key="x", region_name="us-east-1"
+    )
+    s3 = aws.s3_ready_client(session, "s3")
+    sent = []
+
+    def stop(request, **_):
+        sent.append(request.url)
+        raise RuntimeError("not sent")
+
+    s3.meta.events.register("before-send.s3.GetBucketPolicy", stop)
+    with pytest.raises(RuntimeError):
+        s3.get_bucket_policy(Bucket="logs")
+    assert sent == ["https://s3.amazonaws.com/logs?policy"]
+
+
 @pytest.mark.parametrize(
     "tags, got",
     [
