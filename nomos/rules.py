@@ -451,7 +451,9 @@ def path_gaps(store: Store, sight, steps, visited, unsure: set[int]) -> list[dic
     """What a search could not see past, which is why finding nothing would
     not be known (STACK 31): a relationship walked backwards that some
     source stating it has not read recently; one walked forwards that was
-    not read recently on an item passed; a lead passed, of no known class;
+    not read recently on an item passed; one walked backwards into an item
+    whose every source says it cannot see that (`^verb` uncovered, as for a
+    group whose members nobody read); a lead passed, of no known class;
     an item passed of the far end's class with its `where` unknown."""
     gaps: list[dict] = []
     for v, d in steps:
@@ -464,6 +466,8 @@ def path_gaps(store: Store, sight, steps, visited, unsure: set[int]) -> list[dic
         for v, d in steps:
             if d == "out" and not sight.knows(n, v):
                 gaps.append({"reason": "not_read", "verb": v, "item": who[n]["key"]})
+            elif d == "in" and sight.cannot_see_inbound(n, v):
+                gaps.append({"reason": "not_read", "verb": f"^{v}", "item": who[n]["key"]})
         if who.get(n, {}).get("class") == "Lead":
             gaps.append({"reason": "lead", "item": who[n]["key"]})
         if n in unsure:

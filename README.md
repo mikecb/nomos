@@ -32,6 +32,9 @@ Building has started. What exists:
   APIs (`uv sync --extra gcp`) or from recorded responses: the project's IAM
   policy as grants to people, service accounts and their keys, Cloud
   Storage buckets, and owners by label.
+- `nomos/collect/workspace.py`: people and groups from Google Workspace,
+  through the Admin SDK; whether someone has left, their manager, and who
+  is in each group, which GCP's group grants are joined to by email.
 - `nomos/collect/directory.py`: people and groups from any SCIM 2.0
   directory, or a SCIM export; linked to GitHub users by login.
 - `norms/`: twenty-seven norms in Rego, with tests: six for AWS and six

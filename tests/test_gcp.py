@@ -71,8 +71,9 @@ def grant(role, member):
 
 
 def test_a_project_is_read_as_facts():
-    proj, iam, gcs = readings()
-    assert [r.scope for r in (proj, iam, gcs)] == [KEY, f"{KEY}/iam", f"{KEY}/storage"]
+    proj, iam, gcs, groups = readings()
+    assert [r.scope for r in (proj, iam, gcs, groups)] == [
+        KEY, f"{KEY}/iam", f"{KEY}/storage", f"{KEY}/groups"]  # fmt: skip
     assert said(proj, KEY) == {"project_id": [P], "name": ["Shop (prod)"], "owner_label": ["ana"]}
     owner = said(proj, grant("roles/owner", "user:Ana@Example.org"))
     person = f"gcp:person:{KEY}:ana@example.org"
@@ -82,7 +83,7 @@ def test_a_project_is_read_as_facts():
     assert said(proj, person) == {"verified_email": ["ana@example.org"]}
     sa = said(proj, grant("roles/editor", f"serviceAccount:{SA}"))
     assert sa["grants_to"] == [f"gcp:service_account:{SA}"]
-    assert said(proj, "gcp:group:ops@example.org") == {"email": ["ops@example.org"]}
+    assert said(groups, "gcp:group:ops@example.org") == {"email": ["ops@example.org"]}
     assert said(proj, grant("roles/iam.serviceAccountUser", "user:cy@example.org"))["conditional"] == [True]  # fmt: skip
     # Members that name no one are kept on the grant, and lead nowhere.
     for m in ("domain:example.org", "deleted:user:old@example.org?uid=1"):
@@ -104,21 +105,23 @@ def test_a_project_is_read_as_facts():
     assert "public_to" not in data and data["public_access_prevention"] == ["enforced"]
     assert site["owner_label"] == ["dana"] and "owned_by" not in site
     # Nothing refused; only whether a person has left is not Google's to say.
-    assert proj.uncovered == gcs.uncovered == {"active"} and not iam.uncovered
+    # Nor who is in a group the policy names: said of the groups alone.
+    assert proj.uncovered == gcs.uncovered == {"active"} and groups.uncovered == {"^member_of"}
+    assert not iam.uncovered
 
 
 def test_a_label_names_a_person_only_with_a_domain():
-    proj, _, gcs = readings(domain="Example.org")
+    proj, _, gcs, _ = readings(domain="Example.org")
     assert said(gcs, "gcp:bucket:site")["owned_by"] == [f"gcp:person:{KEY}/storage:dana@example.org"]  # fmt: skip
     assert said(proj, KEY)["owned_by"] == [f"gcp:person:{KEY}:ana@example.org"]
     # Not a name a person could have: kept, names nobody.
-    _, _, gcs = readings(domain="example.org", **{f"storage/v1/b?project={P}&projection=full": {
+    _, _, gcs, _ = readings(domain="example.org", **{f"storage/v1/b?project={P}&projection=full": {
         "items": [{"name": "x", "labels": {"owner": "team ops"}}]}})  # fmt: skip
     assert "owned_by" not in said(gcs, "gcp:bucket:x")
 
 
 def test_what_is_refused_is_uncovered_in_its_own_scope_only():
-    proj, iam, gcs = readings(**{
+    proj, iam, gcs, _ = readings(**{
         f"iam/v1/projects/{P}/serviceAccounts": REFUSED,
         "storage/v1/b/site/iam": None,
     })  # fmt: skip
@@ -128,7 +131,7 @@ def test_what_is_refused_is_uncovered_in_its_own_scope_only():
 
 
 def test_an_acl_not_shown_leaves_public_unknown():
-    _, _, gcs = readings(**{f"storage/v1/b?project={P}&projection=full": {"items": [
+    _, _, gcs, _ = readings(**{f"storage/v1/b?project={P}&projection=full": {"items": [
         {"name": "site", "iamConfiguration": {}}]}, "storage/v1/b/site/iam": {"bindings": []}})  # fmt: skip
     assert "public_to" in gcs.uncovered and gcs.refused == ["storage/v1/b/site (acl)"]
 
@@ -211,7 +214,7 @@ def test_someone_who_has_left_and_holds_a_role_on_the_project(store, tmp_path, o
 def test_responses_recorded_to_a_file(tmp_path):
     path = tmp_path / "project.json"
     path.write_text(json.dumps(recorded()))
-    proj, iam, gcs = gcp.read_project(gcp.file_fetch(str(path)), P)
+    proj, iam, gcs, _ = gcp.read_project(gcp.file_fetch(str(path)), P)
     assert (proj.grants, iam.accounts, gcs.buckets) == (7, 1, 2)
 
 
