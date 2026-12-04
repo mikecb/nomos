@@ -128,6 +128,18 @@ _MISSING = {
 }
 
 
+def s3_ready_client(session, service: str):
+    """A boto3 client. S3's is path-style, `s3.<region>.amazonaws.com/<bucket>`,
+    so every bucket is reached at one host a network allowlist can name. The
+    default puts each bucket's name in the host, which no fixed list can
+    cover."""
+    from botocore.config import Config
+
+    if service == "s3":
+        return session.client(service, config=Config(s3={"addressing_style": "path"}))
+    return session.client(service)
+
+
 def boto3_fetch(profile: str | None = None, clients: dict | None = None) -> Fetch:
     """Read with boto3 and the credentials it finds (a profile, the
     environment, an instance role). `clients` may supply a client per
@@ -142,7 +154,7 @@ def boto3_fetch(profile: str | None = None, clients: dict | None = None) -> Fetc
 
     def fetch(service: str, operation: str, **params) -> dict:
         if service not in clients:
-            clients[service] = session.client(service)
+            clients[service] = s3_ready_client(session, service)
         client = clients[service]
         method = xform_name(operation)
         try:
