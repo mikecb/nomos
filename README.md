@@ -42,6 +42,9 @@ Building has started. What exists:
   accounts, and owners by tag.
 - `nomos/collect/entra.py`: people and groups from an Entra ID tenant,
   through Microsoft Graph, which Azure's role assignments are joined to.
+- `nomos/collect/okta.py`: people, groups and application assignments
+  from an Okta org, so that someone Okta has suspended or deactivated is
+  found wherever they still have access, Okta's applications included.
 - `nomos/collect/workspace.py`: people and groups from Google Workspace,
   through the Admin SDK; whether someone has left, their manager, and who
   is in each group, which GCP's group grants are joined to by email.

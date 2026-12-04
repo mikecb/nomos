@@ -2,15 +2,16 @@
 # title: Nobody who has left holds access
 # description: >-
 #   No one a directory marks as having left (not active) can reach the
-#   repository or cloud project through a grant of access, held directly
-#   or through the groups they are in, and the groups those are in. Asked
+#   repository, cloud account or application through a grant of access,
+#   held directly or through the groups they are in, and the groups those
+#   are in. Asked
 #   as a path question, so that access held some other way, when it is
 #   read, is found the same way. A group whose members nobody has read
 #   leaves the result unknown. So does a holder no directory knows, who
 #   may have left: a code host or a cloud does not say who works here.
 # custom:
 #   nomos:
-#     select: {class: [Repository, Account]}
+#     select: {class: [Repository, Account, Application]}
 #     paths:
 #       leavers:
 #         from: {class: Person, where: {active: false}}

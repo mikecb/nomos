@@ -22,7 +22,8 @@ of the account, `aws:sso_account:<instance>:<id>`, with its `account_id`,
 which links it to the account reader's (`aws-account-by-id`). So a refused
 list of one account's assignments is said of that account (`^on` uncovered
 on its record here) and leaves its leaver answer unknown and no other
-(STACK 40).
+(STACK 40). An account no longer assigned to has its scope read as empty,
+so that what was said of it closes (STACK 41).
 
 The `fetch` is the AWS reader's: `aws.boto3_fetch` or a recording.
 """
@@ -31,7 +32,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from nomos.collect import lit
+from nomos.collect import close_gone, lit
 from nomos.collect.aws import GRAPH, Fetch, Missing, Refused, call_key
 from nomos.store import Assertion, RunStats, Store
 
@@ -161,11 +162,19 @@ def read(fetch: Fetch) -> list[Reading]:
     return out
 
 
-def collect(store: Store, fetch: Fetch) -> list[tuple[RunStats, Reading]]:
+def collect(store: Store, fetch: Fetch) -> tuple[list[tuple[RunStats, Reading]], list[str]]:
+    """Each reading, and the scopes of accounts no longer assigned to, read
+    as empty so that their assignments close (STACK 41)."""
     out = []
-    for reading in read(fetch):
+    readings = read(fetch)
+    for reading in readings:
         stats = store.collect(
             GRAPH, [reading.scope], reading.assertions, uncovered=reading.uncovered
         )
         out.append((stats, reading))
-    return out
+    gone = []
+    ids = readings[0] if readings else None
+    # Only when where every permission set is provisioned was read whole.
+    if ids and ids.scope != "aws:sso" and "on" not in ids.uncovered:
+        gone = close_gone(store, GRAPH, f"{ids.scope}/account:", [r.scope for r in readings])
+    return out, gone
