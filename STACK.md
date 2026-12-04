@@ -3777,3 +3777,28 @@ the account (46).
 Short of the design, and known to be:
 
 - **Only S3 delivery.** A failing CloudWatch Logs delivery is not read.
+
+## 57. A bucket the network cannot reach, 2026-12-04
+
+S3 answers a request for a bucket in another region with a redirect to
+that region's host (`s3.<region>.amazonaws.com`). In a cloud session whose
+network names its hosts (55), that host may not be allowed, and the
+proxy's refusal was an error no one caught: one such bucket stopped the
+whole run.
+
+Now a call that cannot reach AWS (`EndpointConnectionError`, which is how a
+proxy's refusal arrives, or a connection timeout) is `Unreachable`, a kind
+of refusal. What it would have read is left uncovered, `refused` says
+which call and why, and the run goes on. The actuator's fresh read treats
+it as a precondition that does not hold, as it does a refusal.
+
+**Tested:** a real S3 client whose request cannot be sent raises
+`Unreachable`; an account with one unreachable bucket is read, the
+bucket's settings left uncovered and the call named.
+
+Short of the design, and known to be:
+
+- **Uncovered is per scope.** One unreachable bucket leaves the public
+  access and transport settings unknown for every bucket in the account,
+  since Nomos cannot say that bucket's settings are absent. Allowing the
+  bucket's regional host is the fix.

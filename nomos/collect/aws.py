@@ -113,6 +113,12 @@ class Refused(Exception):
     """AWS refused the call to these credentials."""
 
 
+class Unreachable(Refused):
+    """The call could not reach AWS: the host it went to is not one the
+    network allows, as with a bucket in another region, which S3 redirects
+    to that region's host. Unanswered, so left uncovered like a refusal."""
+
+
 class Missing(Exception):
     """AWS answered that the thing asked for does not exist."""
 
@@ -148,7 +154,7 @@ def boto3_fetch(profile: str | None = None, clients: dict | None = None) -> Fetc
     itself from here."""
     import boto3  # an optional dependency: `uv sync --extra aws`
     from botocore import xform_name
-    from botocore.exceptions import ClientError
+    from botocore.exceptions import ClientError, ConnectTimeoutError, EndpointConnectionError
 
     session = boto3.Session(profile_name=profile) if clients is None else None
     clients = {} if clients is None else clients
@@ -169,6 +175,9 @@ def boto3_fetch(profile: str | None = None, clients: dict | None = None) -> Fetc
             if code in _MISSING:
                 raise Missing(code) from e
             raise
+        # EndpointConnectionError covers a proxy that refuses the host.
+        except (EndpointConnectionError, ConnectTimeoutError) as e:
+            raise Unreachable(f"{service}:{operation}: {e}") from e
 
     return fetch
 
@@ -371,9 +380,10 @@ def read_account(
         Missing if AWS says there is no such thing."""
         try:
             return fetch(service, operation, **params)
-        except Refused:
+        except Refused as e:
             out.uncovered.update(preds)
-            out.refused.append(call_key(service, operation, **params))
+            why = f" (unreachable: {e.__cause__})" if isinstance(e, Unreachable) else ""
+            out.refused.append(call_key(service, operation, **params) + why)
             return None
         except Missing as e:
             return e

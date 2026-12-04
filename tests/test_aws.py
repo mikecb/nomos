@@ -336,6 +336,40 @@ def test_buckets_are_reached_at_the_regional_host_not_their_own():
     assert sent == ["https://s3.amazonaws.com/logs?policy"]
 
 
+def test_a_bucket_in_a_region_the_network_does_not_allow_is_uncovered():
+    import boto3
+    from botocore.exceptions import EndpointConnectionError
+
+    session = boto3.Session(
+        aws_access_key_id="x", aws_secret_access_key="x", region_name="us-east-1"
+    )
+    s3 = aws.s3_ready_client(session, "s3")
+
+    def blocked(request, **_):
+        # As the proxy answers S3's redirect to the bucket's own region.
+        raise EndpointConnectionError(endpoint_url="https://s3.eu-west-1.amazonaws.com/far")
+
+    s3.meta.events.register("before-send.s3.GetBucketPolicy", blocked)
+    fetch = aws.boto3_fetch(clients={"s3": s3})
+    with pytest.raises(aws.Unreachable):
+        fetch("s3", "GetBucketPolicy", Bucket="far")
+
+    # The rest of the account is read; only what was not reached is unknown.
+    recorded_ = aws.dict_fetch(recorded())
+
+    def far_away(service, operation, **params):
+        if params.get("Bucket") == "public":
+            raise aws.Unreachable(f"{service}:{operation}") from EndpointConnectionError(
+                endpoint_url="https://s3.eu-west-1.amazonaws.com/public"
+            )
+        return recorded_(service, operation, **params)
+
+    settings, iam, s3_reading, *_ = aws.read_account(far_away)
+    assert s3_reading.buckets == 2 and "block_public_acls" in s3_reading.uncovered
+    assert any("public" in r and "unreachable" in r for r in s3_reading.refused)
+    assert not iam.refused and said(s3_reading, "aws:s3_bucket:logs")["name"] == ["logs"]
+
+
 @pytest.mark.parametrize(
     "tags, got",
     [
