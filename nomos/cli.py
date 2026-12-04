@@ -161,6 +161,15 @@ def _main(argv: list[str] | None = None) -> int:
     sy.add_argument("--name")
     sub.add_parser("evaluate", help="evaluate adopted norms and settle findings")
     sub.add_parser("results", help="every norm's current result for every item")
+    wi = sub.add_parser("what-if", help="what a norm, or a norm retired, would open and close")
+    wi.add_argument(
+        "--norm",
+        action="append",
+        default=[],
+        metavar="FILE",
+        help="a Rego module to add, or to change the adopted norm of its name",
+    )
+    wi.add_argument("--retire", action="append", default=[], metavar="NAME", help="a norm")
     nw = sub.add_parser("narrower", help="the narrower grant a usage finding proposes")
     nw.add_argument("finding", help="its number or fnd_ identifier")
     f = sub.add_parser("findings", help="list findings")
@@ -574,6 +583,30 @@ def _main(argv: list[str] | None = None) -> int:
         for norm, item, result, unknown in rules.results(store):
             note = f"  (not known: {', '.join(unknown)})" if unknown else ""
             print(f"{result:9} {norm.removeprefix('nomos.norms.'):32} {item}{note}")
+    elif args.cmd == "what-if":
+        from nomos import whatif
+
+        changes = []
+        held = {n.name for n in rules.adopted(store)}
+        for path in args.norm:
+            with open(path) as f:
+                rego = f.read()
+            name = whatif.norm_name(rego)
+            changes.append({"type": "change_norm" if name in held else "add_norm", "rego": rego})
+        changes += [{"type": "retire_norm", "norm": n} for n in args.retire]
+        try:
+            out = whatif.run(store, changes)
+        except whatif.Unsupported as e:
+            print(f"what-if: {e}", file=sys.stderr)
+            return 2
+        print("hypothetical: nothing was kept")
+        for what in ("opened", "closed", "changed"):
+            for f in out[what]:
+                reasons = "; ".join(d.get("reason", "") for d in f["deviations"])
+                print(f"  {what} {f['severity']} {f['norm']} on {f['item_key']}: {reasons}")
+        for c in out["control_results"]:
+            print(f"  {c['system']} {c['sub_control']}: {c['before']} -> {c['after']}")
+        print("  evaluated: " + ", ".join(f"{n} {r}" for r, n in sorted(out["evaluated"].items())))
     elif args.cmd == "narrower":
         from nomos import narrow
 

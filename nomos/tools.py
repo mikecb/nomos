@@ -879,6 +879,95 @@ class ToolError(Exception):
         return out
 
 
+@tool(
+    "what_if",
+    "Read",
+    "The effect of a hypothetical, evaluated against current facts and kept nowhere: a norm "
+    "added, changed or retired (its Rego), a fact with another value, or two items said to "
+    "be one thing or not. Returns the findings that would open, close or change, by owner "
+    "and system, the control results that would change, and how much could be evaluated.",
+    required=("changes",),
+    changes={
+        "type": "array",
+        "items": {"type": "object"},
+        "description": "each {type: add_norm|change_norm, rego} | {type: retire_norm, norm} | "
+        "{type: change_fact, item, predicate, value} | {type: add_identity_link|"
+        "remove_identity_link, a, b}; items by their itm_ or per_ identifier",
+    },
+    scope={"type": "object", "description": "{system: sys_ identifier}: only its items"},
+)
+def what_if(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    from nomos import route, whatif
+
+    changes = args["changes"]
+    if not all(isinstance(c, dict) for c in changes):
+        raise InvalidInput("changes", "each change is an object")
+    for c in changes:
+        for k in ("item", "a", "b"):
+            if c.get(k) is not None:
+                authority.item(store, s, str(c[k]))
+    only = (args.get("scope") or {}).get("system")
+    try:
+        out = whatif.run(store, changes)
+    except whatif.Unsupported as e:
+        raise InvalidInput("changes", str(e)) from e
+    found = out["opened"] + out["closed"] + out["changed"]
+    items = {f["item"] for f in found}
+    in_systems = _system_ids(store, items)
+    owners = route.recipients(store, items)
+    who = _summaries(store, items)
+    hidden = 0
+
+    def shown(fs):
+        nonlocal hidden
+        kept = []
+        for f in fs:
+            personal = authority.personal(f["deviations"])
+            if not s.sees_finding(f["item"], f["norm"], personal):
+                hidden += 1
+                continue
+            if only and only not in in_systems.get(f["item"], []):
+                continue
+            owner = owners.get(f["item"])
+            kept.append(
+                {
+                    "norm": f["norm"],
+                    "severity": f["severity"],
+                    "item": who[f["item"]],
+                    "systems": in_systems.get(f["item"], []),
+                    "owner": owner.key if owner else None,
+                }
+                | _observed(
+                    title=f["title"],
+                    reasons=[d.get("reason", "") for d in f["deviations"]],
+                    owner=owner.label if owner else None,
+                )
+            )
+        return kept
+
+    opened, closed, changed = shown(out["opened"]), shown(out["closed"]), shown(out["changed"])
+    by_owner: dict[str, dict] = {}
+    by_system: dict[str, dict] = {}
+    for what, fs in (("opened", opened), ("closed", closed), ("changed", changed)):
+        for f in fs:
+            k = f["owner"] or "nobody"
+            by_owner.setdefault(k, {"opened": 0, "closed": 0, "changed": 0})[what] += 1
+            for sys_ in f["systems"]:
+                by_system.setdefault(sys_, {"opened": 0, "closed": 0, "changed": 0})[what] += 1
+    controls = [c for c in out["control_results"] if not only or c["system"] == only]
+    return {
+        "hypothetical": True,
+        "opened": opened,
+        "closed": closed,
+        "changed": changed,
+        "by_owner": by_owner,
+        "by_system": by_system,
+        "control_results": controls,
+        "evaluated": out["evaluated"],
+        "not_shown": hidden,
+    }
+
+
 def _check(t: Tool, args: dict) -> None:
     schema = t.schema()["inputSchema"]
     for name in schema["required"]:
@@ -893,7 +982,8 @@ def _check(t: Tool, args: dict) -> None:
         ]
         if not isinstance(v, want) or (want is int and isinstance(v, bool)):
             raise InvalidInput(name, f"must be a {spec['type']}")
-        if want is list and not all(isinstance(x, str) and x for x in v):
+        strings = spec.get("items", {"type": "string"}).get("type") == "string"
+        if want is list and strings and not all(isinstance(x, str) and x for x in v):
             raise InvalidInput(name, "must be a list of strings")
         if "enum" in spec and v not in spec["enum"]:
             raise InvalidInput(name, f"one of {', '.join(spec['enum'])}")

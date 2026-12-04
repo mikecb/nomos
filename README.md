@@ -101,8 +101,8 @@ Building has started. What exists:
 - `nomos/teams.py`: who answers for a team, so that what a team owns
   reaches a person.
 - `nomos/authority.py`, `nomos/tools.py`, `nomos/mcp.py`: what each person
-  may see, and seventeen of the tools of TOOLS.md over MCP, limited by it,
-  `reach` among them.
+  may see, and eighteen of the tools of TOOLS.md over MCP, limited by it,
+  `reach` and `what_if` among them.
 - `nomos/collect/pallas.py`, `nomos/controls.py`: Pallas's three feeds, as
   Pallas specifies them (expected controls, acknowledgements, criticality
   tiers); the controls Pallas expects of each system, bindings from sub-controls to norms, and a result
@@ -117,7 +117,7 @@ Runs at full design size are written up in STACK 13, with the raw results
 in `docs/loadtest/`. The slice from GitHub to findings is STACK 15, with
 what it leaves out; the reconciler is STACK 16, ownership and systems STACK 17,
 the feeds STACK 18, routing STACK 19,
-answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24, reads and tools STACK 25, control results STACK 26, severity STACK 27, Pallas's feeds STACK 28, access against acknowledgements STACK 29, OSCAL and OCSF exports STACK 30, IAM's account of use STACK 49, Google's STACK 50, last sign-in STACK 51.
+answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24, reads and tools STACK 25, control results STACK 26, severity STACK 27, Pallas's feeds STACK 28, access against acknowledgements STACK 29, OSCAL and OCSF exports STACK 30, IAM's account of use STACK 49, Google's STACK 50, last sign-in STACK 51, what-if STACK 52.
 
 Not yet: the other collectors, most of the tools, agents, the actuator.
 
