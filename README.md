@@ -28,11 +28,16 @@ Building has started. What exists:
   (`uv sync --extra aws`) or from recorded responses: the root user, the
   password policy, IAM users and their access keys, S3 buckets, and who
   owns each user and bucket by its `owner` tag.
+- `nomos/collect/gcp.py`: one GCP project at a time, through Google's REST
+  APIs (`uv sync --extra gcp`) or from recorded responses: the project's IAM
+  policy as grants to people, service accounts and their keys, Cloud
+  Storage buckets, and owners by label.
 - `nomos/collect/directory.py`: people and groups from any SCIM 2.0
   directory, or a SCIM export; linked to GitHub users by login.
-- `norms/`: twenty-one norms in Rego, with tests: six for AWS, referring
-  to recommendations of the CIS AWS Foundations Benchmark v3.0.0 by
-  number, nine for GitHub, three
+- `norms/`: twenty-seven norms in Rego, with tests: six for AWS and six
+  for GCP, referring to recommendations of the CIS AWS Foundations
+  Benchmark v3.0.0 and the CIS Google Cloud Platform Foundation Benchmark
+  v3.0.0 by number, nine for GitHub, three
   about the inventory itself (unowned, unplaced, answered by nobody current),
   and three for people (required documents accepted, by each person and by
   whoever holds access to a system; nobody who has left still holding

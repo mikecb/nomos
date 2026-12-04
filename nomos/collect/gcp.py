@@ -1,0 +1,329 @@
+"""The GCP collector: one project per run, read through Google's REST APIs.
+
+What it reads is what the first GCP norms (norms/gcp) and the leaver norm
+need, and no more:
+
+    the project     its labels, and its IAM policy: each role held by each
+                    member is a grant (an Entitlement) on the project. A
+                    `user:` member is a person with that verified email,
+                    whom the identity rule on verified email links to the
+                    directory's; a service account is the account itself;
+                    a group is a group with that address. Anyone else
+                    (`domain:`, `allUsers`, a deleted member) is kept as the
+                    grant's `member` and names no item.
+    service accounts each account, whether it is disabled, and its
+                    user-managed keys, each an item of its own with when it
+                    was made and whether it is disabled. Keys Google
+                    manages are not read.
+    buckets         whether uniform bucket-level access is on, public
+                    access prevention, and to whom the bucket is public: any
+                    role its IAM policy gives `allUsers` or
+                    `allAuthenticatedUsers`, and, where uniform access is
+                    off, any ACL entry that does.
+    owners          the owner label of the project and of each bucket (its
+                    name is given; `owner` by default). A label cannot hold
+                    an email, so a value names a person only when a domain is
+                    given: `ana` with `example.org` is ana@example.org. The
+                    value is kept as `owner_label` either way.
+
+It asserts into `observed/gcp`, in three scopes per project, each read
+whole: the project and its IAM policy, its service accounts, its buckets,
+so that what is refused in one says nothing of the others. A call Google
+refuses (403, which is also how a disabled API answers) leaves the
+predicates behind it uncovered, never guessed (DESIGN 7.4). A thing Google
+says is not there (404) is an answer.
+
+The collector is given a `fetch`, not a credential. `google_fetch` reads
+with google-auth and whatever credentials it finds (Application Default
+Credentials); `file_fetch` reads responses recorded to a file. The bulk
+path at size is Cloud Asset Inventory (STACK 15); this reads per service.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from urllib.parse import quote
+
+from nomos.collect import lit
+from nomos.store import Assertion, RunStats, Store
+
+GRAPH = "observed/gcp"
+GRANT = ["role", "member", "member_type", "grants_to", "on", "conditional"]
+ACCOUNT = ["email", "disabled", "part_of"]
+KEY = ["key_id", "created", "disabled", "part_of"]
+BUCKET = ["uniform_access", "public_access_prevention", "public_to"]
+OWNER = ["owned_by", "owner_label"]
+OWNER_LABEL = "owner"
+
+_LABEL = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+
+
+class Refused(Exception):
+    """Google refused the call to these credentials, or its API is off."""
+
+
+class Missing(Exception):
+    """Google answered that the thing asked for does not exist."""
+
+
+# fetch(path, body=None) -> the whole response, every page of it. `path` is
+# `<api>/<rest of the URL>`: `storage/v1/b?project=p`. A body makes it a POST.
+Fetch = Callable[..., dict]
+
+
+def google_fetch(session=None) -> Fetch:
+    """Read with google-auth and the credentials it finds. `session` may be
+    any object with `request(method, url, json=)` returning a response with
+    `status_code` and `json()`, as the tests give. Not run against Google
+    itself from here."""
+    if session is None:
+        import google.auth  # an optional dependency: `uv sync --extra gcp`
+        from google.auth.transport.requests import AuthorizedSession
+
+        creds, _ = google.auth.default(
+            scopes=["https://www.googleapis.com/auth/cloud-platform.read-only"]
+        )
+        session = AuthorizedSession(creds)
+
+    def one(path, body, token):
+        api, rest = path.split("/", 1)
+        # Cloud Storage's JSON API keeps its name in the path; the others do not.
+        url = f"https://{api}.googleapis.com/{path if api == 'storage' else rest}"
+        if token:
+            url += ("&" if "?" in url else "?") + f"pageToken={quote(token)}"
+        r = session.request("POST" if body is not None else "GET", url, json=body)
+        if r.status_code in (401, 403):
+            raise Refused(path)
+        if r.status_code == 404:
+            raise Missing(path)
+        if r.status_code != 200:
+            raise RuntimeError(f"{path}: HTTP {r.status_code}")
+        return r.json()
+
+    def fetch(path: str, body: dict | None = None) -> dict:
+        out = one(path, body, None)
+        # Every page, joined: each list in the response is extended.
+        while out.get("nextPageToken"):
+            page = one(path, body, out.pop("nextPageToken"))
+            for k, v in page.items():
+                if isinstance(v, list):
+                    out.setdefault(k, []).extend(v)
+                elif k == "nextPageToken":
+                    out[k] = v
+        out.pop("nextPageToken", None)
+        return out
+
+    return fetch
+
+
+def file_fetch(path: str) -> Fetch:
+    """Responses recorded to a JSON file, keyed by path. A recorded
+    {"error": {"code": 403}} is raised as Google would; a call not recorded
+    is taken as refused."""
+    with open(path) as f:
+        return dict_fetch(json.load(f))
+
+
+def dict_fetch(recorded: dict) -> Fetch:
+    def fetch(path: str, body: dict | None = None) -> dict:
+        if path not in recorded:
+            raise Refused(path)
+        got = recorded[path]
+        code = (got.get("error") or {}).get("code") if isinstance(got, dict) else None
+        if code == 404:
+            raise Missing(path)
+        if code:
+            raise Refused(path)
+        return got
+
+    return fetch
+
+
+@dataclass
+class Reading:
+    scope: str
+    assertions: list[Assertion] = field(default_factory=list)
+    uncovered: set[str] = field(default_factory=set)
+    refused: list[str] = field(default_factory=list)
+    grants: int = 0
+    accounts: int = 0
+    buckets: int = 0
+
+
+def member_kind(member: str) -> tuple[str, str | None]:
+    """(the kind of an IAM member, its address if it has one):
+    `user:Ana@X.org` is ("user", "ana@x.org")."""
+    kind, _, rest = member.partition(":")
+    if not rest or kind == "deleted":
+        return kind, None
+    return kind, rest.split("?", 1)[0].lower()
+
+
+def owner_of(labels: dict | None, name: str, domain: str | None) -> tuple[str | None, str | None]:
+    """(the owner label's value, the email it names, if a domain is given)."""
+    value = (labels or {}).get(name)
+    if not isinstance(value, str) or not value:
+        return None, None
+    email = f"{value}@{domain.lower()}" if domain and _LABEL.match(value) else None
+    return value, email
+
+
+def read_project(
+    fetch: Fetch, project: str, owner_label: str = OWNER_LABEL, owner_domain: str | None = None
+) -> list[Reading]:
+    """The project and its IAM policy, its service accounts, its buckets, as
+    three readings, one per scope."""
+    key = f"gcp:project:{project}"
+    proj, iam, gcs = Reading(key), Reading(f"{key}/iam"), Reading(f"{key}/storage")
+    # Neither IAM nor a label says whether a person still works here.
+    proj.uncovered.add("active")
+    gcs.uncovered.add("active")
+
+    def say(out, subject, cls, typ, pred, value, is_item=False):
+        o = value if is_item else lit(value)
+        out.assertions.append(Assertion("+", subject, cls, typ, out.scope, pred, is_item, o))
+
+    def get(out, preds, path, body=None):
+        try:
+            return fetch(path, body)
+        except Refused:
+            out.uncovered.update(preds)
+            out.refused.append(path)
+            return None
+        except Missing as e:
+            return e
+
+    def own(out, subject, cls, typ, labels):
+        value, email = owner_of(labels, owner_label, owner_domain)
+        if value:
+            say(out, subject, cls, typ, "owner_label", value)
+        if email:
+            person = f"gcp:person:{out.scope}:{email}"
+            say(out, person, "Person", "gcp_owner_label", "verified_email", email)
+            say(out, subject, cls, typ, "owned_by", person, is_item=True)
+
+    def p(pred, value, is_item=False):
+        say(proj, key, "Account", "gcp_project", pred, value, is_item)
+
+    p("project_id", project)
+    meta = get(proj, OWNER + ["name"], f"cloudresourcemanager/v3/projects/{project}")
+    if isinstance(meta, dict):
+        p("name", meta.get("displayName") or project)
+        own(proj, key, "Account", "gcp_project", meta.get("labels"))
+
+    policy = get(
+        proj,
+        GRANT,
+        f"cloudresourcemanager/v1/projects/{project}:getIamPolicy",
+        {"options": {"requestedPolicyVersion": 3}},
+    )
+    for b in policy.get("bindings", []) if isinstance(policy, dict) else []:
+        role = b["role"]
+        for member in b.get("members", []):
+            kind, email = member_kind(member)
+            grant = f"gcp:grant:{project}:{role}:{member}"
+            proj.grants += 1
+
+            def g(pred, value, is_item=False, grant=grant):
+                say(proj, grant, "Entitlement", "gcp_project_role", pred, value, is_item)
+
+            g("role", role)
+            g("member", member)
+            g("member_type", kind)
+            g("conditional", "condition" in b)
+            g("on", key, is_item=True)
+            if kind == "user" and email:
+                person = f"gcp:person:{proj.scope}:{email}"
+                say(proj, person, "Person", "gcp_user", "verified_email", email)
+                g("grants_to", person, is_item=True)
+            elif kind == "serviceAccount" and email:
+                g("grants_to", f"gcp:service_account:{email}", is_item=True)
+            elif kind == "group" and email:
+                group = f"gcp:group:{email}"
+                say(proj, group, "Group", "gcp_group", "email", email)
+                g("grants_to", group, is_item=True)
+
+    accounts = get(iam, ACCOUNT + KEY + ["name"], f"iam/v1/projects/{project}/serviceAccounts")
+    for a in accounts.get("accounts", []) if isinstance(accounts, dict) else []:
+        email = a["email"].lower()
+        akey = f"gcp:service_account:{email}"
+        iam.accounts += 1
+
+        def acct(pred, value, is_item=False, akey=akey):
+            say(iam, akey, "Account", "gcp_service_account", pred, value, is_item)
+
+        acct("name", a.get("displayName") or email)
+        acct("email", email)
+        acct("disabled", bool(a.get("disabled", False)))
+        acct("part_of", key, is_item=True)
+        keys = get(
+            iam,
+            KEY,
+            f"iam/v1/projects/{project}/serviceAccounts/{email}/keys?keyTypes=USER_MANAGED",
+        )
+        for k in keys.get("keys", []) if isinstance(keys, dict) else []:
+            kid = k["name"].rsplit("/", 1)[-1]
+            kkey = f"gcp:service_account_key:{project}:{kid}"
+            for pred, value, is_item in (
+                ("key_id", kid, False),
+                ("created", (k.get("validAfterTime") or "")[:10] or None, False),
+                ("disabled", bool(k.get("disabled", False)), False),
+                ("part_of", akey, True),
+            ):
+                say(iam, kkey, "Credential", "gcp_service_account_key", pred, value, is_item)
+
+    buckets = get(
+        gcs, BUCKET + OWNER + ["name", "part_of"], f"storage/v1/b?project={project}&projection=full"
+    )
+    for b in buckets.get("items", []) if isinstance(buckets, dict) else []:
+        name = b["name"]
+        bkey = f"gcp:bucket:{name}"
+        gcs.buckets += 1
+
+        def bucket(pred, value, is_item=False, bkey=bkey):
+            say(gcs, bkey, "Datastore", "gcp_storage_bucket", pred, value, is_item)
+
+        conf = b.get("iamConfiguration") or {}
+        uniform = bool((conf.get("uniformBucketLevelAccess") or {}).get("enabled", False))
+        bucket("name", name)
+        bucket("part_of", key, is_item=True)
+        bucket("uniform_access", uniform)
+        bucket("public_access_prevention", conf.get("publicAccessPrevention", "inherited"))
+        own(gcs, bkey, "Datastore", "gcp_storage_bucket", b.get("labels"))
+
+        public = set()
+        if not uniform:
+            if "acl" not in b:  # not shown to these credentials
+                gcs.uncovered.add("public_to")
+                gcs.refused.append(f"storage/v1/b/{name} (acl)")
+            for entry in b.get("acl", []):
+                if entry.get("entity") in ("allUsers", "allAuthenticatedUsers"):
+                    public.add(f"{entry['entity']} {entry.get('role')} (ACL)")
+        bpolicy = get(gcs, ["public_to"], f"storage/v1/b/{name}/iam")
+        if isinstance(bpolicy, dict):
+            for bb in bpolicy.get("bindings", []):
+                for m in bb.get("members", []):
+                    if m in ("allUsers", "allAuthenticatedUsers"):
+                        public.add(f"{m} {bb['role']}")
+        for who in sorted(public):
+            bucket("public_to", who)
+    return [proj, iam, gcs]
+
+
+def collect(
+    store: Store,
+    fetch: Fetch,
+    project: str,
+    owner_label: str = OWNER_LABEL,
+    owner_domain: str | None = None,
+) -> list[tuple[RunStats, Reading]]:
+    out = []
+    for reading in read_project(fetch, project, owner_label, owner_domain):
+        stats = store.collect(
+            GRAPH, [reading.scope], reading.assertions, uncovered=reading.uncovered
+        )
+        out.append((stats, reading))
+    return out
