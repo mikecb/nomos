@@ -39,6 +39,10 @@ ACTIONS = ["actions.enabled", "actions.allowed_actions"]
 ACTIONS_TOKEN = ["actions.default_workflow_permissions", "actions.can_approve_pull_requests"]
 OWNERSHIP = ["has_codeowners", "owned_by"]
 GRANT = ["role", "grants_to", "on"]
+# Collaborators refused: who holds what on this repository is unknown. Said
+# as `^on`, of the repository, not `on`, which would leave every grant from
+# every source unknown (STACK 38).
+GRANT_REFUSED = ["role", "grants_to", "^on"]
 WORKFLOW = ["name", "path", "state", "part_of"]
 WORKFLOW_TEXT = ["uses", "declares_permissions", "on_pull_request_target"]
 
@@ -177,7 +181,7 @@ def read_repository(fetch: Fetch, owner: str, name: str) -> Reading:
         repo("actions.can_approve_pull_requests", a["can_approve_pull_request_reviews"])
 
     # Who can do what: one Entitlement per person and repository.
-    status, people = get(f"{base}/collaborators?per_page=100", GRANT)
+    status, people = get(f"{base}/collaborators?per_page=100", GRANT_REFUSED)
     if status == 200:
         for c in people:
             grant = f"github:grant:{full}:{c['login']}"

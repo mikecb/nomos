@@ -166,6 +166,11 @@ def test_what_is_refused_is_uncovered_and_not_guessed():
     assert repo["actions.enabled"] == [True]
 
 
+def test_refused_collaborators_leave_this_repository_unknown_and_no_other():
+    reading = github.read_repository(api(**{"collaborators?per_page=100": 403}), "acme", "shop")
+    assert {"grants_to", "^on"} <= reading.uncovered and "on" not in reading.uncovered
+
+
 def test_a_refusal_leaves_what_was_known_before_in_place(store):
     github.collect(store, api(), "acme", "shop")
     item = store.item_id(github.GRAPH, "github:repo:acme/shop")

@@ -30,8 +30,9 @@ Building has started. What exists:
   owns each user and bucket by its `owner` tag.
 - `nomos/collect/gcp.py`: one GCP project at a time, through Google's REST
   APIs (`uv sync --extra gcp`) or from recorded responses: the project's IAM
-  policy as grants to people, service accounts and their keys, Cloud
-  Storage buckets, and owners by label.
+  policy and those of the folders and organisation above it as grants to
+  people, service accounts and their keys, Cloud Storage buckets, and
+  owners by label.
 - `nomos/collect/workspace.py`: people and groups from Google Workspace,
   through the Admin SDK; whether someone has left, their manager, and who
   is in each group, which GCP's group grants are joined to by email.

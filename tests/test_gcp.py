@@ -38,6 +38,15 @@ def recorded(**over):
             {"role": "roles/viewer", "members": ["domain:example.org",
                                                  "deleted:user:old@example.org?uid=1"]},
         ]},
+        # In folder 77, in organisation 1, neither granting anything yet.
+        f"cloudresourcemanager/v1/projects/{P}:getAncestry": {"ancestor": [
+            {"resourceId": {"type": "project", "id": P}},
+            {"resourceId": {"type": "folder", "id": "77"}},
+            {"resourceId": {"type": "organization", "id": "1"}}]},
+        "cloudresourcemanager/v3/folders/77": {"displayName": "Shop"},
+        "cloudresourcemanager/v3/folders/77:getIamPolicy": {},
+        "cloudresourcemanager/v3/organizations/1": {"displayName": "example.org"},
+        "cloudresourcemanager/v3/organizations/1:getIamPolicy": {"bindings": []},
         f"iam/v1/projects/{P}/serviceAccounts": {"accounts": [
             {"email": SA, "displayName": "deploy"}]},
         f"iam/v1/projects/{P}/serviceAccounts/{SA}/keys?keyTypes=USER_MANAGED": {"keys": [
@@ -71,10 +80,11 @@ def grant(role, member):
 
 
 def test_a_project_is_read_as_facts():
-    proj, iam, gcs, groups = readings()
+    proj, iam, gcs, groups, *_ = readings()
     assert [r.scope for r in (proj, iam, gcs, groups)] == [
         KEY, f"{KEY}/iam", f"{KEY}/storage", f"{KEY}/groups"]  # fmt: skip
-    assert said(proj, KEY) == {"project_id": [P], "name": ["Shop (prod)"], "owner_label": ["ana"]}
+    assert said(proj, KEY) == {"project_id": [P], "name": ["Shop (prod)"], "owner_label": ["ana"],
+                               "inherits_from": ["gcp:folder:77"], "part_of": ["gcp:folder:77"]}  # fmt: skip
     owner = said(proj, grant("roles/owner", "user:Ana@Example.org"))
     person = f"gcp:person:{KEY}:ana@example.org"
     assert owner == {"role": ["roles/owner"], "member": ["user:Ana@Example.org"],
@@ -111,17 +121,17 @@ def test_a_project_is_read_as_facts():
 
 
 def test_a_label_names_a_person_only_with_a_domain():
-    proj, _, gcs, _ = readings(domain="Example.org")
+    proj, _, gcs, *_ = readings(domain="Example.org")
     assert said(gcs, "gcp:bucket:site")["owned_by"] == [f"gcp:person:{KEY}/storage:dana@example.org"]  # fmt: skip
     assert said(proj, KEY)["owned_by"] == [f"gcp:person:{KEY}:ana@example.org"]
     # Not a name a person could have: kept, names nobody.
-    _, _, gcs, _ = readings(domain="example.org", **{f"storage/v1/b?project={P}&projection=full": {
+    _, _, gcs, *_ = readings(domain="example.org", **{f"storage/v1/b?project={P}&projection=full": {
         "items": [{"name": "x", "labels": {"owner": "team ops"}}]}})  # fmt: skip
     assert "owned_by" not in said(gcs, "gcp:bucket:x")
 
 
 def test_what_is_refused_is_uncovered_in_its_own_scope_only():
-    proj, iam, gcs, _ = readings(**{
+    proj, iam, gcs, *_ = readings(**{
         f"iam/v1/projects/{P}/serviceAccounts": REFUSED,
         "storage/v1/b/site/iam": None,
     })  # fmt: skip
@@ -131,7 +141,7 @@ def test_what_is_refused_is_uncovered_in_its_own_scope_only():
 
 
 def test_an_acl_not_shown_leaves_public_unknown():
-    _, _, gcs, _ = readings(**{f"storage/v1/b?project={P}&projection=full": {"items": [
+    _, _, gcs, *_ = readings(**{f"storage/v1/b?project={P}&projection=full": {"items": [
         {"name": "site", "iamConfiguration": {}}]}, "storage/v1/b/site/iam": {"bindings": []}})  # fmt: skip
     assert "public_to" in gcs.uncovered and gcs.refused == ["storage/v1/b/site (acl)"]
 
@@ -214,7 +224,7 @@ def test_someone_who_has_left_and_holds_a_role_on_the_project(store, tmp_path, o
 def test_responses_recorded_to_a_file(tmp_path):
     path = tmp_path / "project.json"
     path.write_text(json.dumps(recorded()))
-    proj, iam, gcs, _ = gcp.read_project(gcp.file_fetch(str(path)), P)
+    proj, iam, gcs, *_ = gcp.read_project(gcp.file_fetch(str(path)), P)
     assert (proj.grants, iam.accounts, gcs.buckets) == (7, 1, 2)
 
 
@@ -284,3 +294,84 @@ def test_the_commands_read_a_recording_and_say_what_was_refused(
     path.write_text(json.dumps(aws_recorded(**{"iam:ListUserTags UserName=cy": None})))
     assert cli.main(["collect", "aws", "--file", str(path), "--owner-tag", "Owner"]) == 0
     assert "  refused: iam:ListUserTags UserName=cy" in capsys.readouterr().out
+
+
+ORG_POLICY = "cloudresourcemanager/v3/organizations/1:getIamPolicy"
+ANCESTRY = f"cloudresourcemanager/v1/projects/{P}:getAncestry"
+
+
+def test_the_folders_and_organisation_above_are_read():
+    *_, folder, org = readings(**{ORG_POLICY: {"bindings": [
+        {"role": "roles/owner", "members": ["user:bo@example.org"]}]}})  # fmt: skip
+    assert (folder.scope, org.scope) == ("gcp:folder:77", "gcp:organization:1")
+    assert said(folder, "gcp:folder:77") == {
+        "resource_id": ["77"], "name": ["Shop"], "inherits_from": ["gcp:organization:1"],
+        "part_of": ["gcp:organization:1"]}  # fmt: skip
+    grant_ = said(org, "gcp:grant:organizations/1:roles/owner:user:bo@example.org")
+    assert grant_["on"] == ["gcp:organization:1"]
+    assert grant_["grants_to"] == ["gcp:person:gcp:organization:1:bo@example.org"]
+    assert org.grants == 1 and org.uncovered == folder.uncovered == {"active"}
+
+
+def test_a_refused_ancestry_or_policy_is_unknown_there_only():
+    proj, *rest = readings(**{ANCESTRY: REFUSED})
+    assert "inherits_from" in proj.uncovered and len(rest) == 3  # no folder, no organisation
+    *_, org = readings(**{ORG_POLICY: REFUSED})
+    # Unknown what is granted on it; not every grant's `on`, everywhere.
+    assert "^on" in org.uncovered and "on" not in org.uncovered
+
+
+def leaver_results(store, opa, tmp_path, **over):  # noqa: F811
+    rules.adopt(store, rules.load_norms(NORMS / "people", opa), "ana")
+    gcp.collect(store, gcp.dict_fetch(recorded(**over)), P)
+    people = [user("ana", "ana@example.org"), user("bo", "bo@example.org", active=False),
+              user("cy", "cy@example.org")]  # fmt: skip
+    directory.collect(store, export(tmp_path, people), "corp")
+    reconcile.reconcile(store)
+    rules.evaluate(store, opa)
+    return by_norm(store, "nomos.norms.people.")["leaver_access"]
+
+
+# bo is not on the project's own policy; only ana and cy are, and both are current.
+CURRENT_ONLY = {f"cloudresourcemanager/v1/projects/{P}:getIamPolicy": {"bindings": [
+    {"role": "roles/owner", "members": ["user:ana@example.org"]},
+    {"role": "roles/viewer", "members": ["user:cy@example.org"]}]}}  # fmt: skip
+
+
+def test_a_leaver_who_holds_a_role_on_the_organisation(store, tmp_path, opa):  # noqa: F811
+    got = leaver_results(store, opa, tmp_path, **CURRENT_ONLY, **{ORG_POLICY: {"bindings": [
+        {"role": "roles/owner", "members": ["user:bo@example.org"]}]}})  # fmt: skip
+    # Found on the organisation, the folder in it and the project in that.
+    assert got[KEY] == got["gcp:folder:77"] == got["gcp:organization:1"] == "deviates"
+    found = {f["item"]: f for f in rules.findings(store)
+             if f["norm"] == "nomos.norms.people.leaver_access"}  # fmt: skip
+    reasons = [d["reason"] for f in found.values() for d in f["deviations"]]
+    assert any(r.endswith("-> gcp:organization:1 -> gcp:folder:77 -> " + KEY) for r in reasons)
+
+
+def test_inheritance_known_and_unknown(store, tmp_path, opa):  # noqa: F811
+    # Nothing granted above: known, and conforms.
+    assert leaver_results(store, opa, tmp_path, **CURRENT_ONLY)[KEY] == "conforms"
+
+
+def test_a_refused_organisation_policy_leaves_the_project_unknown(store, tmp_path, opa):  # noqa: F811
+    got = leaver_results(store, opa, tmp_path, **CURRENT_ONLY, **{ORG_POLICY: REFUSED})
+    assert got[KEY] == "unknown"
+
+
+def test_a_refused_ancestry_leaves_the_project_unknown(store, tmp_path, opa):  # noqa: F811
+    assert (
+        leaver_results(store, opa, tmp_path, **CURRENT_ONLY, **{ANCESTRY: REFUSED})[KEY]
+        == "unknown"
+    )
+
+
+def test_a_refused_policy_says_nothing_of_other_projects(store, tmp_path, opa):  # noqa: F811
+    # Another project, the same but for its name, read fine.
+    other = json.loads(json.dumps(recorded(**CURRENT_ONLY)).replace(P, "shop-dev"))
+    gcp.collect(store, gcp.dict_fetch(other), "shop-dev")
+    refused = {f"cloudresourcemanager/v1/projects/{P}:getIamPolicy": REFUSED}
+    got = leaver_results(store, opa, tmp_path, **refused)
+    assert got[KEY] == "unknown"
+    # Before, a refused policy left `on` unknown, and so every answer anywhere.
+    assert got["gcp:project:shop-dev"] == "conforms"

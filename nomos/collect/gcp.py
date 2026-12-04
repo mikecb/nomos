@@ -13,6 +13,11 @@ need, and no more:
                     members a directory reads and GCP does not. Anyone else
                     (`domain:`, `allUsers`, a deleted member) is kept as the
                     grant's `member` and names no item.
+    above it        the folders and organisation the project is in, each
+                    `inherits_from` the next, and their IAM policies, read
+                    as the project's is: a role held on a folder holds on
+                    every project in it. Each is a scope of its own, read
+                    again by every project under it.
     service accounts each account, whether it is disabled, and its
                     user-managed keys, each an item of its own with when it
                     was made and whether it is disabled. Keys Google
@@ -56,6 +61,10 @@ from nomos.store import Assertion, RunStats, Store
 
 GRAPH = "observed/gcp"
 GRANT = ["role", "member", "member_type", "grants_to", "on", "conditional"]
+# A refused policy: what its grants would say is unknown, and so is what is
+# granted on the thing it is the policy of. Not `on` itself, which would
+# make every grant from every source that says `on` unknown.
+REFUSED_POLICY = [p for p in GRANT if p != "on"] + ["^on"]
 ACCOUNT = ["email", "disabled", "part_of"]
 KEY = ["key_id", "created", "disabled", "part_of"]
 BUCKET = ["uniform_access", "public_access_prevention", "public_to"]
@@ -223,37 +232,71 @@ def read_project(
         p("name", meta.get("displayName") or project)
         own(proj, key, "Account", "gcp_project", meta.get("labels"))
 
+    def bind(out, on, name, typ, policy):
+        """Each role each member holds on `on`, as a grant `gcp:grant:<name>:
+        <role>:<member>`, asserted in `out`."""
+        for b in policy.get("bindings", []) if isinstance(policy, dict) else []:
+            role = b["role"]
+            for member in b.get("members", []):
+                kind, email = member_kind(member)
+                grant = f"gcp:grant:{name}:{role}:{member}"
+                out.grants += 1
+
+                def g(pred, value, is_item=False, grant=grant):
+                    say(out, grant, "Entitlement", typ, pred, value, is_item)
+
+                g("role", role)
+                g("member", member)
+                g("member_type", kind)
+                g("conditional", "condition" in b)
+                g("on", on, is_item=True)
+                if kind == "user" and email:
+                    person = f"gcp:person:{out.scope}:{email}"
+                    say(out, person, "Person", "gcp_user", "verified_email", email)
+                    g("grants_to", person, is_item=True)
+                elif kind == "serviceAccount" and email:
+                    g("grants_to", f"gcp:service_account:{email}", is_item=True)
+                elif kind == "group" and email:
+                    group = f"gcp:group:{email}"
+                    say(groups, group, "Team", "gcp_group", "email", email)
+                    g("grants_to", group, is_item=True)
+
+    v3 = {"options": {"requestedPolicyVersion": 3}}
     policy = get(
-        proj,
-        GRANT,
-        f"cloudresourcemanager/v1/projects/{project}:getIamPolicy",
-        {"options": {"requestedPolicyVersion": 3}},
+        proj, REFUSED_POLICY, f"cloudresourcemanager/v1/projects/{project}:getIamPolicy", v3
     )
-    for b in policy.get("bindings", []) if isinstance(policy, dict) else []:
-        role = b["role"]
-        for member in b.get("members", []):
-            kind, email = member_kind(member)
-            grant = f"gcp:grant:{project}:{role}:{member}"
-            proj.grants += 1
+    bind(proj, key, project, "gcp_project_role", policy)
 
-            def g(pred, value, is_item=False, grant=grant):
-                say(proj, grant, "Entitlement", "gcp_project_role", pred, value, is_item)
-
-            g("role", role)
-            g("member", member)
-            g("member_type", kind)
-            g("conditional", "condition" in b)
-            g("on", key, is_item=True)
-            if kind == "user" and email:
-                person = f"gcp:person:{proj.scope}:{email}"
-                say(proj, person, "Person", "gcp_user", "verified_email", email)
-                g("grants_to", person, is_item=True)
-            elif kind == "serviceAccount" and email:
-                g("grants_to", f"gcp:service_account:{email}", is_item=True)
-            elif kind == "group" and email:
-                group = f"gcp:group:{email}"
-                say(groups, group, "Team", "gcp_group", "email", email)
-                g("grants_to", group, is_item=True)
+    # The folders and organisation above it, whose grants hold on it too.
+    # Each is a scope of its own, read again by every project under it.
+    above = []
+    ancestry = get(
+        proj, ["inherits_from"], f"cloudresourcemanager/v1/projects/{project}:getAncestry", {}
+    )
+    found = ancestry.get("ancestor", []) if isinstance(ancestry, dict) else []
+    chain = [a["resourceId"] for a in found if a["resourceId"].get("type") != "project"]
+    child, child_out, child_cls, child_typ = key, proj, "Account", "gcp_project"
+    for r in chain:
+        kind = {"folder": "folders", "organization": "organizations"}.get(r.get("type"))
+        if not kind:
+            continue
+        name = f"{kind}/{r['id']}"
+        akey = f"gcp:{r['type']}:{r['id']}"
+        typ = f"gcp_{r['type']}"
+        out = Reading(akey)
+        out.uncovered.add("active")
+        above.append(out)
+        say(child_out, child, child_cls, child_typ, "inherits_from", akey, is_item=True)
+        say(child_out, child, child_cls, child_typ, "part_of", akey, is_item=True)
+        say(out, akey, "Account", typ, "resource_id", r["id"])
+        meta = get(out, ["name"], f"cloudresourcemanager/v3/{name}")
+        if isinstance(meta, dict):
+            say(out, akey, "Account", typ, "name", meta.get("displayName") or name)
+        # Refused, what is granted on it is not known, and nor is anything
+        # it would lead to: said of it alone.
+        apolicy = get(out, REFUSED_POLICY, f"cloudresourcemanager/v3/{name}:getIamPolicy", v3)
+        bind(out, akey, name, f"{typ}_role", apolicy)
+        child, child_out, child_cls, child_typ = akey, out, "Account", typ
 
     accounts = get(iam, ACCOUNT + KEY + ["name"], f"iam/v1/projects/{project}/serviceAccounts")
     for a in accounts.get("accounts", []) if isinstance(accounts, dict) else []:
@@ -321,7 +364,7 @@ def read_project(
             bucket("public_to", who)
     if "role" in proj.uncovered:  # the policy was refused: no groups were read
         groups.uncovered.add("email")
-    return [proj, iam, gcs, groups]
+    return [proj, iam, gcs, groups, *above]
 
 
 def collect(
