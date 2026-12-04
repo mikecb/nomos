@@ -183,3 +183,27 @@ def test_the_command_reads_a_recording(store, tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert f"usage:aws:{ACCT}/last_accessed: 1 workload roles" in out
     assert "1 roles people may assume not read (DESIGN 6.8; --people)" in out
+
+
+def test_every_job_is_asked_for_first_and_waited_for_together():
+    worker = f"arn:aws:iam::{ACCT}:role/worker"
+    roles = [last_accessed.Role("app", APP, True, False),
+             last_accessed.Role("worker", worker, True, False)]  # fmt: skip
+    calls, rounds = [], {"j0": 0, "j1": 0}
+
+    def fetch(service_, operation, **params):
+        calls.append(operation)
+        if operation == "GenerateServiceLastAccessedDetails":
+            return {"JobId": "j0" if params["Arn"] == APP else "j1"}
+        job = params["JobId"]
+        rounds[job] += 1
+        # app's job is done at once; worker's on the third look.
+        if job == "j1" and rounds[job] < 3:
+            return {"JobStatus": "IN_PROGRESS"}
+        return {"JobStatus": "COMPLETED", "JobCompletionDate": "2026-11-30T12:00:00Z",
+                "ServicesLastAccessed": [service("s3")]}  # fmt: skip
+
+    waited = []
+    r = last_accessed.read(fetch, ACCT, roles, wait=waited.append)
+    assert calls[:2] == ["GenerateServiceLastAccessedDetails"] * 2
+    assert r.roles == 2 and waited == [2.0, 2.0] and rounds == {"j0": 1, "j1": 3}
