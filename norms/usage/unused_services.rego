@@ -51,7 +51,7 @@ excepting if {
 	p.attrs.allows_except == true
 }
 
-summaries := [s | some s in input.needs.summary; s.attrs.reported]
+summaries := [s | some s in input.needs.summary; s.attrs.reported != null]
 
 reported := min({s.attrs.reported | some s in summaries})
 
@@ -59,7 +59,7 @@ day_before(d, n) := substring(time.format(time.add_date(time.parse_ns("2006-01-0
 
 created := h.attrs.created if {
 	some h in input.needs.holder
-	h.attrs.created
+	h.attrs.created != null
 }
 
 window_start := day_before(reported, window_days)
