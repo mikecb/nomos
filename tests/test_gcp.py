@@ -44,6 +44,11 @@ def recorded(**over):
             {"resourceId": {"type": "folder", "id": "77"}},
             {"resourceId": {"type": "organization", "id": "1"}}]},
         "cloudresourcemanager/v3/folders/77": {"displayName": "Shop"},
+        "cloudresourcemanager/v3/projects?parent=folders/77": {"projects": [
+            {"projectId": P, "state": "ACTIVE"}, {"projectId": "old", "state": "DELETE_REQUESTED"}]},
+        "cloudresourcemanager/v3/folders?parent=folders/77": {},
+        "cloudresourcemanager/v3/projects?parent=organizations/1": {},
+        "cloudresourcemanager/v3/folders?parent=organizations/1": {"folders": [{"name": "folders/77"}]},
         "cloudresourcemanager/v3/folders/77:getIamPolicy": {},
         "cloudresourcemanager/v3/organizations/1": {"displayName": "example.org"},
         "cloudresourcemanager/v3/organizations/1:getIamPolicy": {"bindings": []},
@@ -333,12 +338,17 @@ def test_the_folders_and_organisation_above_are_read():
         {"role": "roles/owner", "members": ["user:bo@example.org"]}]}})  # fmt: skip
     assert (folder.scope, org.scope) == ("gcp:folder:77", "gcp:organization:1")
     assert said(folder, "gcp:folder:77") == {
-        "resource_id": ["77"], "name": ["Shop"], "inherits_from": ["gcp:organization:1"],
+        "resource_id": ["77"], "folder_id": ["77"], "name": ["Shop"],
+        "contains": [KEY], "inherits_from": ["gcp:organization:1"],
         "part_of": ["gcp:organization:1"]}  # fmt: skip
+    assert said(org, "gcp:organization:1")["contains"] == ["gcp:folder:77"]
     grant_ = said(org, "gcp:grant:organizations/1:roles/owner:user:bo@example.org")
     assert grant_["on"] == ["gcp:organization:1"]
     assert grant_["grants_to"] == ["gcp:person:gcp:organization:1:bo@example.org"]
     assert org.grants == 1 and org.uncovered == folder.uncovered == {"active"}
+    # Not listed, what is in it is unknown.
+    *_, org = places(**{"cloudresourcemanager/v3/folders?parent=organizations/1": REFUSED})
+    assert "contains" in org.uncovered
 
 
 def test_a_refused_ancestry_or_policy_is_unknown_there_only():

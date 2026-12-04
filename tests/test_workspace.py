@@ -35,7 +35,9 @@ def account(**over):
         f"{API}/groups/g-ops/members": {"members": [
             {"id": "1", "type": "USER"}, {"id": "g-eng", "type": "GROUP"},
             {"id": "99", "type": "USER", "email": "pat@partner.org"}]},
-        f"{API}/groups/g-eng/members": {"members": [{"id": "4", "type": "USER"}]},
+        f"{API}/groups/g-eng/members": {"members": [
+            {"id": "4", "type": "USER"},
+            {"id": "77", "type": "USER", "email": "Deploy@shop-prod.iam.gserviceaccount.com"}]},
         f"{API}/groups/g-all/members": {"members": [{"id": "C01", "type": "CUSTOMER"}]},
     }  # fmt: skip
     out.update(over)
@@ -71,6 +73,10 @@ def test_people_and_groups_are_read_as_facts():
     assert eng == {"email": ["eng@example.org"], "name": ["Eng"], "member_of": [group("g-ops")],
                    "external_members": [0]}  # fmt: skip
     assert said(r, group("g-ops"))["external_members"] == [1]
+    # A service account in a group is the account, not someone outside.
+    sa = "deploy@shop-prod.iam.gserviceaccount.com"
+    assert said(r, f"gcp:service_account:{sa}") == {
+        "service_account_email": [sa], "member_of": [group("g-eng")]}  # fmt: skip
     assert not r.uncovered and not r.refused
 
 

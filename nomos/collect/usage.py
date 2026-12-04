@@ -6,14 +6,15 @@ did as data (`petrify show --json`): each permission used and refused, on
 what, how often and when first and last. Only that summary reaches Nomos,
 and this keeps less of it:
 
-    the window      for the project whose log was read, the days it covers,
+    the window      for the project, folder or organisation whose log was
+                    read, the days it covers,
                     and what that log cannot show: the permissions each of
                     petrify's limits hides, as globs (`unrecorded`), unless
                     the person reading says the log was set up to record
                     them (`recorded`). A limit that cannot say which
                     permissions it hides hides them all (`*`).
     profiles        for each service account that acted, a usage profile
-                    `of` it, `on` the project: the permissions it used, the
+                    `of` it, `on` what the log is of: the permissions it used, the
                     day each was last used (`last_used`, [permission, day]),
                     the resources each was used on (`used_on`, [permission,
                     resource]), and what it was refused (`refused`), kept
@@ -25,18 +26,21 @@ where it is read by the grant's owner, the person and audit, and Nomos does
 not limit reading so yet. They are counted and left out, as is anyone the
 log names who is not a service account.
 
-A file is one project's log over one window, as the person reading says:
-Google's audit log entries are kept per project, and petrify does not say
-which project a resource is in (a bucket's name does not). The project is
-one scope, `usage:gcp:<project>`, read whole: a later file for it replaces
+A file is the log of one project, folder or organisation over one window,
+as the person reading says. Google keeps audit log entries where the call
+was made: a project's calls in the project's log, and calls on a folder
+itself (making a project in it, changing its policy) in the folder's. And
+petrify does not say which project a resource is in (a bucket's name does
+not). Each is one scope, `usage:gcp:<project>`, `usage:gcp:folders/<id>` or
+`usage:gcp:organizations/<id>`, read whole: a later file for it replaces
 what an earlier one said, and the profiles of accounts that did not act in
 it close. The two clocks keep what was used in an earlier window.
 
-It asserts into `observed/usage`. The project carries its `project_id`, and
-each account its `service_account_email`, by which the identity rules link
-them to GCP's reader's (schema.sql), so a grant's norm finds the usage of
-whom it grants to, on what it grants on. Only Google Cloud's usage is read
-so far.
+It asserts into `observed/usage`. What the log is of carries its
+`project_id`, `folder_id` or `organization_id`, and each account its
+`service_account_email`, by which the identity rules link them to GCP's
+reader's (schema.sql), so a grant's norm finds the usage of whom it grants
+to, on what it grants on. Only Google Cloud's usage is read so far.
 """
 
 from __future__ import annotations
@@ -79,8 +83,21 @@ def limits_of(doc: dict) -> dict[str, list[str] | None]:
     return {limit["id"]: limit.get("permissions") for limit in doc.get("limits", [])}
 
 
-def read(doc: dict, project: str, since: date, until: date, recorded: list[str] = ()) -> Reading:
-    """The window and the profiles of one project's log."""
+def node(target: str) -> tuple[str, str, str, str]:
+    """(key, type, identifying predicate, ID) of what a log is of: a project
+    ID, `folders/<id>` or `organizations/<id>`, as GCP's reader keys them."""
+    kind, _, ident = target.partition("/")
+    if kind in ("folders", "organizations") and ident.isdigit():
+        single = kind.removesuffix("s")
+        return f"gcp:{single}:{ident}", f"gcp_{single}", f"{single}_id", ident
+    if not ident and target:
+        return f"gcp:project:{target}", "gcp_project", "project_id", target
+    raise Unreadable(f"not a project ID, folders/ID or organizations/ID: {target}")
+
+
+def read(doc: dict, target: str, since: date, until: date, recorded: list[str] = ()) -> Reading:
+    """The window and the profiles of the log of one project, folder or
+    organisation."""
     if doc.get("petrify") != "behavior":
         raise Unreadable('not petrify\'s saved behaviour (no "petrify": "behavior")')
     if not isinstance(doc.get("version"), int) or doc["version"] > SHAPE:
@@ -102,16 +119,16 @@ def read(doc: dict, project: str, since: date, until: date, recorded: list[str] 
             f"it has {', '.join(sorted(limits)) or 'none'}"
         )
 
-    scope = f"usage:gcp:{project}"
+    pkey, ptype, pred, ident = node(target)
+    scope = f"usage:gcp:{target}"
     r = Reading(scope)
 
     def say(subject, cls, typ, pred, value, is_item=False):
         o = value if is_item else lit(value)
         r.assertions.append(Assertion("+", subject, cls, typ, scope, pred, is_item, o))
 
-    pkey = f"gcp:project:{project}"
-    say(pkey, "Account", "gcp_project", "project_id", project)
-    window = f"usage:gcp:{project}"
+    say(pkey, "Account", ptype, pred, ident)
+    window = scope
     say(window, "UsageWindow", "gcp_usage_window", "on", pkey, True)
     say(window, "UsageWindow", "gcp_usage_window", "window_from", since.isoformat())
     say(window, "UsageWindow", "gcp_usage_window", "window_to", until.isoformat())
@@ -135,7 +152,7 @@ def read(doc: dict, project: str, since: date, until: date, recorded: list[str] 
         r.accounts += 1
         akey = f"gcp:service_account:{subject}"
         say(akey, "Account", "gcp_service_account", "service_account_email", subject)
-        profile = f"usage:gcp:{project}:{subject}"
+        profile = f"{scope}:{subject}"
 
         def p(pred, value, is_item=False, profile=profile):
             say(profile, "Usage", "gcp_usage", pred, value, is_item)
@@ -158,8 +175,8 @@ def read(doc: dict, project: str, since: date, until: date, recorded: list[str] 
 
 
 def collect(
-    store: Store, doc: dict, project: str, since: date, until: date, recorded: list[str] = ()
+    store: Store, doc: dict, target: str, since: date, until: date, recorded: list[str] = ()
 ) -> tuple[RunStats, Reading]:
-    reading = read(doc, project, since, until, recorded)
+    reading = read(doc, target, since, until, recorded)
     stats = store.collect(GRAPH, [reading.scope], reading.assertions, uncovered=reading.uncovered)
     return stats, reading

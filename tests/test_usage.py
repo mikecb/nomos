@@ -5,10 +5,12 @@ from datetime import date
 import pytest
 
 from nomos import reconcile, rules
-from nomos.collect import gcp, usage
-from tests.test_gcp import NORMS, SA, P, recorded
+from nomos.collect import gcp, usage, workspace
+from tests.test_gcp import NORMS, SA, P
+from tests.test_gcp import recorded as project_recorded
 from tests.test_github import said
 from tests.test_rules import opa  # noqa: F401
+from tests.test_workspace import API, account
 
 SINCE, UNTIL = date(2026, 11, 1), date(2026, 11, 30)
 EDITOR = ["storage.buckets.get", "storage.objects.get", "run.services.get"]
@@ -89,11 +91,17 @@ def test_what_is_refused(over, since, said_):
         usage.read(behaviour(), P, SINCE, UNTIL, recorded=["data"])
 
 
-def results(store, opa, *docs, recorded=("data-access",)):  # noqa: F811
+def results(store, opa, *docs, recorded=("data-access",), project=None, people=None):  # noqa: F811
+    """Each grant the norm selects, and its result. A doc is the project's
+    log, or (target, doc) for another's; `project` changes what GCP says,
+    and `people` has Workspace read too, with those changes."""
     rules.adopt(store, rules.load_norms(NORMS / "usage", opa), "ana")
-    gcp.collect(store, gcp.dict_fetch(recorded_project()), P)
+    gcp.collect(store, gcp.dict_fetch(project_recorded(**ROLES, **(project or {}))), P)
+    if people is not None:
+        workspace.collect(store, workspace.dict_fetch(account(**people)), "corp")
     for doc in docs:
-        usage.collect(store, doc, P, SINCE, UNTIL, list(recorded))
+        target, doc = doc if isinstance(doc, tuple) else (P, doc)
+        usage.collect(store, doc, target, SINCE, UNTIL, list(recorded))
     reconcile.reconcile(store)
     rules.evaluate(store, opa)
     return {
@@ -103,17 +111,14 @@ def results(store, opa, *docs, recorded=("data-access",)):  # noqa: F811
     }
 
 
-def recorded_project():
-    return recorded(**ROLES)
-
-
 EDITOR_GRANT = f"gcp:grant:{P}:roles/editor:serviceAccount:{SA}"
+GROUP_GRANT = f"gcp:grant:{P}:roles/editor:group:ops@example.org"
+ORG_GRANT = f"gcp:grant:organizations/1:roles/editor:serviceAccount:{SA}"
 
 
 def only(found):
-    """The one grant the norm selects: the deploy account's editor role."""
-    assert len(found) == 1, found
-    return next(iter(found.values()))
+    """The deploy account's editor role on the project."""
+    return found[EDITOR_GRANT]
 
 
 def test_an_unused_permission_of_a_role_is_excess(store, opa):  # noqa: F811
@@ -136,7 +141,9 @@ def test_what_the_log_does_not_record_is_unknown_not_unused(store, opa):  # noqa
 def test_a_project_whose_log_was_not_read_is_unknown(store, opa):  # noqa: F811
     result, unknown = only(results(store, opa))
     assert result == "unknown"
-    assert unknown == ["undecided: no audit log of the project's use has been read"]
+    assert unknown == [
+        "undecided: the audit logs of 1 of the 1 places the role holds on have not been read"
+    ]
 
 
 def test_a_later_window_replaces_the_earlier(store, opa):  # noqa: F811
@@ -169,3 +176,80 @@ def test_the_command_reads_petrifys_file(store, tmp_path, monkeypatch, capsys):
     assert cli.main(args) == 2
     assert cli.main([*args, "--until", "2026-11-05"]) == 2
     assert "outside the window" in capsys.readouterr().err
+
+
+def nobody():
+    """A log in which nobody did anything."""
+    return behaviour(subjects=[], first=None, last=None)
+
+
+def test_a_role_on_the_organisation_needs_every_log_under_it(store, opa):  # noqa: F811
+    on_org = {"cloudresourcemanager/v3/organizations/1:getIamPolicy": {"bindings": [
+        {"role": "roles/editor", "members": [f"serviceAccount:{SA}"]}]}}  # fmt: skip
+    # Only the project's log: the organisation's and the folder's are not read.
+    found = results(store, opa, behaviour(), project=on_org)
+    assert found[ORG_GRANT] == (
+        "unknown",
+        ["undecided: the audit logs of 2 of the 3 places the role holds on have not been read"],
+    )
+
+
+def test_a_role_on_the_organisation_counts_use_anywhere_under_it(store, opa):  # noqa: F811
+    on_org = {"cloudresourcemanager/v3/organizations/1:getIamPolicy": {"bindings": [
+        {"role": "roles/editor", "members": [f"serviceAccount:{SA}"]}]}}  # fmt: skip
+    logs = [behaviour(), ("folders/77", nobody()), ("organizations/1", nobody())]
+    found = results(store, opa, *logs, project=on_org)
+    assert found[ORG_GRANT] == ("deviates", [])
+    reasons = [
+        d["reason"]
+        for (ds,) in store.conn.execute(
+            "SELECT deviations FROM evaluation WHERE result = 'deviates'"
+        )
+        for d in ds
+    ]
+    assert any(
+        "used 1 of the 3 permissions of roles/editor here and the 2 under it from "
+        "2026-11-01 to 2026-11-30" in r
+        for r in reasons
+    ), reasons
+
+
+def test_a_groups_service_accounts_are_its_use(store, opa):  # noqa: F811
+    only_accounts = {
+        f"{API}/groups/g-ops/members": {"members": [{"id": "g-eng", "type": "GROUP"}]},
+        f"{API}/groups/g-eng/members": {"members": [
+            {"id": "77", "type": "USER", "email": SA}]},
+    }  # fmt: skip
+    found = results(store, opa, behaviour(), people=only_accounts)
+    assert found[GROUP_GRANT] == ("deviates", [])
+    found = results(store, opa, behaviour(used=EDITOR), people=only_accounts)
+    assert found[GROUP_GRANT] == ("conforms", [])
+
+
+def test_a_group_with_people_in_it_is_unknown(store, opa):  # noqa: F811
+    # ana, and deploy through eng; and pat, from outside.
+    found = results(store, opa, behaviour(), people={})
+    assert found[GROUP_GRANT] == (
+        "unknown",
+        [
+            "undecided: 3 of those it grants to are people or outside the directory, "
+            "whose use is not read"
+        ],
+    )
+
+
+def test_a_group_nobody_has_read_is_unknown(store, opa):  # noqa: F811
+    result, unknown = results(store, opa, behaviour())[GROUP_GRANT]
+    assert result == "unknown" and "needs.members" in unknown
+
+
+def test_a_log_may_be_a_folders_or_the_organisations():
+    r = usage.read(nobody(), "folders/77", SINCE, UNTIL)
+    assert r.scope == "usage:gcp:folders/77"
+    assert said(r, "gcp:folder:77") == {"folder_id": ["77"]}
+    assert said(r, "usage:gcp:folders/77")["on"] == ["gcp:folder:77"]
+    r = usage.read(nobody(), "organizations/1", SINCE, UNTIL)
+    assert said(r, "gcp:organization:1") == {"organization_id": ["1"]}
+    for bad in ("folders/x", "projects/p", ""):
+        with pytest.raises(usage.Unreadable, match="not a project ID"):
+            usage.read(nobody(), bad, SINCE, UNTIL)

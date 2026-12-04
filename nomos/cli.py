@@ -66,7 +66,8 @@ def _main(argv: list[str] | None = None) -> int:
         help="for github: owner/repository; for a directory: its name; for pallas with "
         "--url: which feeds (all three if none); for gcp: project IDs; for azure: "
         "subscription IDs; for workspace, entra or okta: a name for the account, tenant "
-        "or org; for usage: the GCP project whose audit log petrify read",
+        "or org; for usage: the GCP project, folders/ID or organizations/ID whose audit log "
+        "petrify read",
     )
     c.add_argument("--url", help="for pallas: its base URL (token in NOMOS_PALLAS_TOKEN)")
     c.add_argument(
@@ -341,7 +342,8 @@ def _main(argv: list[str] | None = None) -> int:
 
         if not (args.file and args.since and args.until) or len(args.target) != 1:
             print(
-                "usage reads one project: PROJECT --file FILE --since DAY --until DAY",
+                "usage reads one log: PROJECT|folders/ID|organizations/ID --file FILE "
+                "--since DAY --until DAY",
                 file=sys.stderr,
             )
             return 2

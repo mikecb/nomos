@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.33 · 2026-12-04 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.34 · 2026-12-04 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -2793,3 +2793,99 @@ Short of the design, and known to be:
 - **Nothing proposes the narrower role.** `petrify generate` writes it from
   the same log; Nomos does not yet propose it as a change (6.8 The
   narrower grant).
+
+## 43. Usage through folders and groups, 2026-12-04
+
+The usage norm of 42 judged only a role held on a project by a service
+account. A role held on a folder or the organisation reaches every project
+under it, and a role granted to a group reaches its members. Both are now
+judged, and both turn on knowing the whole of what a role reaches.
+
+**Folders.**
+
+- **What is under a folder.** The GCP reader reads each folder and the
+  organisation above a project (38). Each now says what is directly in it
+  (`contains`): the projects Google still holds there, and its folders,
+  from `projects?parent=` and `folders?parent=`. This is read in the
+  folder's own scope, so a refused listing leaves `contains` unknown there.
+  A folder or project listed there that Nomos never reads is named only.
+  A walk through it is unknown, never empty. Folders and the organisation
+  also carry `folder_id` and `organization_id`.
+- **Logs of folders.** Google logs a call where it is made. Making a
+  project in a folder, or changing its policy, is in the folder's log, not
+  any project's. So `nomos collect usage` now reads the log of
+  `folders/<id>` or `organizations/<id>` as well as a project's, each its
+  own scope. Two new identity rules (`gcp-folder-by-id`,
+  `gcp-organization-by-id`) link them to the GCP reader's.
+- **The rule.** A role on a folder is judged over the folder and
+  everything under it (`contains`, ten deep). It is used where anyone it
+  grants to used a permission anywhere there. It deviates only where the
+  log of every one of those places was read. The window it speaks for is
+  the one all those logs cover, from the latest start to the earliest
+  end. Where a log is unread, it is undecided, and it says how many of how
+  many places are unread. Where the logs share no days, it is undecided
+  too.
+
+**Groups.**
+
+- **Members.** A group's members are read by the directory (Workspace,
+  37). Workspace now reads a service account in a group as the account
+  (`service_account_email`, `member_of` the group). Until now it counted
+  such an account as a member from outside.
+- **The rule.** A role granted to a group is used where any service
+  account in it, however deep, used it. People's use is not read (42).
+  A group with people in it, or members from outside the directory, is
+  undecided wherever something is left unused, since one of them may have
+  used it. Where its accounts used everything, it conforms. A group whose
+  members nobody has read is unknown.
+
+**What a walk inward knows.** Following a relationship inward (a group's
+members) was known whenever every source that had ever stated it was
+fresh. No source had stated `member_of`, so with Workspace not read, a
+group read only from a GCP policy had a known and empty membership. A
+group with no members has nothing to find leavers in, which is why no
+earlier norm noticed. `graph.follow` now also asks of each item it
+reaches inward whether a source behind it cannot see what points at it
+(`^member_of`, as GCP says of the groups its policies name). That is the
+question path questions already ask (31, 40). Only results that rested
+on that empty list change, and they become unknown.
+
+**Selecting.** A norm may now select a list of types, and a `where` value
+may be a list of the values allowed. The usage norm selects project,
+folder and organisation roles held by a service account or a group.
+
+**Tested:**
+
+- **Reading.** A folder lists its projects (one being deleted is left
+  out) and the organisation its folder; a refused listing leaves
+  `contains` unknown. A service account in a Workspace group is read as
+  the account. Usage of a folder's or the organisation's log, and targets
+  that are neither.
+- **The rule, in Rego:**
+  - on a folder: use anywhere under it counts; a log not read under it is
+    undecided; windows with no days in common are undecided;
+  - granted to a group: its accounts' use counts; people or outside
+    members in it are undecided, unless everything was used.
+- **End to end with Postgres and OPA:**
+  - a role on the organisation is unknown with only the project's log,
+    and deviates with all three, naming the two places under it;
+  - a group whose only member is a service account, through a nested
+    group, deviates and then conforms as its use grows;
+  - with Workspace's people, the group is unknown, saying how many are
+    people or outside;
+  - with no directory read, its members are unknown.
+- **The whole suite** after the change to `graph.follow`.
+
+Short of the design, and known to be:
+
+- **A folder's subtree is only as known as what Nomos reads.** Every
+  project and folder under it must be read by the GCP reader, and its log
+  read by petrify. There is no reading of a whole organisation's tree in
+  one go.
+- **Groups are known only through Workspace.** Cloud Identity groups
+  outside a Workspace account are not read. Whether Workspace's member
+  list names a service account the way the reader assumes (an email
+  ending `.gserviceaccount.com`) has not been checked against Google.
+- **Groups with people stay undecided** until people's use is read with
+  the limits 6.8 sets.
+- **Never run against a real estate or log.**
