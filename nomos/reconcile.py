@@ -226,15 +226,19 @@ def _apply_rules(store: Store, now, counts) -> set[int]:
     ).fetchall()
     groups = conn.execute(
         "SELECT k.rule, k.value, array_agg(k.item ORDER BY k.item), "
-        "  count(*) > count(DISTINCT k.g) "
+        "  count(*) > count(DISTINCT (k.g, i.scope)) "
         "FROM unnest(%s::int[], %s::text[]) AS t(rule, value) "
-        "JOIN identity_key k ON k.rule = t.rule AND k.value = t.value GROUP BY 1, 2",
+        "JOIN identity_key k ON k.rule = t.rule AND k.value = t.value "
+        "JOIN item i ON i.id = k.item GROUP BY 1, 2",
         ([r for r, _ in set(before + after)], [v for _, v in set(before + after)]),
     ).fetchall()
     for rule, value, items, doubtful in groups:
         if doubtful:
-            # One source holds this key twice. Whichever is wrong, linking on
-            # it would hide a record, so nothing is linked on it.
+            # One source holds this key twice in one scope. Whichever is
+            # wrong, linking on it would hide a record, so nothing is linked
+            # on it. The same key in two scopes of a source (an owner tag in
+            # one account, a sign-in in another) is the source naming one
+            # thing in two places, and links.
             conn.execute(
                 "INSERT INTO identity_doubt (rule, value, items, since) VALUES (%s, %s, %s, %s) "
                 "ON CONFLICT (rule, value) DO UPDATE SET items = EXCLUDED.items",

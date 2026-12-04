@@ -24,7 +24,9 @@ class Sight:
         self.store, self.now = store, now
         self.coverage = store.coverage()
         self._blind: dict[int, list[set[str]]] = {}
+        self._graphs: dict[int, list[int]] = {}  # the graph of each set in _blind
         self._inbound: dict[str, bool] = {}
+        self._stating: dict[str, set[int]] = {}
 
     def load(self, items) -> None:
         missing = [i for i in items if i not in self._blind]
@@ -32,7 +34,7 @@ class Sight:
             return
         behind = reconcile.records(self.store, missing)
         for item in missing:
-            sighted = []
+            sighted, graphs = [], []
             for _rid, graph, _key, scope, g in behind.get(item, []):
                 seen = self.coverage.get((g, scope))
                 if seen is None:
@@ -40,7 +42,8 @@ class Sight:
                 # What is declared to Nomos does not go stale by not being re-read.
                 if graph.startswith("declared/") or self.now - seen[0] <= STALE_AFTER:
                     sighted.append(set(seen[1]))
-            self._blind[item] = sighted
+                    graphs.append(g)
+            self._blind[item], self._graphs[item] = sighted, graphs
 
     def knows(self, item: int, predicate: str) -> bool:
         """Some source record behind the item was read recently by a run
@@ -49,13 +52,30 @@ class Sight:
         return any(predicate not in blind for blind in self._blind[item])
 
     def cannot_see_inbound(self, item: int, predicate: str) -> bool:
-        """Every recent source record behind the item says it cannot see what
-        points at it along this predicate: `^member_of` uncovered, for a
-        group whose members its source does not read. Then that nothing
-        points at it is not known, whatever other sources say of others."""
+        """A source behind the item says it cannot see what points at it
+        along this predicate (`^predicate` uncovered), and either it is a
+        source that states that predicate, so what it would have said is
+        missing whatever others say (an AWS account whose assignments were
+        refused), or every source behind the item says the same (a group
+        whose members nobody read; one that only names the group cannot
+        see into it, but a directory that reads it can)."""
         self.load([item])
-        sighted = self._blind[item]
-        return bool(sighted) and all(f"^{predicate}" in blind for blind in sighted)
+        blind = [g for g, b in zip(self._graphs[item], self._blind[item], strict=True)
+                 if f"^{predicate}" in b]  # fmt: skip
+        if not blind:
+            return False
+        return len(blind) == len(self._blind[item]) or bool(set(blind) & self.stating(predicate))
+
+    def stating(self, predicate: str) -> set[int]:
+        """The graphs that have ever stated this predicate."""
+        if predicate not in self._stating:
+            rows = self.store.conn.execute(
+                "SELECT ps.g FROM predicate_source ps JOIN dict_predicate dp ON dp.id = ps.p "
+                "WHERE dp.name = %s",
+                (predicate,),
+            ).fetchall()
+            self._stating[predicate] = {g for (g,) in rows}
+        return self._stating[predicate]
 
     def knows_inbound(self, predicate: str) -> bool:
         """Every source that has ever stated this predicate has been read
