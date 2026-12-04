@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.28 · 2026-12-04 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.29 · 2026-12-04 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -2250,7 +2250,7 @@ Short of the design, and known to be:
   Cloud Storage's JSON API keeps `storage/` in its path.
 - **One project, and only these.** No folders or organisation, so a role
   inherited from either is not seen: a leaver holding Owner on the
-  organisation is not found. No bucket-level grants other than public
+  organisation is not found (Fixed in 38.) No bucket-level grants other than public
   ones; no Compute, networks, logging or KMS. Azure is not started.
 - **Groups are not expanded.** A grant to a group says nothing of who is
   in it, since no Google Workspace or Cloud Identity reader exists. A
@@ -2341,3 +2341,59 @@ Short of the design, and known to be:
 - **`^verb` is new and used once.** No other reader declares it. A reader
   that names things it cannot see into, and does not say so, will make
   "no path" look known, as `active` could before 31.
+
+## 38. Roles inherited from folders and the organisation, 2026-12-04
+
+Section 36 read a project's own IAM policy and nothing above it. A role
+held on a folder or the organisation holds on every project in it, so a
+leaver who was Owner of the organisation reached every project, and every
+project said "conforms". This reads what is above.
+
+**The reader.** For each project, `projects.getAncestry` names the folders
+and the organisation it is in. Each is an `Account` (`gcp_folder`,
+`gcp_organization`) in a scope of its own (`gcp:folder:<id>`,
+`gcp:organization:<id>`), with its display name and its IAM policy read
+into grants as the project's is (`gcp_folder_role`,
+`gcp_organization_role`). Each thing `inherits_from` the one above it, and
+is `part_of` it, so that an owner found above is found for what is below.
+An ancestor is read again for every project under it.
+
+**The leaver norm** walks `^inherits_from` too: person → group … → grant
+→ organisation → folder … → project. The organisation and its folders are
+`Account`s, so they are selected and found as well, and a leaver with an
+organisation role has a finding on each project, each folder and the
+organisation, each going to its own owner.
+
+**A refused policy, said of its own resource only.** A refused IAM policy
+used to leave `on` uncovered. That made every grant from every source in
+the graph unknown, so one refused policy turned every leaver answer
+everywhere to unknown. GitHub's refused collaborator list did the same.
+Both now leave `^on` uncovered instead (37): what is granted on that
+resource is unknown, and nothing else. A refused ancestry leaves
+`inherits_from` unknown for the project.
+
+**Tested:**
+
+- **Reading:** the folder and organisation as facts, each in its own
+  scope, a grant on the organisation; a refused ancestry uncovering
+  `inherits_from`; a refused policy uncovering `^on` and not `on`.
+- **End to end:** a leaver who is Owner on the organisation and on nothing
+  below deviates on the organisation, the folder and the project, with the
+  path through them; nothing granted above conforms; a refused
+  organisation policy, and a refused ancestry, each leave the project
+  unknown.
+- **Locality:** one project's refused policy leaves it unknown and another
+  project conforming. With `on` uncovered, as before, that test fails
+  because the other project is unknown too.
+- **GitHub:** refused collaborators uncover `^on`, not `on`.
+
+Short of the design, and known to be:
+
+- **Never run against Google**, as in 36.
+- **Read again per project.** An organisation with many projects has its
+  policy read once for each. Cloud Asset Inventory would read it once.
+- **Deny policies and organisation policies are not read.** A deny policy
+  can take away what a grant gives; Nomos would still call it reachable.
+- **Many findings for one leaver.** One organisation role gives a finding
+  on every project. They are true, and each owner should know, but nothing
+  yet groups them as one cause.

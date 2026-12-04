@@ -15,7 +15,7 @@
 #       leavers:
 #         from: {class: Person, where: {active: false}}
 #         to: item
-#         along: ["member_of", "^grants_to", "on"]
+#         along: ["member_of", "^grants_to", "on", "^inherits_from"]
 #     severity: high
 #     kind: leaver_access
 package nomos.norms.people.leaver_access
