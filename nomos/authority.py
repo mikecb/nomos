@@ -18,8 +18,14 @@ estate is what an attacker wants first. A person sees:
     their norms' findings         every finding under a norm they own, and
                                   its item
 
-A Nomos owner sees everything. An agent acting for a person sees what that
-person sees, never more. A service sees nothing here: services read feeds.
+A Nomos owner sees everything, but a person's use (DESIGN 6.8). An agent
+acting for a person sees what that person sees, never more. A service sees
+nothing here: services read feeds.
+
+A person's use, and a finding that rests on it (`personal`), is read only
+by the owner of what the grant is on, the person, and an auditor: not by
+a norm's owner, and not by a Nomos owner as such. A usage profile is held
+against the grant, and only those three see it either.
 
 Findings are listed only for what a person owns, or under their norms; the
 context above is shown, not answered for. Whatever is outside is reported
@@ -55,8 +61,14 @@ class Scope:
     context: set[int] = field(default_factory=set)  # shown, not answered for
     norms: set[str] = field(default_factory=set)  # norms they own
     norm_items: set[int] = field(default_factory=set)
+    auditor: bool = False
+    held: set[int] = field(default_factory=set)  # grants to them or their accounts
+    my_usage: set[int] = field(default_factory=set)  # usage profiles of them
+    personal_items: set[int] = field(default_factory=set)  # a person's use
 
     def sees(self, item: int) -> bool:
+        if item in self.personal_items:
+            return self.auditor or item in self.mine or item in self.my_usage
         return self.everything or item == self.person or item in self.visible
 
     @property
@@ -66,8 +78,15 @@ class Scope:
     def answers_for(self, item: int) -> bool:
         return self.everything or item in self.mine
 
-    def sees_finding(self, item: int, norm: str) -> bool:
+    def sees_finding(self, item: int, norm: str, personal: bool = False) -> bool:
+        if personal:
+            return self.auditor or item in self.mine or item in self.held
         return self.everything or item in self.mine or norm in self.norms
+
+
+def personal(deviations) -> bool:
+    """Whether a finding rests on a person's use."""
+    return any(d.get("personal") for d in deviations or [])
 
 
 def _stood_in_for(store: Store, person: int) -> set[int]:
@@ -122,8 +141,6 @@ def scope(store: Store, p: auth.Principal) -> Scope:
     me = p.person
     if me is None:
         raise auth.Forbidden("signed in, but not as anyone Nomos knows")
-    if decide.holds(store, me):
-        return Scope(me, everything=True)
     people = _stood_in_for(store, me)
     owned = _owned_by(store, people)
     mine = owned | _walk(store, owned, down=True)
@@ -145,7 +162,30 @@ def scope(store: Store, p: auth.Principal) -> Scope:
             "SELECT DISTINCT item FROM finding WHERE norm = ANY(%s)", (list(norms),)
         )
     }
-    return Scope(me, mine=mine, context=context - mine, norms=norms, norm_items=norm_items)
+    theirs = people | owned
+    held = {g for gs in graph.edges(store, theirs, [GRANTS_TO], "in").values() for g in gs}
+    my_usage = {u for us in graph.edges(store, theirs, ["of"], "in").values() for u in us}
+    personal_items = {
+        r[0]
+        for r in store.conn.execute(
+            "SELECT f.s FROM fact_current f JOIN dict_predicate dp ON dp.id = f.p "
+            "JOIN dict_value dv ON dv.id = f.o AND NOT f.o_is_item "
+            "WHERE dp.name = 'personal' AND dv.v = 'true' AND f.g = %s",
+            (store.graph(reconcile.VIEW),),
+        )
+    }
+    return Scope(
+        me,
+        everything=decide.holds(store, me),
+        mine=mine,
+        context=context - mine,
+        norms=norms,
+        norm_items=norm_items,
+        auditor=decide.holds(store, me, "auditor"),
+        held=held,
+        my_usage=my_usage,
+        personal_items=personal_items,
+    )
 
 
 def item(store: Store, s: Scope, ident: str) -> int:
@@ -165,7 +205,9 @@ def finding(store: Store, s: Scope, ident: str) -> int:
         f = answers.finding_id(store, ident)
     except ValueError as e:
         raise NotFound(f"no finding {ident}") from e
-    row = store.conn.execute("SELECT item, norm FROM finding WHERE id = %s", (f,)).fetchone()
-    if not row or not s.sees_finding(*row):
+    row = store.conn.execute(
+        "SELECT item, norm, deviations FROM finding WHERE id = %s", (f,)
+    ).fetchone()
+    if not row or not s.sees_finding(row[0], row[1], personal(row[2])):
         raise NotFound(f"no finding {ident}")
     return f

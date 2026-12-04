@@ -197,6 +197,19 @@ def _who(store: Store, item: int, basis: str) -> Recipient:
     return _recipient(store, item, basis, [], graph.describe(store, [item])[item])
 
 
+def _personal(row) -> bool:
+    return any(d.get("personal") for d in row[5] or [])
+
+
+def _what_grants_are_on(store: Store, grants) -> dict[int, int]:
+    """{grant: what it is on}, for grants that are on one thing."""
+    out = {}
+    for g, targets in graph.edges(store, list(grants), ["on"], "out").items():
+        if len(set(targets)) == 1:
+            out[g] = targets[0]
+    return out
+
+
 def _due(store: Store, rows, default):
     """Everything that ought to have been said about each open finding:
     (notice, recipient or None, occasion). An occasion is said once to each
@@ -220,10 +233,21 @@ def _due(store: Store, rows, default):
         ).fetchall()
     )
     out = []
+    on = _what_grants_are_on(store, [r[4] for r in open_rows if _personal(r)])
+    theirs = recipients(store, set(on.values()))
     for row in open_rows:
         fid, item = row[0], row[4]
         to = who[item]
         notice = _notice(row)
+        if _personal(row):
+            # A person's use is read by the owner of what the grant is on
+            # (DESIGN 6.8): it goes to them alone, once. Not to a default,
+            # a norm's owner, or up a chain of owners; answers to it are
+            # not sent on.
+            owner = theirs.get(on.get(item))
+            notice.to = owner
+            out.append((notice, owner, "open"))
+            continue
         notice.to = to
         out.append((notice, to, "open"))
         said = answers.history(store, fid)

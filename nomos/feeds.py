@@ -146,7 +146,8 @@ def _findings(store: Store) -> dict[str, tuple]:
         "  f.why_resolved, i.key, i.class, i.type, n.title, n.meta, "
         "  (SELECT min(id) FROM norm WHERE name = f.norm), "
         "  (SELECT count(*) FROM norm o WHERE o.name = f.norm AND o.id <= n.id), "
-        "  (SELECT min(m.system) FROM system_member m WHERE m.view = f.item), f.norm "
+        "  (SELECT min(m.system) FROM system_member m WHERE m.view = f.item), f.norm, "
+        "  f.deviations "
         "FROM finding f JOIN item i ON i.id = f.item "
         "JOIN norm n ON n.name = f.norm AND n.version = f.norm_version ORDER BY f.id"
     ).fetchall()
@@ -157,10 +158,12 @@ def _findings(store: Store) -> dict[str, tuple]:
     rater = severity.Rater(store)
     for (
         id_, kind, state, base_severity, opened_at, why_opened, resolved_at, why_resolved,
-        item, class_, type_, title, meta, norm_id, norm_version, system, norm_name,
+        item, class_, type_, title, meta, norm_id, norm_version, system, norm_name, deviations,
     ) in rows:  # fmt: skip
         if class_ == PERSONAL:
             continue  # a person's own required item is never published (FEEDS 5)
+        if any(d.get("personal") for d in deviations or []):
+            continue  # nor what rests on a person's use (DESIGN 6.8)
         key = f"fnd_{b32(id_)}"
         sys_ident = systems.identifier(store, system) if system else None
         record = {

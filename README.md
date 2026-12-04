@@ -53,8 +53,9 @@ Building has started. What exists:
   only AWS services assume) used of their policies in an AWS account, from
   what
   [petrify](https://github.com/mikecb/petrify) wrote of the audit log: the permissions, the day each was last
-  used, and what the log cannot show. No counts, no times of day, and no
-  person's use.
+  used, and what the log cannot show. No counts and no times of day. A
+  person's use only on GCP and when asked (`--people`), and then read only
+  by the owner of what the grant is on, the person and an auditor.
 - `nomos/collect/directory.py`: people and groups from any SCIM 2.0
   directory, or a SCIM export; linked to GitHub users by login.
 - `norms/`: thirty-five norms in Rego, with tests: six each for AWS, GCP

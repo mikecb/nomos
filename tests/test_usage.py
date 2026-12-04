@@ -6,6 +6,7 @@ import pytest
 
 from nomos import reconcile, rules
 from nomos.collect import aws, gcp, usage, workspace
+from tests.test_auth import issuer  # noqa: F401
 from tests.test_aws import ACCT, APP_POLICY, trails
 from tests.test_aws import recorded as aws_recorded
 from tests.test_gcp import NORMS, SA, P
@@ -59,7 +60,7 @@ def test_the_log_is_kept_as_usage_and_no_more():
     # Data Access logs were not said to be on: no permission can be called unused.
     assert window == {
         "on": [f"gcp:project:{P}"], "window_from": ["2026-11-01"], "window_to": ["2026-11-30"],
-        "unrecorded": ["*"], "coverage": ["declared"]}  # fmt: skip
+        "unrecorded": ["*"], "coverage": ["declared"], "people_read": [False]}  # fmt: skip
     assert said(r, f"gcp:project:{P}") == {"project_id": [P]}
     assert said(r, f"gcp:service_account:{SA}") == {"service_account_email": [SA]}
     profile = said(r, f"usage:gcp:{P}:{SA}")
@@ -429,3 +430,72 @@ def test_a_grant_nothing_of_was_used_is_proposed_for_removal():
     n |= {"keep": ["a.b.get"]}
     (p,) = narrow.proposals("nomos.norms.usage.unused_permissions", [{"narrower": n}])
     assert p["write_with"].endswith("once for each account in the group")
+
+
+def test_a_persons_use_is_read_only_where_asked_and_kept_narrow():
+    r = usage.read(behaviour(), P, SINCE, UNTIL, people=True)
+    assert (r.people_read, r.people) == (1, 0)
+    assert said(r, f"usage:gcp:{P}")["people_read"] == [True]
+    # What was used and the day it last was: no resources, nothing refused.
+    assert said(r, f"usage:gcp:{P}:ana@example.org") == {
+        "of": ["gcp:person:ana@example.org"], "on": [f"gcp:project:{P}"],
+        "personal": [True], "used": ["resourcemanager.projects.delete"]}  # fmt: skip
+    # Not on AWS: CloudTrail names the role a person assumed, not them.
+    aws_doc = cloudtrail()
+    assert said(usage.read(aws_doc, ACCT, SINCE, UNTIL, people=True), f"usage:aws:{ACCT}")[
+        "people_read"
+    ] == [False]
+
+
+def test_a_persons_use_is_read_by_the_owner_the_person_and_audit(store, opa, issuer):  # noqa: F811
+    from nomos import authority, feeds, route, tools
+    from tests.test_auth import principal
+
+    rules.adopt(store, rules.load_norms(NORMS / "usage", opa), "ana")
+    # dana owns the project; ana is its owner in IAM, and used nothing of it.
+    labelled = {f"cloudresourcemanager/v3/projects/{P}": {"labels": {"owner": "dana"}}}
+    fetch = gcp.dict_fetch(project_recorded(**ROLES, **labelled))
+    gcp.collect(store, fetch, P, owner_domain="example.org")
+    doc = behaviour()
+    doc["subjects"][1]["allowed"] = []
+    usage.collect(store, doc, P, SINCE, UNTIL, ["data-access"], people=True)
+    reconcile.reconcile(store)
+    rules.evaluate(store, opa)
+    ((fid, item, deviations),) = [
+        r
+        for r in store.conn.execute("SELECT id, item, deviations FROM finding")
+        if authority.personal(r[2]) and r[2][0]["reason"].startswith("user:Ana@")
+    ]
+    assert deviations[0]["reason"].startswith("user:Ana@Example.org used 0 of the 1")
+
+    def scope(name):
+        return authority.scope(store, principal(store, issuer, email=f"{name}@example.org"))
+
+    bo = principal(store, issuer, email="bo@example.org").person
+    cy = principal(store, issuer, email="cy@example.org").person
+    now = store.clock()
+    store.conn.execute("INSERT INTO role VALUES (%s, 'nomos_owner', %s)", (bo, now))
+    store.conn.execute("INSERT INTO role VALUES (%s, 'auditor', %s)", (cy, now))
+    (profile,) = [
+        r[0]
+        for r in store.conn.execute(
+            "SELECT id FROM item WHERE type = 'gcp_personal_usage' AND g = %s",
+            (store.graph(reconcile.VIEW),),
+        )
+    ]
+    for name, sees in (("dana", True), ("ana", True), ("cy", True), ("bo", False)):
+        s = scope(name)
+        assert s.sees_finding(item, "nomos.norms.usage.unused_permissions", True) is sees, name
+        assert s.sees(profile) is sees, name
+    # A Nomos owner sees everything else, and is told the finding is not there.
+    assert scope("bo").everything
+    p = principal(store, issuer, email="bo@example.org")
+    with pytest.raises(tools.ToolError):
+        tools.call(store, p, "get_finding", {"finding": f"fnd_{feeds.b32(fid)}"})
+    listed = tools.call(store, p, "list_findings", {"state": "all"})["findings"]
+    assert f"fnd_{feeds.b32(fid)}" not in [f["id"] for f in listed]
+    # Never in a feed; sent to the owner of what the grant is on, and no one else.
+    assert f"fnd_{feeds.b32(fid)}" not in feeds._findings(store)
+    plan = route.route(store, route.Printed(), dry_run=True)["plan"]
+    (sent,) = [(e, n.to) for e, n, *_ in plan if n.finding == fid]
+    assert sent[0] == "sent" and sent[1].label.endswith("dana@example.org")

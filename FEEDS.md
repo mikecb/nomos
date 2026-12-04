@@ -366,7 +366,9 @@ One record per finding, at every change of state.
 `resolved_by` is one of `world_changed`,
 `norm_changed`, `remediated` or `identity_changed`.
 
-Findings about a person's own required items are not published.
+Findings about a person's own required items are not published, nor are
+findings that rest on a person's use of a grant (DESIGN 6.8): those are
+read only by the owner of what the grant is on, the person and audit.
 
 **OCSF.** The same findings are exported as OCSF 1.4.0 Compliance Finding
 events (class 2003), one per finding in its current state, at

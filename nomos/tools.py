@@ -202,7 +202,7 @@ def _system_ids(store: Store, items) -> dict[int, list[str]]:
 
 @tool("whoami", "Read", "The caller: who they are, what they own, their roles and limits.")
 def whoami(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
-    roles = ["nomos_owner"] if s.everything else []
+    roles = (["nomos_owner"] if s.everything else []) + (["auditor"] if s.auditor else [])
     owned = (
         "everything"
         if s.everything
@@ -329,7 +329,7 @@ def search_items(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
         q += "AND i.id = ANY(%s) "
         params.append(list(s.visible | {s.person}))
     q += "ORDER BY i.id"
-    ids = [r[0] for r in store.conn.execute(q, params)]
+    ids = [r[0] for r in store.conn.execute(q, params) if s.sees(r[0])]
     who = graph.describe(store, ids)
     text = (args.get("text") or "").lower()
     hits = [i for i in ids if text in who[i]["label"].lower() or text in who[i]["key"].lower()]
@@ -393,7 +393,11 @@ def get_item(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
     out["owned_by_caller"] = s.answers_for(i)
     rows = _finding_rows(store, "f.state = 'open' AND f.item = %s", (i,))
     out["open_findings"] = [
-        f["id"] for f in _findings(store, [r for r in rows if s.sees_finding(i, r["norm"])])
+        f["id"]
+        for f in _findings(
+            store,
+            [r for r in rows if s.sees_finding(i, r["norm"], authority.personal(r["deviations"]))],
+        )
     ]
     return out
 
@@ -505,6 +509,10 @@ def reach(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
         stop = np.ones(proj.n, dtype=bool)
         seen = np.asarray([x for x in s.visible | {s.person, i} if x < proj.n], dtype=np.int64)
         stop[seen] = False
+    hidden = [x for x in s.personal_items if x < proj.n and not s.sees(x)]
+    if hidden:
+        stop = np.zeros(proj.n, dtype=bool) if stop is None else stop
+        stop[np.asarray(hidden, dtype=np.int64)] = True
     got, visited, stopped = proj.paths(i, steps, goals, mask, int(args.get("max_depth") or 8), stop)
     gaps = rules.path_gaps(store, sight, steps, visited.tolist(), unsure)
 
@@ -606,7 +614,11 @@ def list_findings(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict
     if not s.everything:
         where.append("(f.item = ANY(%s) OR f.norm = ANY(%s))")
         params += [list(s.mine), list(s.norms)]
-    rows = _finding_rows(store, " AND ".join(where), tuple(params))
+    rows = [
+        r
+        for r in _finding_rows(store, " AND ".join(where), tuple(params))
+        if s.sees_finding(r["item"], r["norm"], authority.personal(r["deviations"]))
+    ]
     if args.get("severity"):
         rows = [r for r in rows if r["severity"] == args["severity"]]
     start = int(args["cursor"]) if args.get("cursor") else 0
