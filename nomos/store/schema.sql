@@ -273,6 +273,9 @@ INSERT INTO identity_rule (name, class, rank, keys) VALUES
     ('team-by-entra-id', 'Team', 5, '{entra_object_id}'),
     -- An AWS account as its own reader sees it, and as Identity Center does.
     ('aws-account-by-id', 'Account', 5, '{account_id}'),
+    -- An IAM role, as AWS's reader and as usage read from CloudTrail name
+    -- it: `<account>/<name>`.
+    ('aws-role-by-name', 'Account', 5, '{iam_role}'),
     -- A GCP project, and a service account, as GCP's reader sees them and
     -- as usage read from audit logs names them.
     ('gcp-project-by-id', 'Account', 5, '{project_id}'),

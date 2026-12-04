@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 
@@ -24,6 +25,47 @@ TLS_ONLY = {
 NO_BLOCK = {"Error": {"Code": "NoSuchPublicAccessBlockConfiguration"}}
 ON = {"PublicAccessBlockConfiguration": dict.fromkeys(
     ["BlockPublicAcls", "IgnorePublicAcls", "BlockPublicPolicy", "RestrictPublicBuckets"], True)}  # fmt: skip
+
+
+APP_POLICY = f"arn:aws:iam::{ACCT}:policy/app-policy"
+
+
+def trust(**principal):
+    return {"Version": "2012-10-17", "Statement": [
+        {"Effect": "Allow", "Principal": principal, "Action": "sts:AssumeRole"}]}  # fmt: skip
+
+
+def role(name, path="/", **principal):
+    return {"RoleName": name, "Path": path, "Arn": f"arn:aws:iam::{ACCT}:role{path}{name}",
+            "AssumeRolePolicyDocument": trust(**principal)}  # fmt: skip
+
+
+def roles():
+    """app, a workload's role (EC2 assumes it), with a managed policy and an
+    inline one; admin, which people in the account may assume; and a role
+    AWS made for itself."""
+    return {
+        "iam:ListRoles": {"Roles": [
+            role("app", "/service-role/", Service="ec2.amazonaws.com"),
+            role("admin", AWS=f"arn:aws:iam::{ACCT}:root"),
+            role("AWSServiceRoleForSupport", "/aws-service-role/support.amazonaws.com/",
+                 Service="support.amazonaws.com")]},
+        "iam:ListAttachedRolePolicies RoleName=app": {"AttachedPolicies": [
+            {"PolicyName": "app-policy", "PolicyArn": APP_POLICY}]},
+        "iam:ListRolePolicies RoleName=app": {"PolicyNames": ["queue"]},
+        "iam:GetRolePolicy PolicyName=queue RoleName=app": {"PolicyDocument": quote(json.dumps(
+            {"Statement": {"Effect": "Allow", "Action": "sqs:SendMessage", "Resource": "*"}}))},
+        "iam:ListAttachedRolePolicies RoleName=admin": {"AttachedPolicies": []},
+        "iam:ListRolePolicies RoleName=admin": {"PolicyNames": []},
+        "iam:ListAttachedRolePolicies RoleName=AWSServiceRoleForSupport": {"AttachedPolicies": []},
+        "iam:ListRolePolicies RoleName=AWSServiceRoleForSupport": {"PolicyNames": []},
+        f"iam:GetPolicy PolicyArn={APP_POLICY}": {"Policy": {
+            "PolicyName": "app-policy", "DefaultVersionId": "v2"}},
+        f"iam:GetPolicyVersion PolicyArn={APP_POLICY} VersionId=v2": {"PolicyVersion": {"Document": {
+            "Statement": [
+                {"Effect": "Allow", "Action": ["s3:GetBucketTagging", "ec2:Describe*"], "Resource": "*"},
+                {"Effect": "Deny", "Action": "iam:*", "Resource": "*"}]}}},
+    }  # fmt: skip
 
 
 def recorded(**over):
@@ -63,13 +105,14 @@ def recorded(**over):
         "s3:GetPublicAccessBlock Bucket=public": NO_BLOCK,
         "s3:GetBucketPolicy Bucket=logs": {"Policy": json.dumps(TLS_ONLY)},
         "s3:GetBucketPolicy Bucket=public": {"Error": {"Code": "NoSuchBucketPolicy"}},
+        **roles(),
     }  # fmt: skip
     out.update(over)
     return {k: v for k, v in out.items() if v is not None}
 
 
 def readings(**over):
-    settings, iam, s3 = aws.read_account(aws.dict_fetch(recorded(**over)))
+    settings, iam, s3, *_ = aws.read_account(aws.dict_fetch(recorded(**over)))
     return settings, iam, s3
 
 
@@ -194,7 +237,7 @@ def test_a_refused_read_is_unknown_and_keeps_what_was_known(store, opa):  # noqa
 def test_responses_recorded_to_a_file(tmp_path):
     path = tmp_path / "account.json"
     path.write_text(json.dumps(recorded()))
-    settings, iam, s3 = aws.read_account(aws.file_fetch(str(path)))
+    settings, iam, s3, *_ = aws.read_account(aws.file_fetch(str(path)))
     assert (iam.users, s3.buckets) == (3, 2) and said(settings, KEY)["root_mfa"] == [False]
 
 
@@ -277,7 +320,7 @@ def test_a_refused_tag_read_leaves_the_owner_unknown():
 
 
 def test_another_tag_name_can_be_read():
-    _, iam, _ = aws.read_account(aws.dict_fetch(recorded(**{"iam:ListUserTags UserName=cy": {"Tags": [
+    _, iam, *_ = aws.read_account(aws.dict_fetch(recorded(**{"iam:ListUserTags UserName=cy": {"Tags": [
         {"Key": "Contact", "Value": "cy@example.org"}]}})), owner_tag="contact")  # fmt: skip
     assert said(iam, f"aws:iam_user:{ACCT}:cy")["owner_tag"] == ["cy@example.org"]
     assert "owner_tag" not in said(iam, f"aws:iam_user:{ACCT}:ana")
@@ -311,3 +354,53 @@ def test_a_tagged_bucket_goes_to_the_directory_person(store, tmp_path, opa):  # 
     owned = {k: r for n, k, r, _ in rules.results(store) if n == "nomos.norms.inventory.owned"}
     assert owned["aws:s3_bucket:logs"] == "conforms"
     assert owned["aws:s3_bucket:public"] == "deviates"
+
+
+def test_roles_and_what_their_policies_allow():
+    *_, policy = aws.read_account(aws.dict_fetch(recorded()))
+    _, iam, _ = readings()
+    assert iam.roles == 3
+    app = said(iam, f"aws:iam_role:{ACCT}:app")
+    assert app["iam_role"] == [f"{ACCT}/app"] and app["workload"] == [True]
+    assert app["trusted"] == ["Service:ec2.amazonaws.com"]
+    # People may assume admin; AWS's own role is not a workload's.
+    assert said(iam, f"aws:iam_role:{ACCT}:admin")["workload"] == [False]
+    support = said(iam, f"aws:iam_role:{ACCT}:AWSServiceRoleForSupport")
+    assert support["workload"] == [False] and support["service_linked"] == [True]
+    grant = said(iam, f"aws:role_policy:{ACCT}:app:{APP_POLICY}")
+    assert grant == {"policy": ["app-policy"], "grants_to": [f"aws:iam_role:{ACCT}:app"],
+                     "on": [KEY], "member_type": ["workload_role"],
+                     "defined_by": [f"aws:policy:{APP_POLICY}"]}  # fmt: skip
+    # A managed policy is read in a scope of its own; a Deny is not read.
+    assert policy.scope == f"aws:policy:{APP_POLICY}"
+    assert said(policy, f"aws:policy:{APP_POLICY}") == {
+        "policy_name": ["app-policy"], "allows": ["ec2:Describe*", "s3:GetBucketTagging"],
+        "allows_except": [False]}  # fmt: skip
+    # An inline policy, URL-encoded as the API gives it.
+    inline = said(iam, f"aws:inline_policy:{ACCT}:app:queue")
+    assert inline["allows"] == ["sqs:SendMessage"]
+
+
+def test_a_refused_policy_is_unknown():
+    *_, policy = aws.read_account(
+        aws.dict_fetch(recorded(**{f"iam:GetPolicy PolicyArn={APP_POLICY}": None}))
+    )
+    assert "allows" in policy.uncovered and not said(policy, f"aws:policy:{APP_POLICY}")
+    _, iam, _ = readings(**{"iam:ListRoles": {"Error": {"Code": "AccessDenied"}}})
+    assert {"workload", "grants_to", "allows"} <= iam.uncovered
+
+
+@pytest.mark.parametrize(
+    "statement, who",
+    [
+        ({"Principal": {"Service": ["lambda.amazonaws.com", "edgelambda.amazonaws.com"]}},
+         ["Service:edgelambda.amazonaws.com", "Service:lambda.amazonaws.com"]),
+        ({"Principal": "*"}, ["AWS:*"]),
+        ({"Principal": {"Federated": "arn:aws:iam::1:oidc-provider/x"}},
+         ["Federated:arn:aws:iam::1:oidc-provider/x"]),
+        ({"Principal": {"AWS": "arn:aws:iam::1:root"}, "Effect": "Deny"}, []),
+    ],
+)  # fmt: skip
+def test_who_may_assume_a_role(statement, who):
+    doc = {"Statement": [{"Effect": "Allow", "Action": "sts:AssumeRole"} | statement]}
+    assert aws.trusted(doc) == who

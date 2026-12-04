@@ -6,54 +6,70 @@ did as data (`petrify show --json`): each permission used and refused, on
 what, how often and when first and last. Only that summary reaches Nomos,
 and this keeps less of it:
 
-    the window      for the project, folder or organisation whose log was
-                    read, the days it covers,
-                    and what that log cannot show: the permissions each of
-                    petrify's limits hides, as globs (`unrecorded`), unless
-                    the person reading says the log was set up to record
-                    them (`recorded`). A limit that cannot say which
-                    permissions it hides hides them all (`*`).
-    profiles        for each service account that acted, a usage profile
-                    `of` it, `on` what the log is of: the permissions it used, the
-                    day each was last used (`last_used`, [permission, day]),
-                    the resources each was used on (`used_on`, [permission,
-                    resource]), and what it was refused (`refused`), kept
-                    apart, since a refusal is not use.
+    the window      for the project, folder, organisation or account whose
+                    log was read, the days it covers, and what that log
+                    cannot show: the permissions each of petrify's limits
+                    hides, as globs (`unrecorded`), unless the person
+                    reading says the log was set up to record them
+                    (`recorded`). A limit that cannot say which permissions
+                    it hides hides them all (`*`).
+    profiles        for each service account or workload role that acted,
+                    a usage profile `of` it, `on` what the log is of: the
+                    permissions it used, the day each was last used
+                    (`last_used`, [permission, day]), the resources each was
+                    used on (`used_on`, [permission, resource]), and what it
+                    was refused (`refused`), kept apart, since a refusal is
+                    not use.
 
 Counts, times of day, and everything else petrify says are dropped before
 anything is written. People's use is not read: DESIGN 6.8 admits it only
 where it is read by the grant's owner, the person and audit, and Nomos does
 not limit reading so yet. They are counted and left out, as is anyone the
-log names who is not a service account.
+log names who is not known not to be a person.
 
-A file is the log of one project, folder or organisation over one window,
-as the person reading says. Google keeps audit log entries where the call
-was made: a project's calls in the project's log, and calls on a folder
-itself (making a project in it, changing its policy) in the folder's. And
-petrify does not say which project a resource is in (a bucket's name does
-not). Each is one scope, `usage:gcp:<project>`, `usage:gcp:folders/<id>` or
-`usage:gcp:organizations/<id>`, read whole: a later file for it replaces
-what an earlier one said, and the profiles of accounts that did not act in
-it close. The two clocks keep what was used in an earlier window.
+On GCP that is a service account. On AWS it is a workload's role: one its
+trust policy lets only AWS services assume, as the AWS reader found it
+(`workload`, nomos/collect/aws.py). A role may be assumed by anyone it
+trusts, and CloudTrail names the role, not who assumed it, so any other
+role, an IAM user and the root user are counted and left out. The AWS
+reader must have read the account first; a role it has not described is
+not read.
+
+A file is the log of one GCP project, folder or organisation, or one AWS
+account, over one window, as the person reading says. Google keeps audit
+log entries where the call was made: a project's calls in the project's
+log, and calls on a folder itself (making a project in it, changing its
+policy) in the folder's. And petrify does not say which project a resource
+is in (a bucket's name does not). Each is one scope,
+`usage:gcp:<project>`, `usage:gcp:folders/<id>`,
+`usage:gcp:organizations/<id>` or `usage:aws:<account>`, read whole: a
+later file for it replaces what an earlier one said, and the profiles of
+those who did not act in it close. The two clocks keep what was used in
+an earlier window.
 
 It asserts into `observed/usage`. What the log is of carries its
-`project_id`, `folder_id` or `organization_id`, and each account its
-`service_account_email`, by which the identity rules link them to GCP's
-reader's (schema.sql), so a grant's norm finds the usage of whom it grants
-to, on what it grants on. Only Google Cloud's usage is read so far.
+`project_id`, `folder_id`, `organization_id` or `account_id`, each service
+account its `service_account_email`, and each role its `iam_role`
+(`<account>/<name>`), by which the identity rules link them to the
+readers' own (schema.sql), so a grant's norm finds the usage of whom it
+grants to, on what it grants on.
 """
 
 from __future__ import annotations
 
+import json
+import re
 from dataclasses import dataclass, field
 from datetime import date, datetime
 
 from nomos.collect import lit
+from nomos.collect.aws import GRAPH as aws_graph
 from nomos.store import Assertion, RunStats, Store
 
 GRAPH = "observed/usage"
 SHAPE = 1  # the version of petrify's saved behaviour this reads
-PROVIDERS = {"gcp"}
+PROVIDERS = {"gcp", "aws"}
+_ROLE = re.compile(r"^arn:[^:]+:iam::(\d{12}):role/(?:.*/)?([^/]+)$")
 
 
 class Unreadable(ValueError):
@@ -68,6 +84,7 @@ class Reading:
     accounts: int = 0
     people: int = 0
     others: int = 0
+    not_workloads: int = 0
     unrecorded: list[str] = field(default_factory=list)
 
 
@@ -83,9 +100,14 @@ def limits_of(doc: dict) -> dict[str, list[str] | None]:
     return {limit["id"]: limit.get("permissions") for limit in doc.get("limits", [])}
 
 
-def node(target: str) -> tuple[str, str, str, str]:
+def node(target: str, provider: str = "gcp") -> tuple[str, str, str, str]:
     """(key, type, identifying predicate, ID) of what a log is of: a project
-    ID, `folders/<id>` or `organizations/<id>`, as GCP's reader keys them."""
+    ID, `folders/<id>` or `organizations/<id>`, as GCP's reader keys them,
+    or an AWS account's ID, as AWS's does."""
+    if provider == "aws":
+        if len(target) == 12 and target.isdigit():
+            return f"aws:account:{target}", "aws_account", "account_id", target
+        raise Unreadable(f"not an AWS account ID: {target}")
     kind, _, ident = target.partition("/")
     if kind in ("folders", "organizations") and ident.isdigit():
         single = kind.removesuffix("s")
@@ -95,15 +117,46 @@ def node(target: str) -> tuple[str, str, str, str]:
     raise Unreadable(f"not a project ID, folders/ID or organizations/ID: {target}")
 
 
-def read(doc: dict, target: str, since: date, until: date, recorded: list[str] = ()) -> Reading:
-    """The window and the profiles of the log of one project, folder or
-    organisation."""
+def principal(subject: str, provider: str, workloads: set[str]):
+    """(key, type, identifying predicate, ID) of a principal whose use is
+    read, or why it is not: "person", "not a workload", or "other"."""
+    if provider == "gcp":
+        subject = subject.lower()
+        if subject.endswith(".gserviceaccount.com"):
+            return (
+                f"gcp:service_account:{subject}",
+                "gcp_service_account",
+                "service_account_email",
+                subject,
+            )
+        return "person" if "@" in subject else "other"
+    role = _ROLE.match(subject)
+    if not role:
+        return "not a workload"
+    ref = f"{role[1]}/{role[2]}"
+    if ref not in workloads:
+        return "not a workload"
+    return f"aws:iam_role:{role[1]}:{role[2]}", "aws_iam_role", "iam_role", ref
+
+
+def read(
+    doc: dict,
+    target: str,
+    since: date,
+    until: date,
+    recorded: list[str] = (),
+    workloads: set[str] = frozenset(),
+) -> Reading:
+    """The window and the profiles of the log of one project, folder,
+    organisation or AWS account. `workloads` are the AWS roles, as
+    `<account>/<name>`, known to be workloads' (none, for GCP)."""
     if doc.get("petrify") != "behavior":
         raise Unreadable('not petrify\'s saved behaviour (no "petrify": "behavior")')
     if not isinstance(doc.get("version"), int) or doc["version"] > SHAPE:
         raise Unreadable(f"saved behaviour of version {doc.get('version')}; this reads {SHAPE}")
     if doc.get("provider") not in PROVIDERS:
-        raise Unreadable(f"usage of {doc.get('provider')} is not read yet; only Google Cloud's is")
+        raise Unreadable(f"usage of {doc.get('provider')} is not read yet; only GCP's and AWS's is")
+    provider = doc["provider"]
     if since > until:
         raise Unreadable(f"the window ends ({until}) before it starts ({since})")
     first, last = _day(doc.get("first")), _day(doc.get("last"))
@@ -119,8 +172,8 @@ def read(doc: dict, target: str, since: date, until: date, recorded: list[str] =
             f"it has {', '.join(sorted(limits)) or 'none'}"
         )
 
-    pkey, ptype, pred, ident = node(target)
-    scope = f"usage:gcp:{target}"
+    pkey, ptype, pred, ident = node(target, provider)
+    scope = f"usage:{provider}:{target}"
     r = Reading(scope)
 
     def say(subject, cls, typ, pred, value, is_item=False):
@@ -129,9 +182,10 @@ def read(doc: dict, target: str, since: date, until: date, recorded: list[str] =
 
     say(pkey, "Account", ptype, pred, ident)
     window = scope
-    say(window, "UsageWindow", "gcp_usage_window", "on", pkey, True)
-    say(window, "UsageWindow", "gcp_usage_window", "window_from", since.isoformat())
-    say(window, "UsageWindow", "gcp_usage_window", "window_to", until.isoformat())
+    wtype, utype = f"{provider}_usage_window", f"{provider}_usage"
+    say(window, "UsageWindow", wtype, "on", pkey, True)
+    say(window, "UsageWindow", wtype, "window_from", since.isoformat())
+    say(window, "UsageWindow", wtype, "window_to", until.isoformat())
     hidden = set()
     for lid, permissions in limits.items():
         if lid in recorded:
@@ -139,23 +193,26 @@ def read(doc: dict, target: str, since: date, until: date, recorded: list[str] =
         hidden.update(["*"] if permissions is None else permissions)
     r.unrecorded = sorted(hidden)
     for glob in r.unrecorded:
-        say(window, "UsageWindow", "gcp_usage_window", "unrecorded", glob)
+        say(window, "UsageWindow", wtype, "unrecorded", glob)
 
     for entry in doc.get("subjects", []):
-        subject = str(entry.get("subject", "")).lower()
-        if not subject.endswith(".gserviceaccount.com"):
-            if "@" in subject:
-                r.people += 1
-            else:
-                r.others += 1
+        who = principal(str(entry.get("subject", "")), provider, workloads)
+        if who == "person":
+            r.people += 1
+            continue
+        if who == "not a workload":
+            r.not_workloads += 1
+            continue
+        if who == "other":
+            r.others += 1
             continue
         r.accounts += 1
-        akey = f"gcp:service_account:{subject}"
-        say(akey, "Account", "gcp_service_account", "service_account_email", subject)
-        profile = f"{scope}:{subject}"
+        akey, atype, apred, aid = who
+        say(akey, "Account", atype, apred, aid)
+        profile = f"{scope}:{aid}"
 
         def p(pred, value, is_item=False, profile=profile):
-            say(profile, "Usage", "gcp_usage", pred, value, is_item)
+            say(profile, "Usage", utype, pred, value, is_item)
 
         p("of", akey, True)
         p("on", pkey, True)
@@ -174,9 +231,28 @@ def read(doc: dict, target: str, since: date, until: date, recorded: list[str] =
     return r
 
 
+def workloads_of(store: Store, doc: dict) -> set[str]:
+    """The roles named in an AWS log that AWS's reader found to be
+    workloads', as `<account>/<name>`: read from the store, so the account
+    must have been read first. A role it has not read is not known to be a
+    workload's, and its use is not read."""
+    if doc.get("provider") != "aws":
+        return set()
+    accounts = {
+        m[1] for e in doc.get("subjects", []) if (m := _ROLE.match(str(e.get("subject", ""))))
+    }
+    out = set()
+    for account in accounts:
+        for held in store.scope_facts(aws_graph, f"aws:account:{account}/iam").values():
+            said = {(f.predicate, f.o) for f in held if not f.o_is_item}
+            if ("workload", lit(True)) in said:
+                out.update(json.loads(o) for pred, o in said if pred == "iam_role")
+    return out
+
+
 def collect(
     store: Store, doc: dict, target: str, since: date, until: date, recorded: list[str] = ()
 ) -> tuple[RunStats, Reading]:
-    reading = read(doc, target, since, until, recorded)
+    reading = read(doc, target, since, until, recorded, workloads_of(store, doc))
     stats = store.collect(GRAPH, [reading.scope], reading.assertions, uncovered=reading.uncovered)
     return stats, reading
