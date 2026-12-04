@@ -223,6 +223,12 @@ def _main(argv: list[str] | None = None) -> int:
     ro.add_argument("--default", nargs=2, metavar=("GRAPH", "KEY"), help="who gets the unowned")
     ro.add_argument("--dry-run", action="store_true", help="say what would be sent; send nothing")
     sub.add_parser("routing", help="where each routed finding went")
+    ac = sub.add_parser(
+        "actuate", help="the actuator: verify what it applied, then apply approved remediations"
+    )
+    ac.add_argument("--aws-profile", help="the AWS profile of the actions' write identity")
+    ac.add_argument("--aws-file", help="instead, a file standing in for AWS, for trying it out")
+    sub.add_parser("remediations", help="every remediation, its state and its change record")
     ex = sub.add_parser("export", help="control results as OSCAL, or findings as OCSF")
     ex.add_argument("format", choices=["oscal", "ocsf"])
     ex.add_argument("--as-of", help="a recorded time, ISO 8601")
@@ -798,6 +804,29 @@ def _main(argv: list[str] | None = None) -> int:
             print(f"would {event:6} [{notice.severity}] {notice.title} on {notice.item} -> {to}")
         for what, n in counts.items():
             print(f"{what:10} {n}")
+    elif args.cmd == "actuate":
+        from nomos import actuate
+        from nomos.collect import aws
+
+        writers = {}
+        if args.aws_profile:
+            writers["aws"] = aws.boto3_fetch(args.aws_profile)
+        elif args.aws_file:
+            writers["aws"] = aws.file_fetch(args.aws_file)
+        counts = actuate.run(store, writers)
+        if not writers:
+            print("no write identity given: verifying only; nothing is applied or undone")
+        for what, n in sorted(counts.items()):
+            print(f"{what:16} {n}")
+    elif args.cmd == "remediations":
+        from nomos import actuate
+
+        for (rid,) in store.conn.execute("SELECT id FROM remediation ORDER BY id").fetchall():
+            r = actuate.get(store, rid)
+            last = r["steps"][-1]
+            why = last["detail"].get("why") or last["detail"].get("waiting") or ""
+            print(f"#{rid} {r['state']:10} {r['action']} on {r['item_key']} "
+                  f"({r['change_ref'] or 'no change record'}) {why}".rstrip())  # fmt: skip
     elif args.cmd == "routing":
         for r in route.routing(store):
             print(

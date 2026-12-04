@@ -210,6 +210,9 @@ def authenticate(store: Store, verifier: Verifier, header: str | None) -> Princi
 # themselves and recently, commits them.
 HUMAN_ONLY = {
     "approve_waiver",
+    "approve_remediation",
+    "enable_action",
+    "lift_stop",
     "adopt_norms",
     "retire_norm",
     "set_norm_owner",

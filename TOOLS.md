@@ -5,13 +5,17 @@ Status: draft v0.3 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md),
 
 The tool interface is how every agent, a person's or the platform's, works
 with Nomos. It is served over the Model Context Protocol. There are 60
-tools, each named for a task someone actually has. Eighteen are built
-(STACK 25, 27, 32, 52): `whoami`, `list_my_actions`, `search_items`, `get_item`,
+tools, each named for a task someone actually has. Twenty-five are built
+(STACK 25, 27, 32, 52, 54): `whoami`, `list_my_actions`, `search_items`, `get_item`,
 `reach`, `what_if`,
 `list_systems`, `list_findings`, `get_finding`, `acknowledge_finding`,
 `request_waiver`, `dispute_norm`, `decide_waiver`, `confirm_system`,
-`list_bindings`, `get_control_result`, `propose_binding`, and
-`decide_proposal` (for bindings, the only proposals so far).
+`list_bindings`, `get_control_result`, `propose_binding`,
+`decide_proposal` (for bindings, the only proposals so far), and for
+remediation `list_actions`, `plan_remediation`, `request_remediation`,
+`approve_remediation`, `get_remediation` and `suspend_actions`, with
+`enable_action` standing in for `draft_action_enablement` until there is a
+web view to commit drafts in.
 
 ## 1. Conventions
 

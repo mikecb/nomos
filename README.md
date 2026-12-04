@@ -106,8 +106,13 @@ Building has started. What exists:
 - `nomos/teams.py`: who answers for a team, so that what a team owns
   reaches a person.
 - `nomos/authority.py`, `nomos/tools.py`, `nomos/mcp.py`: what each person
-  may see, and eighteen of the tools of TOOLS.md over MCP, limited by it,
+  may see, and twenty-five of the tools of TOOLS.md over MCP, limited by it,
   `reach` and `what_if` among them.
+- `nomos/actuate.py`: the actuator. Actions enabled by Nomos's owners,
+  each remediation approved by the item's owner, a change record before
+  acting, a fresh read before changing anything, verification only by a
+  collector, undo when that does not come, and a stop switch. One action
+  so far: blocking public access to an S3 bucket.
 - `nomos/collect/pallas.py`, `nomos/controls.py`: Pallas's three feeds, as
   Pallas specifies them (expected controls, acknowledgements, criticality
   tiers); the controls Pallas expects of each system, bindings from sub-controls to norms, and a result
@@ -122,9 +127,9 @@ Runs at full design size are written up in STACK 13, with the raw results
 in `docs/loadtest/`. The slice from GitHub to findings is STACK 15, with
 what it leaves out; the reconciler is STACK 16, ownership and systems STACK 17,
 the feeds STACK 18, routing STACK 19,
-answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24, reads and tools STACK 25, control results STACK 26, severity STACK 27, Pallas's feeds STACK 28, access against acknowledgements STACK 29, OSCAL and OCSF exports STACK 30, IAM's account of use STACK 49, Google's STACK 50, last sign-in STACK 51, what-if STACK 52, Kubernetes STACK 53.
+answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24, reads and tools STACK 25, control results STACK 26, severity STACK 27, Pallas's feeds STACK 28, access against acknowledgements STACK 29, OSCAL and OCSF exports STACK 30, IAM's account of use STACK 49, Google's STACK 50, last sign-in STACK 51, what-if STACK 52, Kubernetes STACK 53, the actuator STACK 54.
 
-Not yet: the other collectors, most of the tools, agents, the actuator.
+Not yet: the other collectors, most of the tools, agents, automatic remediation.
 
 ## Running it
 
