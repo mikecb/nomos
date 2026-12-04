@@ -19,7 +19,11 @@ need, and no more:
                     `inherits_from` the next, and their IAM policies, read
                     as the project's is: a role held on a folder holds on
                     every project in it. Each is a scope of its own, read
-                    again by every project under it.
+                    again by every project under it, and says what is
+                    directly in it (`contains`, projects and folders), so
+                    that how far a role held on it reaches is known. A
+                    folder or project listed there and never read itself
+                    is named only, and what lies in or under it unknown.
     roles           the permissions of each role a policy grants, read from
                     IAM (`roles/...`, or a custom role's own name), each in
                     a scope of its own, `gcp:role:<name>`; each grant is
@@ -305,6 +309,23 @@ def read_project(
         say(child_out, child, child_cls, child_typ, "inherits_from", akey, is_item=True)
         say(child_out, child, child_cls, child_typ, "part_of", akey, is_item=True)
         say(out, akey, "Account", typ, "resource_id", r["id"])
+        # Its own kind of ID, by which usage read from its audit log links to it.
+        say(out, akey, "Account", typ, f"{r['type']}_id", r["id"])
+        # What is directly in it: projects Google still holds, and folders.
+        for path, field_, child in (
+            (f"cloudresourcemanager/v3/projects?parent={name}", "projects", "projectId"),
+            (f"cloudresourcemanager/v3/folders?parent={name}", "folders", "name"),
+        ):
+            listed = get(out, ["contains"], path)
+            for c in listed.get(field_, []) if isinstance(listed, dict) else []:
+                if c.get("state", "ACTIVE") != "ACTIVE" or not c.get(child):
+                    continue
+                ckey = (
+                    f"gcp:project:{c[child]}"
+                    if field_ == "projects"
+                    else f"gcp:folder:{c[child].rsplit('/', 1)[-1]}"
+                )
+                say(out, akey, "Account", typ, "contains", ckey, is_item=True)
         meta = get(out, ["name"], f"cloudresourcemanager/v3/{name}")
         if isinstance(meta, dict):
             say(out, akey, "Account", typ, "name", meta.get("displayName") or name)

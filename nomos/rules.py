@@ -547,7 +547,10 @@ def _evaluate_norm(
     sel = norm.select
     classes = sel.get("class")
     classes = classes if isinstance(classes, list) else [classes]
-    items = [i for c in classes for i in store.select_items(reconcile.VIEW, c, sel.get("type"))]
+    # A type, like a class, may be one or a list of several.
+    types = sel.get("type")
+    types = types if isinstance(types, list) else [types]
+    items = [i for c in classes for t in types for i in store.select_items(reconcile.VIEW, c, t)]
     ids = [i[0] for i in items]
     attrs = store.attributes(ids, list(reads))
     sight.load(ids)
@@ -577,7 +580,11 @@ def _evaluate_norm(
             if not sight.knows(id_, pred) or (mode == "one" and len(values) > 1):
                 unknown.append(pred)
         where = sel.get("where", {})
-        if any(p not in unknown and shown[p] != v for p, v in where.items()):
+        # A list in `where` is any of its values.
+        if any(
+            p not in unknown and shown[p] not in (v if isinstance(v, list) else [v])
+            for p, v in where.items()
+        ):
             continue  # known not to be in the norm's scope
         selected.add(id_)
         needs = {}

@@ -23,7 +23,9 @@ What a person is read as:
 A group is a Team with its `email` and `name`; the identity rule on email
 makes it the group a cloud grants roles to. Members outside the account are
 counted on the group as `external_members` and are not read as people:
-Workspace does not say whether someone elsewhere still works there.
+Workspace does not say whether someone elsewhere still works there. A
+Google Cloud service account in a group is not a person, and is read as the
+account it is (`service_account_email`), `member_of` the group.
 
 Nothing else about a person is read.
 """
@@ -139,6 +141,12 @@ def read(fetch: Fetch, name: str, customer: str = "my_customer") -> Reading:
                 say(group_key(m["id"]), "Team", "workspace_group", "member_of", gkey, True)
             elif kind == "USER" and m.get("id") in ids:
                 say(user_key(m["id"]), "Person", "workspace_user", "member_of", gkey, True)
+            elif (email := (m.get("email") or "").lower()).endswith(".gserviceaccount.com"):
+                # A Google Cloud service account: not a person, and known by
+                # its email to GCP's reader and to usage (collect/usage.py).
+                skey = f"gcp:service_account:{email}"
+                say(skey, "Account", "gcp_service_account", "service_account_email", email)
+                say(skey, "Account", "gcp_service_account", "member_of", gkey, True)
             else:
                 external += 1
         say(gkey, "Team", "workspace_group", "external_members", external)

@@ -186,6 +186,10 @@ def follow(
             for node in f:
                 if direction == "out" and not all(sight.knows(node, p) for p in predicates):
                     known[start] = False
+                # A source that says it cannot see what points at this node
+                # (a group whose members nobody read) leaves the list short.
+                if direction == "in" and any(sight.cannot_see_inbound(node, p) for p in predicates):
+                    known[start] = False
                 for other in step.get(node, []):
                     if other not in seen[start]:
                         seen[start].add(other)

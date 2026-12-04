@@ -49,8 +49,8 @@ Building has started. What exists:
   through the Admin SDK; whether someone has left, their manager, and who
   is in each group, which GCP's group grants are joined to by email.
 - `nomos/collect/usage.py`: what service accounts used of their grants on
-  a GCP project, from what [petrify](https://github.com/mikecb/petrify)
-  wrote of the project's audit log: the permissions, the day each was last
+  a GCP project, folder or organisation, from what
+  [petrify](https://github.com/mikecb/petrify) wrote of its audit log: the permissions, the day each was last
   used, and what the log cannot show. No counts, no times of day, and no
   person's use.
 - `nomos/collect/directory.py`: people and groups from any SCIM 2.0
@@ -64,7 +64,8 @@ Building has started. What exists:
   and three for people (required documents accepted, by each person and by
   whoever holds access to a system; nobody who has left still holding
   access, the first norm that asks a path question), and one about use: a
-  service account that has not used what its role on a project grants.
+  service account or group that has not used what its role on a project,
+  folder or organisation grants.
 - `nomos/reconcile.py`: the reconciler. Identity rules and links between
   source records, one reconciled item per thing, precedence between
   sources, and where they disagree.

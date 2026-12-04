@@ -276,7 +276,9 @@ INSERT INTO identity_rule (name, class, rank, keys) VALUES
     -- A GCP project, and a service account, as GCP's reader sees them and
     -- as usage read from audit logs names them.
     ('gcp-project-by-id', 'Account', 5, '{project_id}'),
-    ('gcp-service-account-by-email', 'Account', 5, '{service_account_email}')
+    ('gcp-service-account-by-email', 'Account', 5, '{service_account_email}'),
+    ('gcp-folder-by-id', 'Account', 5, '{folder_id}'),
+    ('gcp-organization-by-id', 'Account', 5, '{organization_id}')
 ON CONFLICT (name) DO NOTHING;
 
 -- Each record's value under each rule it satisfies, so that "who else has
