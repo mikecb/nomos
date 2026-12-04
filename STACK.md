@@ -3571,3 +3571,155 @@ Short of the design, and known to be:
   API objects read here. Those about the control plane's flags, the
   kubelet's files, or admission configuration are not.
 - **Never run against a real cluster.**
+
+## 54. The actuator, 2026-12-04
+
+DESIGN 9 is where Nomos departs from its siblings and changes the world.
+This first version takes every one of 9.4's safeguards that can be
+exercised here, and none of 9.3's automation. The code is in
+`nomos/actuate.py`.
+
+**An action** is a named, versioned procedure, declared in code and
+reviewed like any other. It names:
+
+- the norm whose findings it remedies, and the type of item;
+- the exact change, in words the owner reads before approving;
+- its parameters, read from facts and never taken from the caller;
+- its check, made on a fresh read with its own identity just before it
+  acts;
+- how it acts, and how it is undone;
+- how long a collector has to see the item conform;
+- the most it may apply in one run;
+- the write identity it acts as.
+
+The blast radius is read from the graph: everything with an edge to the
+item, and what the item is part of. Where the item is built from a
+declaration (9.2), the plan names the declaration.
+
+There is one action, `aws.s3.block_public_access`, for
+`norms/aws/bucket_public_access` (CIS Amazon Web Services Foundations
+Benchmark 3.0.0, 2.1.4):
+
+- **What it does:** `PutPublicAccessBlock` on the bucket, with all four
+  blocks on.
+- **Undo:** puts back what was there, or deletes the block if there was
+  none.
+- **Checks first:** reads the block. If all four are already on, there is
+  nothing to do.
+- **Guard:** each call names `ExpectedBucketOwner`, so AWS refuses if the
+  bucket now belongs to another account.
+- **Notes on the plan:** that anything reading the bucket without signing
+  in will be refused, and whether the bucket has a policy whose public
+  grants would stop.
+
+**Who may do what.**
+
+| Step | Who | Tool |
+|---|---|---|
+| Enable an action, or withdraw it | a Nomos owner, signed in within ten minutes; for the whole estate; in the ledger | `enable_action` |
+| See what an action would do | anyone who can see the finding | `list_actions`, `plan_remediation` |
+| Ask for it on a finding | anyone who can see the finding, an agent included | `request_remediation` |
+| Approve or refuse that one change | the item's owner, as routing finds them; approving is human-only | `approve_remediation` |
+| Apply it | the actuator, and nothing else | `nomos actuate` |
+| Stop every action | a Nomos owner; an agent may | `suspend_actions` |
+| Stop actions on one's own items | anyone; an agent may | `suspend_actions` |
+| Lift a stop | whoever could set it, signed in within ten minutes | `suspend_actions` with `lift` |
+
+Nothing is automatic. There is no way to make an action automatic, and no
+owner's exclusion from it, since there is nothing to exclude from yet.
+
+**The actuator** is a separate command, `nomos actuate --aws-profile P`.
+It is the only thing given write credentials; no tool calls it. Each run
+does two things.
+
+First, it looks at what it has applied:
+
+- **Verified:** a collector's reading has since resolved the finding.
+- **Undone:** the action's time has passed and the finding is still open.
+  The actuator puts back what it replaced.
+- **Reverted:** a fix that had been verified, and a new finding opened on
+  the same norm and item. Nothing is re-applied. Two reversals of one
+  action on one item stop that action there. The item's owner can lift
+  that stop: it is their disagreement to settle.
+
+Second, it takes approved remediations one at a time:
+
+1. It holds any whose action is not enabled, is stopped, has no write
+   identity here, or has reached its ceiling for the run.
+2. It raises a change record. If that cannot be done, it does not act.
+3. It reads the item fresh. If there is nothing to do, it closes the
+   record as not needed. If the read fails, it closes the record as not
+   run.
+4. It acts, keeps what it replaced, and sets when a collector must see the
+   item conform.
+
+Each step is kept as it happens, not in one transaction, because a change
+in the world cannot be rolled back with the database.
+
+**The change process** is an interface with three operations:
+
+- raise a record, naming the finding, action, item, parameters, blast
+  radius, undo and approver;
+- say whether a window or freeze forbids changes now;
+- close the record with the result.
+
+No product is chosen, so the one adapter keeps records in Nomos's own
+table, `change_record`, and has no freezes.
+
+**Kept:** `remediation`, with an append-only `remediation_step` of each step
+and who took it (null for the actuator); `action_enabled`; `action_stop`;
+`change_record`; and the ledger, for enabling, withdrawing, stopping and
+lifting.
+
+**Tested** (with Postgres and OPA, against a stand-in for S3 that keeps the
+bucket's block):
+
+- **Planning:** the plan shows the exact change, its parameters from the
+  facts, the account in the blast radius, and the notes, and records
+  nothing.
+- **Full cycle:** a remediation asked for by an agent and approved by the
+  owner. With no write identity it is held. It is applied, with the change
+  record raised first. It is not verified when the call returns, only when
+  a collector reads the bucket as blocked. The record closes as verified.
+- **Undo:** not seen to conform within 24 hours, so undone, with the
+  previous block put back.
+- **Nothing to do:** already blocked, so not needed and nothing written.
+- **No change record:** the change service fails, so nothing is called and
+  the remediation stays approved.
+- **Authority:**
+  - one remediation at a time per finding;
+  - an agent, a Nomos owner who does not own the item, and a stale sign-in
+    cannot approve;
+  - only a Nomos owner enables;
+  - a withdrawn action cannot be asked for, and the ledger keeps each
+    decision;
+  - only a Nomos owner stops everything, and an owner's own stop holds
+    their items;
+  - lifting needs a fresh sign-in.
+- **Fighting:** two reversals stop the action on that item, and the
+  owner lifts the stop.
+- **Visibility:** someone who cannot see the finding cannot plan or read
+  it, and their stop does not hold another's items.
+- **Commands:** both.
+
+Short of the design, and known to be:
+
+- **No automatic tier,** and no owners' exclusions from it (9.3).
+- **Enabling is a human-only tool call.** TOOLS 2.9 has it as a draft a
+  person commits in the web view, which does not exist yet.
+- **Only the live item is changed.** Where the graph says the bucket is
+  declared, the plan says so, but no pull request is opened against the
+  declaration (9.2).
+- **No dry run.** S3 offers none for this call; the fresh read is the
+  nearest thing.
+- **Limits are a ceiling per run only.** There is no rate over time, and
+  no share-of-scope stop.
+- **Attribution is not done.** The change Nomos made is not yet matched in
+  the event stream to its remediation (9.4).
+- **No notifications.** A reversal stop and an undone remediation are
+  recorded, and shown by `get_remediation` and `nomos remediations`.
+  Neither is sent to the owner.
+- **One action, in one provider.** Each write identity is a single AWS
+  profile. There is not yet one least-privilege identity per action per
+  account.
+- **Never run against AWS.**

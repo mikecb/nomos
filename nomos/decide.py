@@ -15,6 +15,9 @@ may make it and recorded with how they signed in (DESIGN 10.3, 12.1, 12.3).
     proposing a system                 anyone signed in, an agent included
     confirming a system                the person who will own it
     amending or retiring a system      its owner, or a Nomos owner
+    enabling or withdrawing an action  a Nomos owner, signed in recently
+      (nomos/actuate.py, with stopping
+      actions and lifting a stop)
 
 The first Nomos owner is named by whoever runs Nomos (`bootstrap`), once,
 while there is none. After that only a Nomos owner names another, and the

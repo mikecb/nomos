@@ -40,6 +40,7 @@ import numpy as np
 from psycopg.types.json import Jsonb
 
 from nomos import (
+    actuate,
     answers,
     api,
     auth,
@@ -855,6 +856,176 @@ def decide_proposal(store: Store, p: auth.Principal, s: Scope, args: dict) -> di
 
 def _state(view: dict, outcome: str = "applied") -> dict:
     return {"outcome": outcome, "finding": view["finding"], "state": view["state"]}
+
+
+# -- remediation (DESIGN 9, nomos/actuate.py) --------------------------------------------
+
+
+def _action(name: str):
+    try:
+        return actuate.action(name)
+    except KeyError as e:
+        raise InvalidInput("action", str(e.args[0])) from e
+
+
+def _blast_seen(store: Store, s: Scope, entries: list[dict]) -> dict:
+    """A blast radius limited to what the caller may see; the rest counted."""
+    ids = dict(
+        store.conn.execute(
+            "SELECT key, id FROM item WHERE key = ANY(%s)", ([e["item"] for e in entries],)
+        ).fetchall()
+    )
+    shown = [e for e in entries if e["item"] in ids and s.sees(ids[e["item"]])]
+    return {"related": shown, "not_shown": len(entries) - len(shown)}
+
+
+def _remediation_out(store: Store, s: Scope, rid: int) -> dict:
+    r = actuate.get(store, rid)
+    return {
+        "remediation": r["id"],
+        "action": r["action"],
+        "version": r["version"],
+        "finding": _fnd(r["finding"]),
+        "item": r["item_key"],
+        "state": r["state"],
+        "params": r["params"],
+        "blast_radius": _blast_seen(store, s, r["blast"]),
+        "change_record": r["change_ref"],
+        "applied_at": _t(r["applied_at"]),
+        "verify_by": _t(r["due_by"]),
+        "steps": [
+            {"at": _t(x["at"]), "state": x["state"], "by": x["by"]}
+            | {k: v for k, v in x["detail"].items() if k != "via"}
+            for x in r["steps"]
+        ],
+    }
+
+
+def _visible_remediation(store: Store, s: Scope, rid: int) -> int:
+    row = store.conn.execute("SELECT finding FROM remediation WHERE id = %s", (rid,)).fetchone()
+    if not row:
+        raise NotFound(f"no remediation {rid}")
+    authority.finding(store, s, str(row[0]))
+    return rid
+
+
+@tool(
+    "list_actions",
+    "Read",
+    "The actions Nomos can take to remedy a finding: what each changes, how it is undone, "
+    "and whether Nomos's owners have enabled it. Nothing is applied without the item's "
+    "owner approving that one change.",
+)
+def list_actions(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    on = actuate.enabled(store)
+    stops = actuate.stops(store)
+    return {
+        "actions": [a.describe() | {"enabled": a.name in on} for a in actuate.ACTIONS.values()],
+        "stopped_everywhere": any(x["scope"] == "all" for x in stops),
+        "my_stops": [
+            {"stop": x["id"], "why": x["why"], "at": _t(x["at"])}
+            for x in stops
+            if x["scope"] == "owner" and x["person"] == p.person
+        ],
+    }
+
+
+@tool(
+    "plan_remediation",
+    "Read",
+    "For a finding: each action that would remedy it, with the exact change, its "
+    "parameters as read from the facts, its blast radius, how it is undone, and anything "
+    "that stops it. Changes nothing.",
+    required=("finding",),
+    finding={"type": "string"},
+)
+def plan_remediation(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    f = authority.finding(store, s, args["finding"])
+    plans = actuate.plan(store, f)
+    for x in plans:
+        x["blast_radius"] = _blast_seen(store, s, x["blast_radius"])
+    return {
+        "finding": _fnd(f),
+        "actions": plans,
+        "remediations": [_remediation_out(store, s, r) for r in actuate.of_finding(store, f)],
+    }
+
+
+@tool(
+    "request_remediation",
+    "Write",
+    "Ask for an enabled action to remedy a finding. It waits for the item's owner to "
+    "approve it, and only then may the actuator apply it.",
+    required=("finding", "action"),
+    finding={"type": "string"},
+    action={"type": "string"},
+    why={"type": "string"},
+)
+def request_remediation(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    f = authority.finding(store, s, args["finding"])
+    rid = actuate.request(store, p, f, _action(args["action"]).name, args.get("why"))
+    return _remediation_out(store, s, rid)
+
+
+@tool(
+    "approve_remediation",
+    "Decide",
+    "The item's owner approves or refuses one remediation asked for. Approving is "
+    "human-only: the person, signed in themselves within ten minutes.",
+    required=("remediation", "approve"),
+    remediation={"type": "integer"},
+    approve={"type": "boolean"},
+    note={"type": "string"},
+)
+def approve_remediation(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    rid = _visible_remediation(store, s, args["remediation"])
+    actuate.decide_on(store, p, rid, args["approve"], args.get("note"))
+    return _remediation_out(store, s, rid)
+
+
+@tool(
+    "get_remediation",
+    "Read",
+    "One remediation: its state, the change record, and each step and who took it.",
+    required=("remediation",),
+    remediation={"type": "integer"},
+)
+def get_remediation(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    return _remediation_out(store, s, _visible_remediation(store, s, args["remediation"]))
+
+
+@tool(
+    "enable_action",
+    "Decide",
+    "A Nomos owner enables an action for the whole estate, or withdraws it at once. "
+    "Human-only. Enabled, it may be applied to a finding its item's owner approves.",
+    required=("action", "enabled"),
+    action={"type": "string"},
+    enabled={"type": "boolean"},
+)
+def enable_action(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    a = _action(args["action"])
+    actuate.enable(store, p, a.name, args["enabled"])
+    return {"action": a.name, "enabled": a.name in actuate.enabled(store)}
+
+
+@tool(
+    "suspend_actions",
+    "Decide",
+    "Stop actions at once: every action (a Nomos owner), or those on the items the caller "
+    "owns (anyone). With `lift`, lift a stop instead: human-only.",
+    scope={"type": "string", "enum": ["all", "mine"]},
+    why={"type": "string"},
+    lift={"type": "integer", "description": "the number of a stop to lift"},
+)
+def suspend_actions(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    if args.get("lift") is not None:
+        actuate.lift(store, p, args["lift"])
+        return {"lifted": args["lift"]}
+    if not args.get("scope"):
+        raise InvalidInput("scope", "required, unless lifting a stop")
+    sid = actuate.stop(store, p, args["scope"] == "all", args.get("why") or "")
+    return {"stop": sid, "scope": args["scope"]}
 
 
 # -- calling -----------------------------------------------------------------------------

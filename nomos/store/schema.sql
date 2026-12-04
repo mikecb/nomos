@@ -585,3 +585,66 @@ CREATE TABLE IF NOT EXISTS severity_rule (
     set_at timestamptz NOT NULL
 );
 
+
+-- Remediation (DESIGN 9, nomos/actuate.py). An action Nomos's owners have
+-- enabled; withdrawing it deletes the row. Each change is in the ledger.
+CREATE TABLE IF NOT EXISTS action_enabled (
+    action     text PRIMARY KEY,
+    enabled_by bigint NOT NULL REFERENCES item,
+    enabled_at timestamptz NOT NULL
+);
+
+-- What stops actions: all of them (a Nomos owner), those on one person's
+-- items (that person), or one action on one item (two reversals).
+CREATE TABLE IF NOT EXISTS action_stop (
+    id        bigserial PRIMARY KEY,
+    scope     text NOT NULL CHECK (scope IN ('all', 'owner', 'item')),
+    person    bigint REFERENCES item,
+    item      bigint REFERENCES item,
+    action    text,
+    why       text NOT NULL,
+    by_item   bigint REFERENCES item,
+    at        timestamptz NOT NULL,
+    lifted_by bigint REFERENCES item,
+    lifted_at timestamptz
+);
+
+CREATE TABLE IF NOT EXISTS remediation (
+    id         bigserial PRIMARY KEY,
+    action     text NOT NULL,
+    version    text NOT NULL,
+    finding    bigint NOT NULL REFERENCES finding,
+    item       bigint NOT NULL REFERENCES item,   -- a view item
+    params     jsonb NOT NULL,                    -- every one from facts
+    blast      jsonb NOT NULL,
+    state      text NOT NULL CHECK (state IN ('requested', 'refused', 'approved', 'not_needed',
+                   'failed', 'applied', 'verified', 'undone', 'reverted')),
+    previous   jsonb,                             -- what the action replaced, for undo
+    change_ref text,
+    applied_at timestamptz,
+    due_by     timestamptz
+);
+-- One at a time in flight for a finding.
+CREATE UNIQUE INDEX IF NOT EXISTS remediation_in_flight ON remediation (finding)
+    WHERE state IN ('requested', 'approved', 'applied');
+
+-- Each step of a remediation, by whom: append-only.
+CREATE TABLE IF NOT EXISTS remediation_step (
+    seq         bigserial PRIMARY KEY,
+    remediation bigint NOT NULL REFERENCES remediation,
+    at          timestamptz NOT NULL,
+    state       text NOT NULL,
+    by_item     bigint REFERENCES item,   -- null for the actuator itself
+    detail      jsonb NOT NULL DEFAULT '{}'
+);
+
+-- The change process's records, where no product is connected: the
+-- adapter of last resort (nomos/actuate.py, TableChanges).
+CREATE TABLE IF NOT EXISTS change_record (
+    id          bigserial PRIMARY KEY,
+    remediation bigint NOT NULL REFERENCES remediation,
+    raised_at   timestamptz NOT NULL,
+    record      jsonb NOT NULL,
+    closed_at   timestamptz,
+    result      text
+);
