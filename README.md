@@ -254,11 +254,12 @@ holding a person's token from the identity provider (STACK 25).
 
 ### Running with Docker
 
-`compose.yaml` runs PostgreSQL, the schema (`init-db`, on every start) and
-the server on port 8480, from `ghcr.io/mikecb/nomos`, which is built on
-every push to main. The image has OPA 1.23.0 and the norms, and the
-collectors for AWS, GCP, Azure and the directories; not `gh` or `kubectl`,
-so GitHub, Kubernetes and routing to GitHub issues are run elsewhere.
+`compose.yaml` runs PostgreSQL, the schema (`init-db`, on every start),
+the server on port 8480 and a scheduler, from `ghcr.io/mikecb/nomos`, which
+is built on every push to main. The image has OPA 1.23.0, the norms, `gh`
+(signed in by `GH_TOKEN`) and `kubectl` (with a kubeconfig mounted at
+`/home/nomos/.kube/config`), so every collector and GitHub-issue routing
+work inside it.
 
 ```bash
 export POSTGRES_PASSWORD=... NOMOS_ISSUER=https://ISSUER NOMOS_AUDIENCE=nomos
@@ -269,10 +270,12 @@ docker compose run --rm -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY \
   -e AWS_DEFAULT_REGION server collect aws    # a source's credential, for that run only
 ```
 
-Nothing runs on a schedule yet: `collect`, `reconcile`, `evaluate` and
-`route` are run as commands, by hand or from the host's cron. The actuator
-is not in the compose file; it is given its own write identity and run on
-its own.
+The scheduler runs the commands in `NOMOS_SCHEDULE`, separated by `;`,
+every `NOMOS_SCHEDULE_INTERVAL` seconds (by default `reconcile; evaluate;
+route`, hourly). Put collectors first, for example
+`NOMOS_SCHEDULE="collect github ORG; reconcile; evaluate; route"`. A command
+that fails is logged and the rest still run. The actuator is not in the
+compose file; it is given its own write identity and run on its own.
 
 The load test, at one hundredth of full size:
 

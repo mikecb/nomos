@@ -1,6 +1,7 @@
-# Nomos as a compose app: PostgreSQL, the schema, and the server (feeds,
-# answers and the tools over MCP). Collecting, reconciling, evaluating and
-# routing are commands, run on demand or on a schedule:
+# Nomos as a compose app: PostgreSQL, the schema, the server (feeds, answers
+# and the tools over MCP) and a scheduler. Collecting, reconciling, evaluating
+# and routing are commands; the scheduler runs the ones in NOMOS_SCHEDULE on
+# an interval, and any can be run by hand:
 #
 #   docker compose run --rm server collect aws
 #   docker compose run --rm server evaluate
@@ -11,7 +12,7 @@
 x-nomos: &nomos
   image: ghcr.io/mikecb/nomos:latest
   build: .
-  environment:
+  environment: &env
     NOMOS_DATABASE_URL: postgresql://nomos:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db/nomos
     # The identity provider whose tokens Nomos accepts, and the audience they
     # must name. Its discovery document must name exactly this issuer.
@@ -23,6 +24,8 @@ x-nomos: &nomos
     NOMOS_PALLAS_TOKEN: ${NOMOS_PALLAS_TOKEN:-}
     NOMOS_SCIM_TOKEN: ${NOMOS_SCIM_TOKEN:-}
     NOMOS_OKTA_TOKEN: ${NOMOS_OKTA_TOKEN:-}
+    # For `collect github` and `route --channel github-issues`.
+    GH_TOKEN: ${GH_TOKEN:-}
   depends_on:
     init-db:
       condition: service_completed_successfully
@@ -57,6 +60,30 @@ services:
     command: ["serve", "--host", "0.0.0.0", "--port", "8480"]
     ports:
       - "${NOMOS_PORT:-8480}:8480"
+    restart: unless-stopped
+
+  # Runs each command in NOMOS_SCHEDULE (separated by `;`) in turn, then waits
+  # NOMOS_SCHEDULE_INTERVAL seconds. A failing command is logged and the rest
+  # still run. Collectors go first, e.g.
+  #   NOMOS_SCHEDULE="collect github ORG; reconcile; evaluate; route"
+  scheduler:
+    <<: *nomos
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -f
+        while :; do
+          echo "$$NOMOS_SCHEDULE" | tr ';' '\n' | while read -r cmd; do
+            [ -n "$$cmd" ] || continue
+            echo "$$(date -u +%FT%TZ) nomos $$cmd"
+            nomos $$cmd < /dev/null || echo "$$(date -u +%FT%TZ) failed: nomos $$cmd"
+          done
+          sleep "$$NOMOS_SCHEDULE_INTERVAL"
+        done
+    environment:
+      <<: *env
+      NOMOS_SCHEDULE: ${NOMOS_SCHEDULE:-reconcile; evaluate; route}
+      NOMOS_SCHEDULE_INTERVAL: ${NOMOS_SCHEDULE_INTERVAL:-3600}
     restart: unless-stopped
 
 volumes:
