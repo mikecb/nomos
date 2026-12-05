@@ -5,17 +5,18 @@ Status: draft v0.3 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md),
 
 The tool interface is how every agent, a person's or the platform's, works
 with Nomos. It is served over the Model Context Protocol. There are 60
-tools, each named for a task someone actually has. Twenty-six are built
-(STACK 25, 27, 32, 52, 54, 64): `whoami`, `list_my_actions`, `search_items`, `get_item`,
-`get_neighbourhood`, `reach`, `what_if`,
+tools, each named for a task someone actually has. Twenty-eight are built
+(STACK 25, 27, 32, 52, 54, 64, 66): `whoami`, `list_my_actions`, `search_items`, `get_item`,
+`get_neighbourhood`, `draft_human_action`, `get_approval`, `reach`, `what_if`,
 `list_systems`, `list_findings`, `get_finding`, `acknowledge_finding`,
 `request_waiver`, `dispute_norm`, `decide_waiver`, `confirm_system`,
 `list_bindings`, `get_control_result`, `propose_binding`,
 `decide_proposal` (for bindings, the only proposals so far), and for
 remediation `list_actions`, `plan_remediation`, `request_remediation`,
 `approve_remediation`, `get_remediation` and `suspend_actions`, with
-`enable_action` standing in for `draft_action_enablement` until there is a
-web view to commit drafts in.
+`enable_action` standing in for `draft_action_enablement` until the web
+view's Approvals page commits drafts. `draft_human_action` drafts any
+human-only action, in place of the separate draft tools of 2.9 for now.
 
 ## 1. Conventions
 
@@ -187,6 +188,7 @@ view after signing in.
 | `draft_action_enablement` | Draft | Enable an action, make an enabled action automatic, withdraw either, or resume after a suspension. Shows the action's record of runs. For Nomos's owners. |
 | `draft_source_change` | Draft | Add a source, widen where one looks, or set up a discovery tool (a query pack, a scan range, an audit log). Shows what would become visible and what credential is needed. For Nomos's owners. |
 | `get_approval` | Read | The status of a draft: waiting, committed, declined, or expired. |
+| `draft_human_action` | Draft | Built in place of the three above, for now (STACK 66): any human-only action of DESIGN 13.4 (adopting or retiring norms, a norm's owner, a team's lead, a severity rule, enabling or withdrawing an action, lifting a stop, granting or revoking a role), with what committing does, its what-if where it has one, who may commit it, and the link. |
 
 ### 2.10 Platform agents
 

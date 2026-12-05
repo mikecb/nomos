@@ -648,3 +648,27 @@ CREATE TABLE IF NOT EXISTS change_record (
     closed_at   timestamptz,
     result      text
 );
+
+-- Human-only actions prepared for a person to commit (DESIGN 13.4): what
+-- would be done, why, what it would change (a what-if, where it has one),
+-- and the state it was prepared against, so a commit can tell it has moved
+-- on. The decision itself is also in `decision`.
+CREATE TABLE IF NOT EXISTS draft (
+    id           bigserial PRIMARY KEY,
+    kind         text NOT NULL,         -- an action in auth.HUMAN_ONLY
+    args         jsonb NOT NULL,
+    rationale    text NOT NULL,
+    says         text NOT NULL,         -- what committing does, in words
+    what_if      jsonb,                 -- for norms: what would open, close or change
+    basis        jsonb NOT NULL,        -- the state it was prepared against
+    prepared_by  bigint REFERENCES item,    -- the person, or the person an agent acts for
+    prepared_via jsonb NOT NULL,        -- how they signed in, never the token
+    prepared_at  timestamptz NOT NULL,
+    expires_at   timestamptz NOT NULL,
+    state        text NOT NULL DEFAULT 'waiting'
+                 CHECK (state IN ('waiting', 'committed', 'declined')),
+    decided_by   bigint REFERENCES item,
+    decided_at   timestamptz,
+    decided_why  text
+);
+CREATE INDEX IF NOT EXISTS draft_waiting ON draft (id) WHERE state = 'waiting';

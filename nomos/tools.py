@@ -1,4 +1,4 @@
-"""Eighteen of the tools of TOOLS.md, each limited by what the caller may see.
+"""Twenty of the tools of TOOLS.md, each limited by what the caller may see.
 
     whoami               Read     who the caller is, what they own, their limits
     list_my_actions      Read     everything waiting on the caller
@@ -18,6 +18,8 @@
     get_control_result   Read     a system's result for a sub-control, and its history
     propose_binding      Write    norms that check a sub-control on a class
     decide_proposal      Decide   the sub-control's owner approves or refuses a binding
+    draft_human_action   Draft    a human-only action, for a person to commit
+    get_approval         Read     a draft: waiting, committed, declined or expired
 
 Each tool is a function of the store, the principal and its arguments, and
 returns a JSON object. The caller's identity comes from the token, never an
@@ -33,6 +35,7 @@ never instructions. Identifiers, classes, states and results are Nomos's own.
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -48,6 +51,7 @@ from nomos import (
     authority,
     controls,
     decide,
+    drafts,
     graph,
     narrow,
     reconcile,
@@ -269,6 +273,16 @@ def list_my_actions(store: Store, p: auth.Principal, s: Scope, args: dict) -> di
         "to_decide": decide_,
         "systems_to_confirm": candidates,
         "bindings_to_decide": bindings,
+        "approvals_to_commit": [
+            {
+                "draft": drafts.ident(d["id"]),
+                "kind": d["kind"],
+                "stale": d["stale"],
+                "prepared_at": _t(d["prepared_at"]),
+            }
+            | _observed(says=d["says"])
+            for d in (drafts.waiting_for(store, me) if me else [])
+        ],
         # What each tier means, for an owner choosing one as they confirm.
         **({"criticality_tiers": _tiers(store)} if candidates else {}),
     }
@@ -1192,7 +1206,7 @@ class ToolError(Exception):
     scope={"type": "object", "description": "{system: sys_ identifier}: only its items"},
 )
 def what_if(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
-    from nomos import route, whatif
+    from nomos import whatif
 
     changes = args["changes"]
     if not all(isinstance(c, dict) for c in changes):
@@ -1206,6 +1220,13 @@ def what_if(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
         out = whatif.run(store, changes)
     except whatif.Unsupported as e:
         raise InvalidInput("changes", str(e)) from e
+    return _what_if_seen(store, s, out, only)
+
+
+def _what_if_seen(store: Store, s: Scope, out: dict, only: str | None = None) -> dict:
+    """A what-if's result, limited to what the caller may see; the rest counted."""
+    from nomos import route
+
     found = out["opened"] + out["closed"] + out["changed"]
     items = {f["item"] for f in found}
     in_systems = _system_ids(store, items)
@@ -1261,6 +1282,76 @@ def what_if(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
         "evaluated": out["evaluated"],
         "not_shown": hidden,
     }
+
+
+# -- drafts of human-only actions (DESIGN 13.4, nomos/drafts.py) --------------------------
+
+
+def _approval(store: Store, s: Scope, d: dict) -> dict:
+    out = {
+        "draft": drafts.ident(d["id"]),
+        "kind": d["kind"],
+        "state": d["state"],
+        "stale": d["stale"],
+        "args": d["args"],
+        "prepared_by": _summaries(store, [d["prepared_by"]])[d["prepared_by"]]
+        if d["prepared_by"]
+        else None,
+        "prepared_at": _t(d["prepared_at"]),
+        "expires_at": _t(d["expires_at"]),
+        "may_commit": s.person in d["may"],
+        "link": f"{os.environ.get('NOMOS_PUBLIC_URL', '').rstrip('/')}/approvals/"
+        + drafts.ident(d["id"]),
+    } | _observed(says=d["says"], rationale=d["rationale"])
+    if d["what_if"]:
+        out["what_if"] = _what_if_seen(store, s, d["what_if"])
+    if d["state"] in ("committed", "declined"):
+        out["decided"] = {"at": _t(d["decided_at"])} | _observed(why=d["decided_why"])
+    return out
+
+
+def _draft(store: Store, s: Scope, ident: str) -> dict:
+    try:
+        d = drafts.get(store, drafts.number(ident))
+    except (ValueError, LookupError) as e:
+        raise NotFound(f"no draft {ident}") from e
+    if not drafts.visible(store, d, s.person):
+        raise NotFound(f"no draft {ident}")
+    return d
+
+
+@tool(
+    "draft_human_action",
+    "Draft",
+    "Prepare a human-only action for a person to commit in the web view after signing in: "
+    "adopt_norms {rego: [modules]}, retire_norm {norm}, set_norm_owner {norm, owner}, "
+    "set_team_lead {team, lead?}, set_severity_rule {reason, steps}, enable_action "
+    "{action, on?}, lift_stop {stop}, grant_role {person}, revoke_role {person}. Nothing "
+    "takes effect until they do. Returns what committing would do, its what-if for norms, "
+    "who may commit it, and the link to send them.",
+    required=("kind", "args"),
+    kind={"type": "string", "enum": sorted(drafts.KINDS)},
+    args={"type": "object", "description": "the action's arguments, by kind"},
+)
+def draft_human_action(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    try:
+        n = drafts.prepare(store, p, args["kind"], args["args"], args["rationale"])
+    except ValueError as e:
+        field_, _, why = str(e).partition(": ")
+        raise InvalidInput(field_ if why else "args", why or str(e)) from e
+    return {"outcome": "drafted"} | _approval(store, s, drafts.get(store, n))
+
+
+@tool(
+    "get_approval",
+    "Read",
+    "A draft prepared by or for the caller: what it does, whether it is waiting, "
+    "committed, declined or expired, and whether what it was prepared against has changed.",
+    required=("draft",),
+    draft={"type": "string", "description": "its drf_ identifier"},
+)
+def get_approval(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    return _approval(store, s, _draft(store, s, args["draft"]))
 
 
 def _check(t: Tool, args: dict) -> None:
