@@ -1501,7 +1501,7 @@ Short of the design, and known to be:
 - **No `as_of`** on reads.
 - **Draft tools** and the web page where a person commits a human-only
   action are not built. An agent asked to grant a waiver is refused, with
-  the reason.
+  the reason. (Drafts are built in 66.)
 
 ## 26. Expected controls, bindings and control results, 2026-12-03
 
@@ -4064,3 +4064,51 @@ the norm's owner, is offered no owner's answer; bob confirms his candidate
 with a new name and a tier, after which it is no candidate, and cy cannot
 open it. In a browser, the forms are laid out and an acknowledgement goes
 through.
+
+## 66. Drafts of human-only actions, 2026-12-05
+
+The sixth step of the web view (DESIGN 13.7): an agent, or a person,
+prepares a human-only action as a draft, and a person with the authority
+commits or declines it (DESIGN 13.4). The Approvals page, where that is
+done, is the next step; here are the drafts, their tools and the commit.
+
+- **`draft_human_action`** (a Draft tool) prepares any of the human-only
+  actions DESIGN 13.4 names: `adopt_norms` (Rego modules), `retire_norm`,
+  `set_norm_owner`, `set_team_lead`, `set_severity_rule`, `enable_action`
+  (or withdraw it), `lift_stop`, `grant_role` and `revoke_role`. Anyone a
+  person stands behind may prepare one, their agent included; nothing
+  changes. It is checked as it is prepared (a norm that is adopted, a
+  person who is one, Rego that OPA reads as a norm), and it keeps:
+  - what committing does, in words;
+  - for norms, the what-if of adopting or retiring them, kept whole and
+    shown to each reader as far as they may see;
+  - the state it was prepared against (the norm's version, the current
+    owner or lead, the rule's steps, whether the action is enabled, the
+    stop in force, whether the person holds the role);
+  - who may commit it: Nomos's owners, and for a team's lead its current
+    lead, for a stop whoever set it.
+  It returns its `drf_` identifier and the link to send that person. A
+  draft not committed in 14 days expires.
+- **`get_approval`** reads a draft, for whoever prepared it and whoever
+  may commit it: waiting, committed, declined or expired, and whether what
+  it was prepared against has changed since (`stale`).
+- **`list_my_actions`** gains `approvals_to_commit`: the drafts waiting on
+  the caller, marked where stale.
+- **Committing** (`nomos/drafts.py`, for the Approvals page) runs the same
+  function the command line does, as the person, so the authority and the
+  fresh sign-in are checked as there and the decision is in the same
+  ledger, followed by `commit_draft`. A stale draft cannot be committed:
+  it is declined and prepared again. Declining, by whoever may commit or
+  by its preparer withdrawing it, needs a person but no fresh sign-in,
+  since it changes nothing, and is recorded with why.
+
+**Tested:** bob's agent drafts retiring the inventory norm, with what it
+would close; it waits for dee and for no one else, bob can read it and cy
+cannot; dee's agent, dee signed in an hour ago, and bob cannot commit it;
+dee commits it, the norm is retired and both decisions are in the ledger,
+and it cannot be committed twice; a grant overtaken by a grant made by
+hand is stale, cannot be committed and is declined; a norm drafted from
+Rego, with its what-if, is adopted on commit, and Rego that is not a norm
+is refused; bob lifts his own stop from his agent's draft; an unknown
+kind, a norm not adopted, a step out of range and an item that is not a
+team are refused, each naming its field; a draft left 15 days expires.
