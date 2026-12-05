@@ -1220,10 +1220,105 @@ configuration.
 
 ## 13. Human interface
 
-A small web view for what should be done in person: reading an item and its
-neighbourhood, seeing a finding with its evidence, and committing human-only
-actions with exactly what is being approved on the page. Everything else is
-reached through an agent.
+A web view for people: what is waiting on them, the actions only a person may
+take, and a way to find and read anything in the graph they may see. It is a
+sibling of Aletheia's and Pallas's views and is built as they are, with the
+differences below. Agents still do most of the work through the tools; the web
+view is where a person looks, answers and commits.
+
+### 13.1 Who, and how they sign in
+
+Only people in the inventory use it: a Person Nomos knows, matched by the
+verified email in their token (STACK 10). There are no guests; an auditor
+works through Pallas, which reads Nomos. People sign in through the company's
+identity provider with the authorization-code flow, as in Aletheia. A session
+lasts eight hours. A human-only commit (10.3, `auth.HUMAN_ONLY`) needs a
+sign-in made in the last ten minutes; with an older one the page sends the
+person to sign in again and brings them back to the same card. Every form
+carries a CSRF token. What a person sees and may do is exactly what their own
+token would see and do through the tools: the pages call the same functions,
+with the same scope.
+
+### 13.2 Pages
+
+- **Waiting on you** (the home page): `list_my_actions` and the drafts
+  waiting for the person's commit, grouped by what is asked: findings to
+  answer, with their due dates; waivers and disputes to decide; systems to
+  confirm; bindings to decide; approvals to commit.
+- **Approvals**: one card for each human-only action prepared for this
+  person. Each card says, before anything is pressed, exactly what
+  committing does, in words and as the change itself: the waiver and until
+  when; the remediation's change, its preconditions as a fresh read finds
+  them, and the what-if result; what the actuator may do once an action is
+  enabled or a stop lifted; which items' results change when norms are
+  adopted or retired; who gains or loses a role. A card whose subject has
+  changed since it was prepared says so and cannot be committed, as in
+  Pallas. Commit and decline are both recorded, with who and when.
+- **Owners' answers**: on a finding's page, its item's owner may
+  acknowledge it, ask for a waiver or dispute the norm; on a candidate
+  system's page its owner may confirm it, choosing a tier against the tier's
+  wording. These are a person's own acts (`auth.PERSON_ONLY` and the answers
+  of 8), so they need a person but not a fresh sign-in. The same answers
+  stay open to agents through the tools.
+- **Search**: by text in the label or key, class and type; by attributes,
+  with the `where` a norm's `select` uses; by open findings (norm, severity,
+  state) and by owner; and by reachability, as `reach` does, listing each
+  path with how well each hop is known. Results are what the person may see,
+  marked where they are its owner.
+- **Item**: its attributes in the reconciled view, each current or unknown;
+  its owner and the path that makes them so; its systems; its open
+  findings; and its neighbourhood (13.3).
+- **Finding**: the norm, each deviation and what it cites, the facts the
+  norm read, the answers given and the finding's history.
+- **Lists**: findings (by norm, severity, owner and state), systems (tier,
+  owner, state, counts of findings), norms (owner, severity, origin and
+  references, and how many items conform, deviate or are unknown), and
+  remediations and actions (state, and any stop in force).
+
+### 13.3 The neighbourhood graph
+
+The item page draws the item and its direct neighbours as an interactive
+graph. Clicking a node expands its neighbours; opening it goes to its page.
+Nodes are marked by their open findings, and an edge is drawn dashed where
+the hop is stale or uncovered. Below the graph the same neighbourhood is
+listed, grouped by relationship, for reading and for a browser without
+scripts. The graph is the one place the view runs a script: a graph library
+pinned and vendored into Nomos and served by Nomos itself, under a policy
+that allows scripts from Nomos's own origin and nothing else (no CDN, no
+inline script). Its data comes from a JSON endpoint behind the same session
+and scope, and a neighbour the person may not see is not drawn.
+
+### 13.4 Drafts
+
+An agent may prepare any human-only action as a draft: what it would do,
+why, and what it would change, computed when the draft is made. A person
+with the authority commits or declines it on the Approvals page. The draft
+records the state it was prepared against, so a commit can tell when that
+state has moved on. Waivers and remediations already work this way (a
+request, then a decision); the draft extends it to adopting and retiring
+norms, a norm's owner, a team's lead, severity rules, enabling actions,
+lifting a stop, and granting and revoking roles. The CLI stays for
+operators.
+
+### 13.5 Appearance
+
+The siblings' palette and type, light and dark, with Nomos's name in the
+header; but wider and denser than theirs, since items and findings are many
+and mostly tables: a full-width layout with compact rows, and cards kept for
+approvals.
+
+### 13.6 Serving
+
+The web view is served by the same process as the tools, MCP, answers and
+feeds (`nomos serve`), at its own paths. That process is WSGI today; the
+siblings' views are Starlette, which is ASGI, so `nomos serve` moves to an
+ASGI server with the existing application mounted within it.
+
+### 13.7 Order
+
+Each its own change: sign-in, layout and the home page; the item and
+finding pages, then search; the graph; owners' answers; drafts; the
+Approvals page; the lists.
 
 ## 14. Phasing
 
