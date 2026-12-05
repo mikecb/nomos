@@ -243,7 +243,7 @@ def test_the_tools_over_mcp(store, world, issuer):  # noqa: F811
     assert "untrusted_" in got["result"]["instructions"]
     assert rpc("notifications/initialized", id_=None)[0] == 202
     listed = rpc("tools/list")[1]["result"]["tools"]
-    assert len(listed) == len(tools.TOOLS) == 28
+    assert len(listed) == len(tools.TOOLS) == 29
     ack = next(t for t in listed if t["name"] == "acknowledge_finding")
     assert {"finding", "idempotency_key", "rationale"} <= set(ack["inputSchema"]["required"])
 
@@ -317,3 +317,19 @@ def test_an_items_neighbourhood_is_what_the_caller_may_see(store, world, issuer)
     assert {e["verb"] for e in only["edges"]} == {"owned_by"}
     db9 = item_key(store, "db9")
     assert use(store, issuer, "bob", "get_neighbourhood", item=db9)["error"] == "not_found"
+
+
+def test_the_lists(store, world, issuer):  # noqa: F811
+    norms = use(store, issuer, "bob", "list_norms")["norms"]
+    (placed,) = [n for n in norms if n["norm"] == PLACED]
+    assert placed["origin"] == "nomos" and placed["severity"] == "low"
+    # Counted over what each may see: cy also sees db9, which deviates.
+    (by_cy,) = [n for n in use(store, issuer, "cy", "list_norms")["norms"] if n["norm"] == PLACED]
+    assert placed["results"]["deviates"] == 2 and by_cy["results"]["deviates"] == 3
+    assert use(store, issuer, "bob", "list_norms", origin="cis")["norms"] == []
+    bob = use(store, issuer, "bob", "whoami")["person"]["id"]
+    mine = use(store, issuer, "bob", "list_findings", owner=bob)["findings"]
+    assert mine and all(f["item"]["id"] != item_key(store, "db9") for f in mine)
+    assert use(store, issuer, "bob", "list_findings", owner="per_zzzz")["findings"] == []
+    acts = use(store, issuer, "bob", "list_actions")
+    assert acts["remediations"] == [] and "stops" in acts

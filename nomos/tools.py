@@ -1,4 +1,4 @@
-"""Twenty of the tools of TOOLS.md, each limited by what the caller may see.
+"""Twenty-one of the tools of TOOLS.md, each limited by what the caller may see.
 
     whoami               Read     who the caller is, what they own, their limits
     list_my_actions      Read     everything waiting on the caller
@@ -8,6 +8,7 @@
     reach                Read     what can reach an item, or what it can reach
     list_systems         Read     systems the caller can see, and candidates for them
     list_findings        Read     findings on the caller's items, or their norms
+    list_norms           Read     adopted norms, and how many items conform to each
     get_finding          Read     one finding, its facts and its answers
     acknowledge_finding  Decide   the item's owner acknowledges
     request_waiver       Write    the item's owner asks; the norm's owner decides
@@ -718,16 +719,41 @@ def _visible_systems(store: Store, s: Scope):
 @tool(
     "list_systems",
     "Read",
-    "Systems the caller can see, and candidates proposed to them.",
+    "Systems the caller can see, with tier, owner and open findings by severity "
+    "(those the caller may see), and candidates proposed to them.",
 )
 def list_systems(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
     out = []
-    for row, view in _visible_systems(store, s):
+    seen = list(_visible_systems(store, s))
+    owners = _summaries(
+        store,
+        [r[0] for r in store.conn.execute(
+            "SELECT id FROM item WHERE g = %s AND key = ANY(%s)",
+            (store.graph(reconcile.VIEW), [row["owner"] for row, _ in seen if row["owner"]]),
+        )],
+    )  # fmt: skip
+    owner_of = {o["id"]: o for o in owners.values()}
+    rows = [
+        r
+        for r in _finding_rows(store, "f.state = 'open'", ())
+        if s.sees_finding(r["item"], r["norm"], authority.personal(r["deviations"]))
+    ]
+    in_systems = _system_ids(store, {r["item"] for r in rows})
+    counts: dict[str, dict] = {}
+    for r in rows:
+        for ident in in_systems.get(r["item"], []):
+            c = counts.setdefault(ident, {lv: 0 for lv in severity.LEVELS})
+            c[r["severity"]] += 1
+    for row, view in seen:
+        tier = (row["attributes"] or {}).get("criticality") or {}
         out.append(
             {
                 "system": row["identifier"],
                 "state": row["state"],
                 "members": row["members"],
+                "criticality": tier.get("value"),
+                "owner": owner_of.get(row["owner"]),
+                "open_findings": counts.get(row["identifier"], {lv: 0 for lv in severity.LEVELS}),
                 "owned_by_caller": s.answers_for(view),
             }
             | _observed(name=row["name"])
@@ -745,6 +771,7 @@ def list_systems(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
     state={"type": "string", "enum": ["open", "resolved", "all"]},
     severity={"type": "string", "enum": ["critical", "high", "medium", "low"]},
     norm={"type": "string"},
+    owner={"type": "string", "description": "only those this person (per_) answers for"},
     cursor={"type": "string"},
     limit={"type": "integer", "minimum": 1, "maximum": 200},
 )
@@ -767,6 +794,13 @@ def list_findings(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict
     ]
     if args.get("severity"):
         rows = [r for r in rows if r["severity"] == args["severity"]]
+    if args.get("owner"):
+        row = store.conn.execute(
+            "SELECT id FROM item WHERE g = %s AND key = %s AND class = 'Person'",
+            (store.graph(reconcile.VIEW), args["owner"]),
+        ).fetchone()
+        to = route.recipients(store, {r["item"] for r in rows}) if row else {}
+        rows = [r for r in rows if to.get(r["item"]) and to[r["item"]].item == row[0]]
     start = int(args["cursor"]) if args.get("cursor") else 0
     limit = int(args.get("limit") or PAGE)
     page = rows[start : start + limit]
@@ -774,6 +808,53 @@ def list_findings(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict
         "findings": _findings(store, page),
         "cursor": str(start + limit) if len(rows) > start + limit else None,
     }
+
+
+@tool(
+    "list_norms",
+    "Read",
+    "Every adopted norm: its title, owner, base severity, origin and references, the class "
+    "classes it selects, and how many items it selects conform, deviate or are unknown, counting "
+    "only items the caller may see.",
+    origin={"type": "string", "description": "e.g. cis, or nomos for Nomos's own"},
+    **{"class": {"type": "string"}},
+)
+def list_norms(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    norms = store.conn.execute(
+        "SELECT name, version, title, severity, meta FROM norm WHERE retired_at IS NULL "
+        "ORDER BY name"
+    ).fetchall()
+    counts: dict[str, dict] = {}
+    for norm, item, result in store.conn.execute("SELECT norm, item, result FROM evaluation"):
+        if s.sees(item):
+            c = counts.setdefault(norm, {"conforms": 0, "deviates": 0, "unknown": 0})
+            c[result] += 1
+    owners = {n: answers.norm_owner(store, n) for n, *_ in norms}
+    named = _summaries(store, {o for o in owners.values() if o})
+    out = []
+    for name, version, title, base, meta in norms:
+        origin = meta.get("origin") or "nomos"
+        cls = (meta.get("select") or {}).get("class") or []
+        classes = cls if isinstance(cls, list) else [cls]
+        if args.get("origin") and origin != args["origin"]:
+            continue
+        if args.get("class") and args["class"] not in classes:
+            continue
+        out.append(
+            {
+                "norm": name,
+                "version": version,
+                "severity": base,
+                "origin": origin,
+                "references": meta.get("references") or [],
+                "classes": classes,
+                "owner": named.get(owners[name]) if owners[name] else None,
+                "owned_by_caller": name in s.norms,
+                "results": counts.get(name, {"conforms": 0, "deviates": 0, "unknown": 0}),
+            }
+            | _observed(title=title)
+        )
+    return {"norms": out}
 
 
 @tool(
@@ -1058,12 +1139,26 @@ def _visible_remediation(store: Store, s: Scope, rid: int) -> int:
     "list_actions",
     "Read",
     "The actions Nomos can take to remedy a finding: what each changes, how it is undone, "
-    "and whether Nomos's owners have enabled it. Nothing is applied without the item's "
-    "owner approving that one change.",
+    "and whether Nomos's owners have enabled it; the stops in force; and the remediations "
+    "of findings the caller may see. Nothing is applied without the item's owner "
+    "approving that one change.",
 )
 def list_actions(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
     on = actuate.enabled(store)
     stops = actuate.stops(store)
+    # The remediations of findings the caller may see, latest first.
+    remediations = [
+        r
+        for r in store.conn.execute(
+            "SELECT r.id, r.action, r.state, r.finding, r.item, "
+            "(SELECT max(at) FROM remediation_step WHERE remediation = r.id), "
+            "f.norm, f.deviations FROM remediation r JOIN finding f ON f.id = r.finding "
+            "ORDER BY r.id DESC LIMIT 200"
+        ).fetchall()
+        if s.sees_finding(r[4], r[6], authority.personal(r[7]))
+    ]
+    remediations = [r[:6] for r in remediations]
+    who = _summaries(store, {r[4] for r in remediations})
     return {
         "actions": [a.describe() | {"enabled": a.name in on} for a in actuate.ACTIONS.values()],
         "stopped_everywhere": any(x["scope"] == "all" for x in stops),
@@ -1071,6 +1166,22 @@ def list_actions(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
             {"stop": x["id"], "why": x["why"], "at": _t(x["at"])}
             for x in stops
             if x["scope"] == "owner" and x["person"] == p.person
+        ],
+        "stops": [
+            {"stop": x["id"], "scope": x["scope"], "at": _t(x["at"])} | _observed(why=x["why"])
+            for x in stops
+            if s.everything or x["scope"] == "all" or x["person"] == p.person
+        ],
+        "remediations": [
+            {
+                "remediation": rid,
+                "action": action_,
+                "state": state,
+                "finding": _fnd(f),
+                "item": who[item]["id"],
+                "at": _t(at),
+            }
+            for rid, action_, state, f, item, at in remediations
         ],
     }
 

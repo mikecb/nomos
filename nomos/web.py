@@ -134,7 +134,7 @@ TEMPLATES = {
     "base.html": """{% from "macros.html" import item %}<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ title }} · Nomos</title><link rel="stylesheet" href="/static/app.css"></head><body>
-<header><a href="/"><strong>Nomos</strong></a>{% if who %}<a href="/">Waiting on you</a><a href="/approvals">Approvals</a><a href="/search">Search</a>{% endif %}
+<header><a href="/"><strong>Nomos</strong></a>{% if who %}<a href="/">Waiting on you</a><a href="/approvals">Approvals</a><a href="/findings">Findings</a><a href="/systems">Systems</a><a href="/norms">Norms</a><a href="/actions">Actions</a><a href="/search">Search</a>{% endif %}
 {% if dev %}<span class="dev">development issuer: not for real use</span>{% endif %}
 {% if who %}<span class="who">{{ who }} · <a href="/logout">Sign out</a></span>{% endif %}</header>
 <main>{% block main %}{% endblock %}</main></body></html>""",
@@ -345,6 +345,57 @@ decline it, and have it prepared again.</p>{% endif %}
 <label>Only to items of class<input type="text" name="far" list="classes" value="{{ r.far }}"></label>
 <p><button>Find paths</button></p></form>
 {% endblock %}""",
+    "findings.html": """{% extends "base.html" %}{% from "macros.html" import item %}{% block main %}
+<h1>Findings</h1>
+<form class="search" method="get" action="/findings">
+<label>State<select name="state">{% for v in ("open", "resolved", "all") %}<option{{ " selected" if q.state == v }}>{{ v }}</option>{% endfor %}</select></label>
+<label>Severity<select name="severity"><option value="">any</option>{% for v in levels|reverse %}<option{{ " selected" if q.severity == v }}>{{ v }}</option>{% endfor %}</select></label>
+<label>Norm<input type="text" name="norm" value="{{ q.norm }}"></label>
+<label>Who answers (“me”, or a per_ identifier)<input type="text" name="owner" value="{{ q.owner }}"></label>
+<button class="primary">List</button></form>
+<p class="muted">On items you own or under norms you own, most severe and oldest first.</p>
+<div class="wrap"><table><tr><th>Severity</th><th>Finding</th><th>Item</th><th>State</th><th class="nowrap">Since</th></tr>
+{% for f in r.findings %}<tr><td class="sev-{{ f.severity.effective }}">{{ f.severity.effective }}</td>
+<td><a href="/findings/{{ f.id }}">{{ f.observed.untrusted_title }}</a><br><span class="muted">{{ f.norm }}</span></td>
+<td>{{ item(f.item) }}</td><td>{{ f.state }}</td><td class="nowrap">{{ f.since|day }}</td></tr>{% else %}
+<tr><td colspan="5" class="muted">None.</td></tr>{% endfor %}</table></div>
+{% if r.cursor %}<p><a href="/findings?{{ more }}">More</a></p>{% endif %}{% endblock %}""",
+    "systems.html": """{% extends "base.html" %}{% from "macros.html" import item %}{% block main %}
+<h1>Systems</h1>
+<div class="wrap"><table><tr><th>System</th><th>State</th><th>Tier</th><th>Owner</th><th>Members</th>{% for lv in levels|reverse %}<th>{{ lv }}</th>{% endfor %}</tr>
+{% for x in systems %}<tr><td>{% if x.state == "candidate" %}<a href="/systems/candidates/{{ x.system }}">{{ x.observed.untrusted_name }}</a><br><span class="muted">candidate {{ x.system }}</span>{% else %}<a href="/items/{{ x.system }}">{{ x.observed.untrusted_name }}</a><br><span class="muted">{{ x.system }}{% if x.owned_by_caller %} · yours{% endif %}</span>{% endif %}</td>
+<td>{{ x.state }}</td><td>{{ x.criticality or "" }}</td><td>{% if x.owner %}{{ item(x.owner) }}{% endif %}</td><td>{{ x.members if x.members is not none }}</td>
+{% for lv in levels|reverse %}<td class="{{ 'sev-' ~ lv if x.open_findings and x.open_findings[lv] }}">{{ x.open_findings[lv] if x.open_findings else "" }}</td>{% endfor %}</tr>{% else %}
+<tr><td colspan="9" class="muted">None that you can see.</td></tr>{% endfor %}</table></div>
+<p class="muted">Open findings are those you may see.</p>{% endblock %}""",
+    "norms.html": """{% extends "base.html" %}{% from "macros.html" import item %}{% block main %}
+<h1>Norms</h1>
+<form class="search" method="get" action="/norms">
+<label>Origin<input type="text" name="origin" value="{{ q.origin }}"></label>
+<label>Class<input type="text" name="class" value="{{ q['class'] }}"></label>
+<button class="primary">List</button></form>
+<div class="wrap"><table><tr><th>Norm</th><th>Severity</th><th>Owner</th><th>Origin</th><th>Conform</th><th>Deviate</th><th>Unknown</th></tr>
+{% for n in norms %}<tr><td>{{ n.observed.untrusted_title }}<br><span class="muted">{{ n.norm }}{% if n.classes %} · {{ n.classes|join(", ") }}{% endif %}{% if n.owned_by_caller %} · yours{% endif %}</span></td>
+<td class="sev-{{ n.severity }}">{{ n.severity }}</td><td>{% if n.owner %}{{ item(n.owner) }}{% else %}<span class="muted">no one</span>{% endif %}</td>
+<td>{{ n.origin }}{% for r in n.references %}<br><span class="muted">{{ r.benchmark }} {{ r.version }} {{ r.recommendation }}</span>{% endfor %}</td>
+<td>{{ n.results.conforms }}</td><td>{% if n.results.deviates %}<a href="/findings?norm={{ n.norm|urlencode }}">{{ n.results.deviates }}</a>{% else %}0{% endif %}</td><td>{{ n.results.unknown }}</td></tr>{% else %}
+<tr><td colspan="7" class="muted">None.</td></tr>{% endfor %}</table></div>
+<p class="muted">Counts are of the items you may see.</p>{% endblock %}""",
+    "actions.html": """{% extends "base.html" %}{% block main %}
+<h1>Actions</h1>
+{% if a.stopped_everywhere %}<p class="note">Every action is stopped.</p>{% endif %}
+<div class="wrap"><table><tr><th>Action</th><th>Enabled</th><th>Change</th><th>Undone by</th></tr>
+{% for x in a.actions %}<tr><td>{{ x.title }}<br><span class="muted">{{ x.action }} · version {{ x.version }}</span></td>
+<td>{{ "yes" if x.enabled else "no" }}</td><td>{{ x.change }}</td><td class="muted">{{ x.undo }}</td></tr>{% endfor %}</table></div>
+<h2>Stops in force</h2>
+<div class="wrap"><table><tr><th>Stop</th><th>Over</th><th>Why</th><th class="nowrap">Since</th></tr>
+{% for x in a.stops %}<tr><td>{{ x.stop }}</td><td>{{ "everything" if x.scope == "all" else x.scope }}</td><td>{{ x.observed.untrusted_why }}</td><td class="nowrap">{{ x.at|day }}</td></tr>{% else %}
+<tr><td colspan="4" class="muted">None that you can see.</td></tr>{% endfor %}</table></div>
+<h2>Remediations</h2>
+<div class="wrap"><table><tr><th>Remediation</th><th>Action</th><th>State</th><th>Finding</th><th>Item</th><th class="nowrap">Last step</th></tr>
+{% for x in a.remediations %}<tr><td>{{ x.remediation }}</td><td>{{ x.action }}</td><td>{{ x.state }}</td>
+<td><a href="/findings/{{ x.finding }}">{{ x.finding }}</a></td><td><a href="/items/{{ x.item }}">{{ x.item }}</a></td><td class="nowrap">{{ x.at|day }}</td></tr>{% else %}
+<tr><td colspan="6" class="muted">None that you can see.</td></tr>{% endfor %}</table></div>{% endblock %}""",
     "reach.html": """{% extends "base.html" %}{% from "macros.html" import item %}{% block main %}
 <h1>{% if g.direction == "to" %}What can reach{% else %}What is reached from{% endif %} <a href="/items/{{ g.item }}">{{ g.item }}</a></h1>
 <p>{{ g.reachable_from if g.direction == "to" else g.reaches }} found{% if g.truncated %}; the shortest {{ g.paths|length }} shown{% endif %}.
@@ -964,6 +1015,36 @@ def create_app(
         g = tools.call(store, p, "reach", args)
         return page(request, "reach.html", title="Reach", g=g)
 
+    def findings_list(request: Request, p: auth.Principal):
+        fields = ("state", "severity", "norm", "owner", "cursor")
+        q = {k: request.query_params.get(k, "").strip() for k in fields}
+        q["state"] = q["state"] if q["state"] in ("open", "resolved", "all") else "open"
+        args = {k: q[k] for k in ("state", "severity", "norm", "cursor") if q[k]}
+        if q["owner"]:
+            me = q["owner"] == "me"
+            args["owner"] = tools.call(store, p, "whoami", {})["person"]["id"] if me else q["owner"]
+        r = tools.call(store, p, "list_findings", args | {"limit": 100})
+        more = urllib.parse.urlencode(
+            {k: v for k, v in q.items() if v} | {"cursor": r["cursor"] or ""}
+        )
+        return page(
+            request, "findings.html", title="Findings", r=r, q=q, more=more,
+            levels=severity.LEVELS,
+        )  # fmt: skip
+
+    def systems_list(request: Request, p: auth.Principal):
+        got = tools.call(store, p, "list_systems", {})["systems"]
+        return page(request, "systems.html", title="Systems", systems=got, levels=severity.LEVELS)
+
+    def norms_list(request: Request, p: auth.Principal):
+        q = {k: request.query_params.get(k, "").strip() for k in ("origin", "class")}
+        got = tools.call(store, p, "list_norms", {k: v for k, v in q.items() if v})["norms"]
+        return page(request, "norms.html", title="Norms", norms=got, q=q)
+
+    def actions_list(request: Request, p: auth.Principal):
+        got = tools.call(store, p, "list_actions", {})
+        return page(request, "actions.html", title="Actions", a=got)
+
     def stylesheet(request: Request):
         return Response(CSS, media_type="text/css", headers={"Cache-Control": "max-age=3600"})
 
@@ -984,6 +1065,10 @@ def create_app(
             Route("/", signed_in(home)),
             Route("/items/{ident}", signed_in(item_page)),
             Route("/items/{ident}/neighbourhood", signed_in(neighbourhood)),
+            Route("/findings", signed_in(findings_list)),
+            Route("/systems", signed_in(systems_list)),
+            Route("/norms", signed_in(norms_list)),
+            Route("/actions", signed_in(actions_list)),
             Route("/findings/{ident}", signed_in(finding_page)),
             Route("/findings/{ident}/answer", posted(answer), methods=["POST"]),
             Route("/findings/{ident}/waiver", posted(decide_waiver), methods=["POST"]),

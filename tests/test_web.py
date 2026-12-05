@@ -545,3 +545,30 @@ def test_the_items_owner_approves_a_remediation_on_its_card(store, dev, estate, 
     r = client.post(f"/remediations/{rid}", data=form_of(page, "approve"))
     assert r.status_code == 303 and actuate.get(store, rid)["state"] == "approved"
     assert f'id="rem-{rid}"' not in client.get("/approvals").text
+
+
+def test_the_lists(store, world, dev):  # noqa: F811
+    from nomos import systems
+
+    systems.suggest(store)
+    bob = dev_client(store, dev)
+    sign_in(bob, "bob@example.org")
+    w2_, db9 = item_key(store, "w2"), item_key(store, "db9")
+    findings = bob.get("/findings").text
+    assert f'href="/items/{w2_}"' in findings and db9 not in findings
+    assert f'href="/items/{w2_}"' in bob.get("/findings?owner=me&severity=low").text
+    assert "None." in bob.get("/findings?severity=critical").text
+    assert "None." in bob.get("/findings?owner=per_zzzz").text
+    assert "candidate 1" in bob.get("/systems").text
+    norms = bob.get("/norms").text
+    assert PLACED in norms and f"/findings?norm={PLACED}" in norms
+    assert PLACED not in bob.get("/norms?origin=cis").text
+    assert PLACED in bob.get("/norms?class=Workload").text
+    assert "Repository, Workload" in norms
+    assert PLACED not in bob.get("/norms?class=Credential").text
+    actions = bob.get("/actions").text
+    assert "aws.s3.block_public_access" in actions and "None that you can see." in actions
+    # cy, who owns db9, sees it listed; bob never does.
+    cy = dev_client(store, dev)
+    sign_in(cy, "cy@example.org")
+    assert f'href="/items/{db9}"' in cy.get("/findings").text
