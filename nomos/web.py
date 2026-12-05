@@ -27,15 +27,17 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from jinja2 import DictLoader, Environment, select_autoescape
 from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 
-from nomos import auth, reconcile, severity, tools
+from nomos import auth, reconcile, severity, systems, tools
 from nomos.store import Store
 
 SESSION_COOKIE, LOGIN_COOKIE = "nomos_session", "nomos_login"
@@ -58,6 +60,11 @@ GRAPH_HEADERS = HEADERS | {
 STATIC = Path(__file__).parent / "static"
 CYTOSCAPE = "cytoscape-3.35.0.min.js"
 SCRIPTS = (CYTOSCAPE, "graph.js")
+DONE = {
+    "acknowledge": "Acknowledged. It is recorded below, with your plan.",
+    "waiver": "A waiver is asked for. The norm's owner decides.",
+    "dispute": "The norm is disputed. The norm's owner answers.",
+}
 
 # The siblings' palette and type; wider and denser than theirs (DESIGN 13.5).
 CSS = """
@@ -80,6 +87,18 @@ td.nowrap, th.nowrap { white-space:nowrap; }
 .note { border-left:3px solid var(--warn); padding:.4rem .7rem; background:var(--card); margin:0 0 .8rem; }
 .dev { background:var(--warn); color:var(--bg); padding:.15rem .5rem; border-radius:.3rem; font-size:.85rem; }
 .wrap { overflow-x:auto; }
+.note.ok { border-left-color:var(--ok); }
+.answers { display:grid; grid-template-columns:repeat(auto-fit,minmax(20rem,1fr)); gap:.8rem;
+  align-items:start; }
+fieldset { border:1px solid var(--line); border-radius:.35rem; display:flex; flex-direction:column; gap:.4rem; }
+legend { color:var(--muted); padding:0 .3rem; }
+.answers .card, form.card { display:flex; flex-direction:column; gap:.5rem; margin:0; }
+.answers h3, form.card h3 { font-size:.95rem; margin:0; }
+.answers label, form.card label { display:flex; flex-direction:column; gap:.15rem; color:var(--muted); }
+.answers button, form.card button { align-self:flex-start; }
+label.choice { flex-direction:row !important; gap:.5rem !important; align-items:baseline; color:var(--fg) !important; }
+input[type=date] { font:inherit; padding:.3rem .5rem; border:1px solid var(--line); border-radius:.35rem;
+  background:var(--card); color:var(--fg); }
 .graph { position:relative; height:30rem; border:1px solid var(--line); border-radius:.4rem;
   background:var(--card); margin:0 0 .4rem; }
 .sev-critical, .sev-high { color:var(--bad); font-weight:600; } .sev-medium { color:var(--warn); }
@@ -98,7 +117,10 @@ input[type=email], input[type=text] { font:inherit; padding:.3rem .5rem; border:
 """
 
 TEMPLATES = {
-    "macros.html": """{% macro item(i) -%}
+    "macros.html": """{% macro hidden(kind) -%}
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="kind" value="{{ kind }}">
+<input type="hidden" name="idem" value="{{ idem }}">
+{%- endmacro %}{% macro item(i) -%}
 <a href="/items/{{ i.id }}">{{ i.observed.untrusted_label or i.id }}</a><br><span class="muted">{{ i.class }}{% if i.type %} · {{ i.type }}{% endif %}</span>
 {%- endmacro %}""",
     "base.html": """{% from "macros.html" import item %}<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -137,7 +159,7 @@ escalates when it falls due.</p>
 {% if a.systems_to_confirm %}<h2>Systems to confirm</h2>
 <p class="muted">Nomos found these and thinks you own them. Confirming one names you its owner and sets its tier.</p>
 <div class="wrap"><table><tr><th>System</th><th>Name</th></tr>
-{% for s in a.systems_to_confirm %}<tr><td><a href="/items/{{ s.system }}">{{ s.system }}</a></td><td>{{ s.observed.untrusted_name }}</td></tr>{% endfor %}
+{% for s in a.systems_to_confirm %}<tr><td><a href="/systems/candidates/{{ s.system }}">Candidate {{ s.system }}</a></td><td>{{ s.observed.untrusted_name }}</td></tr>{% endfor %}
 </table></div>{% endif %}
 {% if a.bindings_to_decide %}<h2>Control bindings to decide</h2>
 <div class="wrap"><table><tr><th>Binding</th><th>Sub-control</th><th>Class</th><th>Version waiting</th></tr>
@@ -178,15 +200,34 @@ escalates when it falls due.</p>
 <tr><td colspan="3" class="muted">None that you can see.</td></tr>{% endfor %}</table></div>
 {% for src in scripts %}<script src="/static/{{ src }}"></script>{% endfor %}
 {% endblock %}""",
-    "finding.html": """{% extends "base.html" %}{% from "macros.html" import item %}{% block main %}
+    "finding.html": """{% extends "base.html" %}{% from "macros.html" import item, hidden with context %}{% block main %}
 <h1>{{ f.observed.untrusted_title }}</h1>
 <p class="muted">{{ f.id }} · {{ f.norm }} · <span class="sev-{{ f.severity.effective }}">{{ f.severity.effective }}</span>{% if f.severity.effective != f.severity.base %} (raised from {{ f.severity.base }}{% if f.severity.raised_for %} for {{ f.severity.raised_for|join(", ") }}{% endif %}){% endif %}
  · {{ f.state }} since {{ f.since|day }} · opened {{ f.opened_at|day }}</p>
 <div class="wrap"><table><tr><th>Item</th><th>Why</th></tr><tr><td>{{ item(f.item) }}</td>
 <td><ul>{% for r in f.observed.untrusted_reasons %}<li>{{ r }}</li>{% endfor %}</ul>
 <span class="muted">Opened: {{ f.observed.untrusted_why_opened }}</span></td></tr></table></div>
-{% if f.answered_by_caller or f.norm_owned_by_caller %}<p class="muted">{% if f.answered_by_caller %}You answer for its item.{% endif %}
-{% if f.norm_owned_by_caller %}You own its norm.{% endif %} You or your agent answer it through Nomos's tools.</p>{% endif %}
+{% if done %}<p class="note ok">{{ done }}</p>{% endif %}
+{% if f.norm_owned_by_caller %}<p class="muted">You own its norm.</p>{% endif %}
+{% if f.answered_by_caller and f.state != "resolved" %}<h2>Answer</h2>
+<p class="muted">You answer for its item. Until it is answered it escalates when it falls due. Your agent
+can answer it through Nomos's tools as well.</p>
+<div class="answers">
+<form class="card" method="post" action="/findings/{{ f.id }}/answer">{{ hidden("acknowledge") }}
+<h3>Acknowledge</h3><span class="muted">The finding is right, and it will be fixed.</span>
+<label>What will be done, and by when<textarea name="plan" rows="3" maxlength="2000"></textarea></label>
+<button class="primary">Acknowledge</button></form>
+<form class="card" method="post" action="/findings/{{ f.id }}/answer">{{ hidden("waiver") }}
+<h3>Ask for a waiver</h3><span class="muted">Accept it for a time. The norm's owner decides.</span>
+<label>Why<textarea name="why" rows="2" required maxlength="2000"></textarea></label>
+<label>What is done in its place<textarea name="instead" rows="2" required maxlength="2000"></textarea></label>
+<label>Until<input type="date" name="until" required min="{{ today }}" max="{{ year_on }}"></label>
+<button>Ask for a waiver</button></form>
+<form class="card" method="post" action="/findings/{{ f.id }}/answer">{{ hidden("dispute") }}
+<h3>Dispute the norm</h3><span class="muted">The norm is wrong for this item. The norm's owner answers.</span>
+<label>Why<textarea name="why" rows="3" required maxlength="2000"></textarea></label>
+<button>Dispute</button></form>
+</div>{% endif %}
 {% if f.answers.waiver or f.answers.request or f.answers.dispute %}<h2>Standing</h2><ul>
 {% if f.answers.waiver %}<li>Waived{% if f.answers.waiver.until %} until {{ f.answers.waiver.until|day }}{% endif %}.</li>{% endif %}
 {% if f.answers.request %}<li>A waiver is asked for{% if f.answers.request.until %}, until {{ f.answers.request.until|day }}{% endif %}, and not yet decided.</li>{% endif %}
@@ -205,6 +246,19 @@ escalates when it falls due.</p>
 <div class="wrap"><table><tr><th class="nowrap">When</th><th>Event</th><th>Detail</th></tr>
 {% for x in f.history %}<tr><td class="nowrap">{{ x.at|day }}</td><td>{{ x.event }}</td><td>{{ x.observed.untrusted_detail|value }}</td></tr>{% endfor %}
 </table></div>{% endblock %}""",
+    "candidate.html": """{% extends "base.html" %}{% from "macros.html" import hidden with context %}{% block main %}
+<h1>Confirm a system</h1>
+<p class="muted">Candidate {{ c.system }}. Nomos found it and thinks you own it. Confirming it names you
+its owner, gives it a permanent identifier and enters it in the catalog.</p>
+<form class="card" method="post" action="/systems/candidates/{{ c.system }}">{{ hidden("confirm") }}
+<label>Name<input type="text" name="name" value="{{ c.observed.untrusted_name }}" required maxlength="200"></label>
+<fieldset><legend>Its tier</legend>
+{% for t in tiers %}{% set d = worded[t] %}<label class="choice"><input type="radio" name="criticality" value="{{ t }}">
+<span><strong>{{ t }}</strong>{% if d %} <span class="muted">as worded in version {{ d.version }}</span><br>{{ d.untrusted_definition }}{% else %}<br><span class="muted">Its wording has not been read from Pallas.</span>{% endif %}</span></label>
+{% endfor %}<label class="choice"><input type="radio" name="criticality" value="" checked>
+<span>Not now <span class="muted">(it can be set later)</span></span></label></fieldset>
+<label>Why it is yours, and why this tier<textarea name="rationale" rows="2" required maxlength="2000"></textarea></label>
+<button class="primary">Confirm</button></form>{% endblock %}""",
     "search.html": """{% extends "base.html" %}{% from "macros.html" import item %}{% block main %}
 <h1>Search</h1>
 <datalist id="classes">{% for c in classes %}<option value="{{ c }}">{% endfor %}</datalist>
@@ -625,7 +679,92 @@ def create_app(
 
     def finding_page(request: Request, p: auth.Principal):
         f = tools.call(store, p, "get_finding", {"finding": request.path_params["ident"]})
-        return page(request, "finding.html", title=f["observed"]["untrusted_title"], f=f)
+        today = datetime.fromtimestamp(clock(), UTC).date()
+        return page(
+            request,
+            "finding.html",
+            title=f["observed"]["untrusted_title"],
+            f=f,
+            done=DONE.get(request.query_params.get("done", "")),
+            idem=secrets.token_urlsafe(12),
+            today=today.isoformat(),
+            year_on=(today + timedelta(days=365)).isoformat(),
+        )
+
+    def posted(handler):
+        """A form a person sent from one of our pages: it must carry their
+        session's CSRF token. Then as any page, as the person."""
+        inner = signed_in(handler)
+
+        async def wrapped(request: Request):
+            session = unseal(request.cookies.get(SESSION_COOKIE))
+            form = {k: str(v).strip() for k, v in (await request.form()).items()}
+            if session is not None and not hmac.compare_digest(
+                session["csrf"], form.get("csrf", "")
+            ):
+                return message(
+                    request,
+                    "That could not be done",
+                    "The form was not one this browser was given. Go back, reload it and try again.",
+                    403,
+                )
+            request.state.form = form
+            return await run_in_threadpool(inner, request)
+
+        return wrapped
+
+    def answer(request: Request, p: auth.Principal):
+        form, f = request.state.form, request.path_params["ident"]
+        kind, key = form.get("kind"), form.get("idem") or secrets.token_urlsafe(12)
+        common = {"finding": f, "idempotency_key": f"web:{key}"}
+        if kind == "acknowledge":
+            plan = form.get("plan", "")
+            args = {"rationale": plan or "acknowledged in the web view"}
+            args |= {"plan": plan} if plan else {}
+            tools.call(store, p, "acknowledge_finding", common | args)
+        elif kind == "waiver":
+            args = {k: form.get(k, "") for k in ("why", "instead", "until")}
+            tools.call(store, p, "request_waiver", common | args | {"rationale": args["why"]})
+        elif kind == "dispute":
+            why = form.get("why", "")
+            tools.call(store, p, "dispute_norm", common | {"why": why, "rationale": why})
+        else:
+            return message(request, "That could not be done", "There is no such answer.", 400)
+        return RedirectResponse(f"/findings/{f}?done={kind}", status_code=303)
+
+    def candidate(p: auth.Principal, n: str) -> tuple[dict, dict]:
+        mine = tools.call(store, p, "list_my_actions", {})
+        for c in mine["systems_to_confirm"]:
+            if str(c["system"]) == n:
+                return c, mine.get("criticality_tiers", {})
+        raise tools.ToolError("not_found", f"no candidate system {n} proposed to you")
+
+    def candidate_page(request: Request, p: auth.Principal):
+        c, tiers = candidate(p, request.path_params["n"])
+        return page(
+            request,
+            "candidate.html",
+            title="Confirm a system",
+            c=c,
+            tiers=systems.TIERS,
+            worded=tiers,
+            idem=secrets.token_urlsafe(12),
+        )
+
+    def confirm(request: Request, p: auth.Principal):
+        form = request.state.form
+        c, _tiers = candidate(p, request.path_params["n"])
+        args = {
+            "system": c["system"],
+            "idempotency_key": f"web:{form.get('idem') or secrets.token_urlsafe(12)}",
+            "rationale": form.get("rationale", ""),
+        }
+        if form.get("name") and form["name"] != c["observed"]["untrusted_name"]:
+            args["name"] = form["name"]
+        if form.get("criticality"):
+            args["criticality"] = form["criticality"]
+        got = tools.call(store, p, "confirm_system", args)
+        return RedirectResponse(f"/items/{got['system']}", status_code=303)
 
     def classes() -> list[str]:
         return [
@@ -694,6 +833,9 @@ def create_app(
             Route("/items/{ident}", signed_in(item_page)),
             Route("/items/{ident}/neighbourhood", signed_in(neighbourhood)),
             Route("/findings/{ident}", signed_in(finding_page)),
+            Route("/findings/{ident}/answer", posted(answer), methods=["POST"]),
+            Route("/systems/candidates/{n}", signed_in(candidate_page)),
+            Route("/systems/candidates/{n}", posted(confirm), methods=["POST"]),
             Route("/search", signed_in(search)),
             Route("/reach", signed_in(reach)),
             Route("/login", login),

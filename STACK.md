@@ -4031,3 +4031,36 @@ see is not found, as a page and as JSON; the item page's policy allows
 scripts from Nomos alone and no other page allows any; the library served
 is the pinned one, and nothing else under `/static` is served. In a
 browser (Chromium), the graph draws and expands with no refusals.
+
+## 65. The web view: owners' answers, 2026-12-05
+
+The fifth step of the web view (DESIGN 13.7): a person answers on the
+page what is theirs to answer (DESIGN 13.2).
+
+- **On a finding's page**, whoever answers for its item may acknowledge
+  it (with a plan), ask for a waiver (why, what is done in its place, and
+  until when, at most a year on) or dispute the norm (why). Each is the
+  tool an agent would call (`acknowledge_finding`, `request_waiver`,
+  `dispute_norm`), as the person, with what they wrote as the rationale;
+  the page then says what was recorded. These are a person's own acts, so
+  they need a person but not a fresh sign-in. A finding that is resolved,
+  or one the person does not answer for, offers no form.
+- **A candidate system has a page**, `/systems/candidates/{n}`, linked from
+  Waiting on you. Its proposed owner may correct its name, choose a tier
+  against Pallas's wording of each (or say that the wording has not been
+  read, or leave the tier for later) and confirm it, with why, through
+  `confirm_system`. The page then goes to the confirmed system.
+- **Every form carries the session's CSRF token**, checked before anything
+  is done; without it, or signed out, nothing is said. Each form also
+  carries an idempotency key, so a form sent twice is said once.
+- A refusal (a waiver with no date, one too far away, an item that is not
+  the person's) is shown as the tool gives it, with the status it implies.
+
+**Tested:** bob disputes on the page, the dispute recorded once though
+sent twice, and refused with a token not his session's; a waiver refused
+with a malformed date, then asked for until a date; bob cannot answer for
+db9, which he may not see, and a signed-out form is sent to sign in; dee,
+the norm's owner, is offered no owner's answer; bob confirms his candidate
+with a new name and a tier, after which it is no candidate, and cy cannot
+open it. In a browser, the forms are laid out and an acknowledgement goes
+through.
