@@ -4112,3 +4112,42 @@ Rego, with its what-if, is adopted on commit, and Rego that is not a norm
 is refused; bob lifts his own stop from his agent's draft; an unknown
 kind, a norm not adopted, a step out of range and an item that is not a
 team are refused, each naming its field; a draft left 15 days expires.
+
+## 67. The web view: Approvals, 2026-12-05
+
+The seventh step of the web view (DESIGN 13.7): the Approvals page, one
+card for each human-only action waiting on the person (DESIGN 13.2).
+
+- **Drafts** (66) waiting on the person, each saying what committing does,
+  why it was prepared and by whom, the change itself as data, and for
+  norms the what-if: how many findings would open, close and change, by
+  who answers for them, as far as the person may see. A stale draft says
+  so and offers only Decline. Each draft has its own page,
+  `/approvals/drf_...`, the link the draft tool returns; its preparer may
+  read it there and withdraw it.
+- **Waivers asked of the norm's owner**: the finding, why, what is done
+  instead and until when, to grant (`decide_waiver`) or refuse with why.
+- **Remediations asked of the item's owner**: the action's exact change,
+  how it is undone, its parameters as read from the facts and what else it
+  reaches, to approve (`approve_remediation`) or refuse with why.
+  `list_my_actions` gains `remediations_to_approve`.
+- **Committing, granting and approving need a sign-in from the last ten
+  minutes.** With an older one, the card offers to sign in again
+  (`/login?fresh=1`, which asks the identity provider for a new sign-in)
+  and comes back to the same card; a form sent with an older one is sent
+  there too, and nothing is done. Declining and refusing need only a
+  session. Every form carries the session's CSRF token.
+- **Waiting on you** says how many approvals there are, and the header
+  links to the page.
+
+Not yet: a remediation's card shows its preconditions as they were read
+when it was asked for, not as a fresh read finds them, and carries no
+what-if (DESIGN 13.2 asks for both).
+
+**Tested:** dee commits bob's draft to retire a norm from its card, after
+being sent to sign in again because her sign-in had aged, and the norm is
+retired only then; bob, its preparer, reads the committed draft and cy
+does not find it; dee declines one draft and bob withdraws another but
+cannot commit it; dee grants a waiver bob asked for; dana approves a
+remediation of her bucket after signing in again, and it is approved only
+then. In a browser the page lays out with no errors.

@@ -273,6 +273,13 @@ def list_my_actions(store: Store, p: auth.Principal, s: Scope, args: dict) -> di
         "to_decide": decide_,
         "systems_to_confirm": candidates,
         "bindings_to_decide": bindings,
+        "remediations_to_approve": [
+            _remediation_out(store, s, rid)
+            for (rid, f) in store.conn.execute(
+                "SELECT id, finding FROM remediation WHERE state = 'requested' ORDER BY id"
+            ).fetchall()
+            if me and answers.item_owner(store, f) == me
+        ],
         "approvals_to_commit": [
             {
                 "draft": drafts.ident(d["id"]),
