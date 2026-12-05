@@ -18,6 +18,14 @@ x-nomos: &nomos
     # must name. Its discovery document must name exactly this issuer.
     NOMOS_ISSUER: ${NOMOS_ISSUER:?set NOMOS_ISSUER to the identity provider's issuer URL}
     NOMOS_AUDIENCE: ${NOMOS_AUDIENCE:?set NOMOS_AUDIENCE to the audience tokens are issued for}
+    # The web view (DESIGN 13): its registration with the identity provider,
+    # the URL people reach it at (the provider sends them back to
+    # <url>/callback), and a secret of at least 32 random characters that
+    # signs its cookies. Without the secret the server serves no web view.
+    NOMOS_WEB_CLIENT_ID: ${NOMOS_WEB_CLIENT_ID:-}
+    NOMOS_WEB_CLIENT_SECRET: ${NOMOS_WEB_CLIENT_SECRET:-}
+    NOMOS_PUBLIC_URL: ${NOMOS_PUBLIC_URL:-http://localhost:8480}
+    NOMOS_SESSION_SECRET: ${NOMOS_SESSION_SECRET:-}
     # Which feeds each service may read: `client=feed,feed;client=feed`.
     NOMOS_FEED_READERS: ${NOMOS_FEED_READERS:-}
     # Tokens for sources read by `collect`, where one is read.

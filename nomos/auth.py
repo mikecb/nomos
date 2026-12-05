@@ -315,6 +315,7 @@ class DevIssuer:
         signed_in_ago: timedelta = timedelta(0),
         lifetime: timedelta = timedelta(hours=1),
         now: float | None = None,
+        nonce: str | None = None,
     ) -> str:
         now = time.time() if now is None else now
         claims = {
@@ -332,4 +333,6 @@ class DevIssuer:
             claims["azp"] = client
         if actor:
             claims["act"] = {"sub": actor}
+        if nonce:
+            claims["nonce"] = nonce
         return jwt.encode(claims, self.key, algorithm="ES256", headers={"kid": "dev"})
