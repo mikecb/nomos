@@ -37,7 +37,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 
-from nomos import auth, reconcile, severity, systems, tools
+from nomos import actuate, auth, drafts, reconcile, severity, systems, tools
 from nomos.store import Store
 
 SESSION_COOKIE, LOGIN_COOKIE = "nomos_session", "nomos_login"
@@ -88,6 +88,14 @@ td.nowrap, th.nowrap { white-space:nowrap; }
 .dev { background:var(--warn); color:var(--bg); padding:.15rem .5rem; border-radius:.3rem; font-size:.85rem; }
 .wrap { overflow-x:auto; }
 .note.ok { border-left-color:var(--ok); }
+.approval h2 { margin-top:0; } .approval.stale { border-color:var(--warn); }
+.decide { display:flex; flex-wrap:wrap; gap:1rem; align-items:flex-end; margin-top:.6rem; }
+.decide form { display:flex; gap:.5rem; align-items:flex-end; flex-wrap:wrap; }
+.decide label { display:flex; flex-direction:column; gap:.15rem; color:var(--muted); }
+a.button { display:inline-block; padding:.35rem .8rem; border-radius:.35rem; background:var(--accent);
+  color:#fff; text-decoration:none; }
+pre { background:var(--bg); border:1px solid var(--line); border-radius:.35rem; padding:.5rem;
+  overflow-x:auto; font-size:.85rem; margin:.3rem 0; }
 .answers { display:grid; grid-template-columns:repeat(auto-fit,minmax(20rem,1fr)); gap:.8rem;
   align-items:start; }
 fieldset { border:1px solid var(--line); border-radius:.35rem; display:flex; flex-direction:column; gap:.4rem; }
@@ -126,7 +134,7 @@ TEMPLATES = {
     "base.html": """{% from "macros.html" import item %}<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ title }} · Nomos</title><link rel="stylesheet" href="/static/app.css"></head><body>
-<header><a href="/"><strong>Nomos</strong></a>{% if who %}<a href="/">Waiting on you</a><a href="/search">Search</a>{% endif %}
+<header><a href="/"><strong>Nomos</strong></a>{% if who %}<a href="/">Waiting on you</a><a href="/approvals">Approvals</a><a href="/search">Search</a>{% endif %}
 {% if dev %}<span class="dev">development issuer: not for real use</span>{% endif %}
 {% if who %}<span class="who">{{ who }} · <a href="/logout">Sign out</a></span>{% endif %}</header>
 <main>{% block main %}{% endblock %}</main></body></html>""",
@@ -140,7 +148,9 @@ It is for trying Nomos out, never for real use.</p>
 <p><label>Sign in as <input type="email" name="email" required autofocus></label>
 <button class="primary">Sign in</button></p></form>{% endblock %}""",
     "home.html": """{% extends "base.html" %}{% from "macros.html" import item %}{% block main %}<h1>Waiting on you</h1>
-{% if not (a.findings_to_answer or a.to_decide or a.systems_to_confirm or a.bindings_to_decide) %}
+{% set approvals = a.approvals_to_commit|length + a.remediations_to_approve|length + a.to_decide|selectattr("asks", "equalto", "waiver")|list|length %}
+{% if approvals %}<p class="note"><a href="/approvals">{{ approvals }} approval{{ "s" if approvals > 1 }} to commit</a>: what only you, signed in yourself, can do.</p>{% endif %}
+{% if not (a.findings_to_answer or a.to_decide or a.systems_to_confirm or a.bindings_to_decide or approvals) %}
 <p class="muted">Nothing is waiting on you.</p>{% endif %}
 {% if a.findings_to_answer %}<h2>Findings to answer</h2>
 <p class="muted">On items you own. Acknowledge one, ask for a waiver or dispute its norm; until then it
@@ -259,6 +269,53 @@ its owner, gives it a permanent identifier and enters it in the catalog.</p>
 <span>Not now <span class="muted">(it can be set later)</span></span></label></fieldset>
 <label>Why it is yours, and why this tier<textarea name="rationale" rows="2" required maxlength="2000"></textarea></label>
 <button class="primary">Confirm</button></form>{% endblock %}""",
+    "approvals.html": """{% extends "base.html" %}{% from "macros.html" import item, hidden with context %}{% block main %}
+<h1>Approvals</h1>
+<p class="muted">Each of these is for you to commit or decline. Committing is your own act, not your agent's,
+and needs a sign-in from the last {{ fresh_minutes }} minutes{% if not fresh %}: yours is older, so
+<a href="/login?fresh=1&amp;next={{ here|urlencode }}">sign in again</a> to commit{% endif %}. Declining needs only
+that you are signed in, and says why.</p>
+{% if not (drafts or waivers or remediations) %}<p class="muted">Nothing is waiting for your approval.</p>{% endif %}
+{% for d in drafts %}<section class="card approval{{ ' stale' if d.stale }}" id="{{ d.draft }}">
+<h2>{{ d.observed.untrusted_says }}</h2>
+<p class="muted">{{ d.draft }} · {{ d.kind }} · prepared {{ d.prepared_at|day }}{% if d.prepared_by %} by {{ d.prepared_by.observed.untrusted_label or d.prepared_by.id }}{% endif %} · expires {{ d.expires_at|day }}</p>
+<p>Why: {{ d.observed.untrusted_rationale }}</p>
+<p class="muted">The change itself:</p><pre>{{ d.args|tojson(indent=2) }}</pre>
+{% if d.what_if %}{% set w = d.what_if %}<p>If committed, findings would open: <strong>{{ w.opened|length }}</strong>,
+close: <strong>{{ w.closed|length }}</strong>, change: <strong>{{ w.changed|length }}</strong>{% if w.not_shown %}
+(and {{ w.not_shown }} you may not see){% endif %}.</p>
+{% if w.by_owner %}<div class="wrap"><table><tr><th>Who answers</th><th>Open</th><th>Close</th><th>Change</th></tr>
+{% for o, c in w.by_owner|dictsort %}<tr><td>{% if o != "nobody" %}<a href="/items/{{ o }}">{{ o }}</a>{% else %}<span class="muted">no one</span>{% endif %}</td>
+<td>{{ c.opened }}</td><td>{{ c.closed }}</td><td>{{ c.changed }}</td></tr>{% endfor %}</table></div>{% endif %}{% endif %}
+{% if d.state != "waiting" %}<p class="note">It is {{ d.state }}.</p>
+{% else %}{% if d.stale %}<p class="note">What this was prepared against has changed since. It cannot be committed:
+decline it, and have it prepared again.</p>{% endif %}
+<div class="decide">{% if d.may_commit and not d.stale %}{% if fresh %}<form method="post" action="/approvals/{{ d.draft }}">{{ hidden("commit") }}
+<button class="primary">Commit</button></form>{% else %}<a class="button" href="/login?fresh=1&amp;next=/approvals/{{ d.draft }}">Sign in again to commit</a>{% endif %}{% endif %}
+<form method="post" action="/approvals/{{ d.draft }}">{{ hidden("decline") }}
+<label>Why decline{% if not d.may_commit %} (withdraw){% endif %}<input type="text" name="why" required maxlength="2000"></label><button>Decline</button></form></div>{% endif %}
+</section>{% endfor %}
+{% for f in waivers %}{% set r = f.answers.request %}<section class="card approval" id="{{ f.id }}">
+<h2>Waive “{{ f.observed.untrusted_title }}” for {{ f.item.observed.untrusted_label or f.item.id }}{% if r.until %}, until {{ r.until|day }}{% endif %}</h2>
+<p class="muted"><a href="/findings/{{ f.id }}">{{ f.id }}</a> · {{ f.norm }} · <span class="sev-{{ f.severity.effective }}">{{ f.severity.effective }}</span> · asked {{ r.at|day }}{% if r.by %} by <a href="/items/{{ r.by }}">{{ r.by }}</a>{% endif %}</p>
+<p>Why: {{ r.why|value }}</p><p>Instead: {{ r.instead|value }}</p>
+<div class="decide">{% if fresh %}<form method="post" action="/findings/{{ f.id }}/waiver">{{ hidden("grant") }}
+<button class="primary">Grant the waiver</button></form>{% else %}<a class="button" href="/login?fresh=1&amp;next=/approvals%23{{ f.id }}">Sign in again to grant</a>{% endif %}
+<form method="post" action="/findings/{{ f.id }}/waiver">{{ hidden("refuse") }}
+<label>Why refuse<input type="text" name="why" required maxlength="2000"></label><button>Refuse</button></form></div>
+</section>{% endfor %}
+{% for r in remediations %}{% set a = actions[r.action] %}<section class="card approval" id="rem-{{ r.remediation }}">
+<h2>{{ a.title }} on <a href="/items/{{ r.item }}">{{ r.item }}</a></h2>
+<p class="muted">Remediation {{ r.remediation }} · {{ r.action }} version {{ r.version }} · for <a href="/findings/{{ r.finding }}">{{ r.finding }}</a></p>
+<p>{{ a.change }}</p><p class="muted">Undone by: {{ a.undo }}</p>
+<p class="muted">Its parameters, as read from the facts, and what else it reaches:</p>
+<pre>{{ {"params": r.params, "blast_radius": r.blast_radius}|tojson(indent=2) }}</pre>
+<div class="decide">{% if fresh %}<form method="post" action="/remediations/{{ r.remediation }}">{{ hidden("approve") }}
+<button class="primary">Approve this change</button></form>{% else %}<a class="button" href="/login?fresh=1&amp;next=/approvals%23rem-{{ r.remediation }}">Sign in again to approve</a>{% endif %}
+<form method="post" action="/remediations/{{ r.remediation }}">{{ hidden("refuse") }}
+<label>Why refuse<input type="text" name="why" required maxlength="2000"></label><button>Refuse</button></form></div>
+</section>{% endfor %}
+{% endblock %}""",
     "search.html": """{% extends "base.html" %}{% from "macros.html" import item %}{% block main %}
 <h1>Search</h1>
 <datalist id="classes">{% for c in classes %}<option value="{{ c }}">{% endfor %}</datalist>
@@ -732,6 +789,101 @@ def create_app(
             return message(request, "That could not be done", "There is no such answer.", 400)
         return RedirectResponse(f"/findings/{f}?done={kind}", status_code=303)
 
+    def fresh(request: Request) -> bool:
+        session = unseal(request.cookies.get(SESSION_COOKIE)) or {}
+        return clock() - float(session.get("auth_time", 0)) <= FRESH_SECONDS
+
+    def again(target: str) -> RedirectResponse:
+        """To sign in afresh, and then back to the same card."""
+        query = urllib.parse.urlencode({"fresh": "1", "next": target})
+        return RedirectResponse(f"/login?{query}", status_code=303)
+
+    def approvals(request: Request, p: auth.Principal):
+        mine = tools.call(store, p, "list_my_actions", {})
+        only = request.path_params.get("ident")
+        if only:
+            drafts_ = [tools.call(store, p, "get_approval", {"draft": only})]
+        else:
+            drafts_ = [
+                tools.call(store, p, "get_approval", {"draft": d["draft"]})
+                for d in mine["approvals_to_commit"]
+            ]
+        waivers = [
+            tools.call(store, p, "get_finding", {"finding": f["id"]})
+            for f in mine["to_decide"]
+            if f["asks"] == "waiver" and not only
+        ]
+        return page(
+            request,
+            "approvals.html",
+            title="Approvals",
+            drafts=drafts_,
+            waivers=waivers,
+            remediations=[] if only else mine["remediations_to_approve"],
+            actions={a.name: a for a in actuate.ACTIONS.values()},
+            fresh=fresh(request),
+            here=request.url.path,
+            idem=secrets.token_urlsafe(12),
+        )
+
+    def decide_draft(request: Request, p: auth.Principal):
+        form, ident = request.state.form, request.path_params["ident"]
+        try:
+            n = drafts.number(ident)
+            d = drafts.get(store, n)
+        except (ValueError, LookupError):
+            raise tools.ToolError("not_found", f"no draft {ident}") from None
+        if not drafts.visible(store, d, p.person):
+            raise tools.ToolError("not_found", f"no draft {ident}")
+        try:
+            if form.get("kind") == "commit":
+                if not fresh(request):
+                    return again(f"/approvals/{ident}")
+                drafts.commit(store, p, n)
+            elif form.get("kind") == "decline":
+                drafts.decline(store, p, n, form.get("why", ""))
+            else:
+                return message(request, "That could not be done", "There is no such answer.", 400)
+        except auth.Forbidden as e:
+            return message(request, "That could not be done", str(e), 403)
+        except (drafts.Stale, drafts.Gone) as e:
+            return message(request, "That could not be done", str(e), 409)
+        except ValueError as e:
+            return message(request, "That could not be done", str(e), 400)
+        return RedirectResponse(f"/approvals/{ident}", status_code=303)
+
+    def decide_waiver(request: Request, p: auth.Principal):
+        form, f = request.state.form, request.path_params["ident"]
+        grant = form.get("kind") == "grant"
+        if grant and not fresh(request):
+            return again(f"/approvals#{f}")
+        args = {
+            "finding": f,
+            "grant": grant,
+            "idempotency_key": f"web:{form.get('idem') or secrets.token_urlsafe(12)}",
+            "rationale": form.get("why") or "granted in the web view",
+        }
+        tools.call(store, p, "decide_waiver", args)
+        return RedirectResponse(f"/findings/{f}", status_code=303)
+
+    def decide_remediation(request: Request, p: auth.Principal):
+        form = request.state.form
+        try:
+            rid = int(request.path_params["n"])
+        except ValueError:
+            raise tools.ToolError("not_found", "no such remediation") from None
+        approve = form.get("kind") == "approve"
+        if approve and not fresh(request):
+            return again(f"/approvals#rem-{rid}")
+        args = {
+            "remediation": rid,
+            "approve": approve,
+            "idempotency_key": f"web:{form.get('idem') or secrets.token_urlsafe(12)}",
+            "rationale": form.get("why") or "approved in the web view",
+        } | ({"note": form["why"]} if form.get("why") else {})
+        r = tools.call(store, p, "approve_remediation", args)
+        return RedirectResponse(f"/findings/{r['finding']}", status_code=303)
+
     def candidate(p: auth.Principal, n: str) -> tuple[dict, dict]:
         mine = tools.call(store, p, "list_my_actions", {})
         for c in mine["systems_to_confirm"]:
@@ -834,6 +986,11 @@ def create_app(
             Route("/items/{ident}/neighbourhood", signed_in(neighbourhood)),
             Route("/findings/{ident}", signed_in(finding_page)),
             Route("/findings/{ident}/answer", posted(answer), methods=["POST"]),
+            Route("/findings/{ident}/waiver", posted(decide_waiver), methods=["POST"]),
+            Route("/approvals", signed_in(approvals)),
+            Route("/approvals/{ident}", signed_in(approvals)),
+            Route("/approvals/{ident}", posted(decide_draft), methods=["POST"]),
+            Route("/remediations/{n}", posted(decide_remediation), methods=["POST"]),
             Route("/systems/candidates/{n}", signed_in(candidate_page)),
             Route("/systems/candidates/{n}", posted(confirm), methods=["POST"]),
             Route("/search", signed_in(search)),

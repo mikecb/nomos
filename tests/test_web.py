@@ -8,7 +8,9 @@ import pytest
 from starlette.testclient import TestClient
 
 from nomos import api, auth, web
+from tests.test_actuate import estate  # noqa: F401
 from tests.test_answers import PLACED, w2  # noqa: F401
+from tests.test_auth import issuer  # noqa: F401
 from tests.test_rules import opa  # noqa: F401
 from tests.test_tools import db9_finding, fnd, item_key, world  # noqa: F401
 
@@ -417,3 +419,129 @@ def test_the_owner_confirms_a_candidate_system(store, world, dev):  # noqa: F811
     cy = dev_client(store, dev)
     sign_in(cy, "cy@example.org")
     assert cy.get(path).status_code == 404
+
+
+class Later:
+    """The web view's clock, which a test can move on."""
+
+    def __init__(self):
+        self.ahead = 0.0
+
+    def __call__(self) -> float:
+        return time.time() + self.ahead
+
+
+def timed_client(store, dev) -> tuple[TestClient, Later]:
+    clock = Later()
+    settings = web.WebSettings(issuer=dev.issuer, session_secret=SECRET)
+    return TestClient(web.create_app(store, settings, clock=clock), follow_redirects=False), clock
+
+
+def as_person(store, dev, email, actor=None):
+    claims = {"iss": dev.issuer, "sub": email, "email": email, "email_verified": True}
+    if actor:
+        claims["act"] = {"sub": actor}
+    return auth.principal(store, claims)
+
+
+def test_a_draft_is_committed_on_its_card(store, w2, dev):  # noqa: F811
+    from nomos import decide, drafts, rules
+    from tests.test_answers import rec
+
+    decide.bootstrap(store, rec(store, "dee"), by="operator")
+    n = drafts.prepare(store, as_person(store, dev, "bob@example.org"), "retire_norm",
+                       {"norm": PLACED}, "nobody uses it")  # fmt: skip
+    ident = drafts.ident(n)
+    client, clock = timed_client(store, dev)
+    sign_in(client, "dee@example.org")
+    assert "1 approval to commit" in client.get("/").text
+    page = client.get("/approvals").text
+    assert f'id="{ident}"' in page and "Retire the norm" in page and "nobody uses it" in page
+    assert "close: <strong>5</strong>" in page  # what retiring it would close
+    # Ten minutes on, committing needs a fresh sign-in, and comes back to the card.
+    clock.ahead = web.FRESH_SECONDS + 60
+    assert "Sign in again to commit" in client.get(f"/approvals/{ident}").text
+    fields = form_of(client.get(f"/approvals/{ident}").text, "decline") | {"kind": "commit"}
+    r = client.post(f"/approvals/{ident}", data=fields)
+    assert r.status_code == 303 and r.headers["location"].startswith("/login?fresh=1")
+    assert urllib.parse.quote(f"/approvals/{ident}", safe="") in r.headers["location"]
+    assert PLACED in {x.name for x in rules.adopted(store)}
+    sign_in(client, "dee@example.org", next_=f"/approvals/{ident}")
+    page = client.get(f"/approvals/{ident}").text
+    r = client.post(f"/approvals/{ident}", data=form_of(page, "commit"))
+    assert r.status_code == 303 and r.headers["location"] == f"/approvals/{ident}"
+    assert "It is committed" in client.get(f"/approvals/{ident}").text
+    assert PLACED not in {x.name for x in rules.adopted(store)}
+    assert "approval to commit" not in client.get("/").text
+    # Its preparer reads it; someone else does not find it.
+    bob = dev_client(store, dev)
+    sign_in(bob, "bob@example.org")
+    assert "It is committed" in bob.get(f"/approvals/{ident}").text
+    cy = dev_client(store, dev)
+    sign_in(cy, "cy@example.org")
+    assert cy.get(f"/approvals/{ident}").status_code == 404
+
+
+def test_a_draft_is_declined_or_withdrawn(store, w2, dev):  # noqa: F811
+    from nomos import decide, drafts
+    from tests.test_answers import rec
+
+    decide.bootstrap(store, rec(store, "dee"), by="operator")
+    bob_p = as_person(store, dev, "bob@example.org")
+    one = drafts.ident(drafts.prepare(store, bob_p, "retire_norm", {"norm": PLACED}, "r"))
+    two = drafts.ident(drafts.prepare(store, bob_p, "retire_norm", {"norm": PLACED}, "r"))
+    dee = dev_client(store, dev)
+    sign_in(dee, "dee@example.org")
+    page = dee.get(f"/approvals/{one}").text
+    r = dee.post(f"/approvals/{one}", data=form_of(page, "decline") | {"why": "not yet"})
+    assert r.status_code == 303 and "It is declined" in dee.get(f"/approvals/{one}").text
+    # bob may withdraw what he prepared, but not commit it.
+    bob = dev_client(store, dev)
+    sign_in(bob, "bob@example.org")
+    page = bob.get(f"/approvals/{two}").text
+    assert ">Commit<" not in page and "withdraw" in page
+    fields = form_of(page, "decline")
+    assert bob.post(f"/approvals/{two}", data=fields | {"kind": "commit"}).status_code == 403
+    assert bob.post(f"/approvals/{two}", data=fields | {"why": "wrong"}).status_code == 303
+    assert drafts.get(store, drafts.number(two))["state"] == "declined"
+
+
+def test_the_norms_owner_grants_a_waiver_on_its_card(store, w2, dev):  # noqa: F811
+    bob = as_person(store, dev, "bob@example.org")
+    api.answer(store, bob, w2, "waive", {"why": "a migration", "instead": "weekly review",
+                                         "until": "2027-01-31"})  # fmt: skip
+    client = dev_client(store, dev)
+    sign_in(client, "dee@example.org")
+    page = client.get("/approvals").text
+    assert "Grant the waiver" in page and "a migration" in page and "2027-01-31" in page
+    f = page.split('action="/findings/')[1].split("/waiver")[0]
+    r = client.post(f"/findings/{f}/waiver", data=form_of(page, "grant"))
+    assert r.status_code == 303
+    assert "Waived until 2027-01-31" in client.get(f"/findings/{f}").text
+    assert "Grant the waiver" not in client.get("/approvals").text
+
+
+def test_the_items_owner_approves_a_remediation_on_its_card(store, dev, estate, issuer):  # noqa: F811
+    from nomos import actuate
+    from tests.test_actuate import NAME
+    from tests.test_actuate import use as use_tool
+
+    r = use_tool(store, issuer, "dana", "request_remediation", finding=str(estate), action=NAME,
+                 _actor="remediation-agent")  # fmt: skip
+    rid = r["remediation"]
+    client, clock = timed_client(store, dev)
+    sign_in(client, "dana@example.org")
+    page = client.get("/approvals").text
+    assert f'id="rem-{rid}"' in page and "Approve this change" in page
+    assert actuate.action(NAME).change in page
+    clock.ahead = web.FRESH_SECONDS + 60
+    stale = client.get("/approvals").text
+    assert "Sign in again to approve" in stale
+    late = client.post(f"/remediations/{rid}", data=form_of(page, "approve"))
+    assert late.status_code == 303 and late.headers["location"].startswith("/login?fresh=1")
+    assert actuate.get(store, rid)["state"] == "requested"
+    sign_in(client, "dana@example.org", next_="/approvals")
+    page = client.get("/approvals").text
+    r = client.post(f"/remediations/{rid}", data=form_of(page, "approve"))
+    assert r.status_code == 303 and actuate.get(store, rid)["state"] == "approved"
+    assert f'id="rem-{rid}"' not in client.get("/approvals").text
