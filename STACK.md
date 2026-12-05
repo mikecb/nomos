@@ -4151,3 +4151,31 @@ does not find it; dee declines one draft and bob withdraws another but
 cannot commit it; dee grants a waiver bob asked for; dana approves a
 remediation of her bucket after signing in again, and it is approved only
 then. In a browser the page lays out with no errors.
+
+## 68. The web view: the lists, 2026-12-05
+
+The last step of the web view (DESIGN 13.7): the lists of DESIGN 13.2,
+each a page in the header and each read through a tool as the person.
+
+- **Findings** (`list_findings`): by state, severity, norm, and who answers
+  for them ("me", or a `per_` identifier, a new `owner` input), most
+  severe and oldest first, a hundred at a time.
+- **Systems** (`list_systems`, which now also gives each system's tier, its
+  owner and its open findings by severity, counting only findings the
+  caller may see), with candidates linked to their page.
+- **Norms** (`list_norms`, new, TOOLS 2.6): every adopted norm, its title,
+  base severity, owner, origin and references (by benchmark, version and
+  recommendation number), the classes it selects, and how many items
+  conform, deviate or are unknown, counting only items the caller may
+  see; by origin and class. The count of deviations links to the findings.
+- **Actions** (`list_actions`, which now also gives the stops in force the
+  caller may know of and the remediations of findings they may see): each
+  action, whether it is enabled, its change and its undoing; the stops;
+  and each remediation's state and last step.
+
+**Tested:** `list_norms` counts two deviations for bob and three for cy,
+who also sees db9; filtering by origin and by class; findings by who
+answers, with one not known matching nothing; through the pages, bob's
+findings without db9 and cy's with it, filtered by owner and severity,
+the systems with a candidate, the norms with their classes and a link to
+their findings, and the actions with no remediations.
