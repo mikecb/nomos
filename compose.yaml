@@ -1,0 +1,63 @@
+# Nomos as a compose app: PostgreSQL, the schema, and the server (feeds,
+# answers and the tools over MCP). Collecting, reconciling, evaluating and
+# routing are commands, run on demand or on a schedule:
+#
+#   docker compose run --rm server collect aws
+#   docker compose run --rm server evaluate
+#
+# The actuator is not here: it holds write identities in the estate and is
+# run on its own, with those (`nomos actuate`, STACK 9 and 54).
+
+x-nomos: &nomos
+  image: ghcr.io/mikecb/nomos:latest
+  build: .
+  environment:
+    NOMOS_DATABASE_URL: postgresql://nomos:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db/nomos
+    # The identity provider whose tokens Nomos accepts, and the audience they
+    # must name. Its discovery document must name exactly this issuer.
+    NOMOS_ISSUER: ${NOMOS_ISSUER:?set NOMOS_ISSUER to the identity provider's issuer URL}
+    NOMOS_AUDIENCE: ${NOMOS_AUDIENCE:?set NOMOS_AUDIENCE to the audience tokens are issued for}
+    # Which feeds each service may read: `client=feed,feed;client=feed`.
+    NOMOS_FEED_READERS: ${NOMOS_FEED_READERS:-}
+    # Tokens for sources read by `collect`, where one is read.
+    NOMOS_PALLAS_TOKEN: ${NOMOS_PALLAS_TOKEN:-}
+    NOMOS_SCIM_TOKEN: ${NOMOS_SCIM_TOKEN:-}
+    NOMOS_OKTA_TOKEN: ${NOMOS_OKTA_TOKEN:-}
+  depends_on:
+    init-db:
+      condition: service_completed_successfully
+
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: nomos
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: nomos
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nomos -d nomos"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # Creates or brings up to date the tables; safe to run on every start.
+  init-db:
+    <<: *nomos
+    command: ["init-db"]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  server:
+    <<: *nomos
+    command: ["serve", "--host", "0.0.0.0", "--port", "8480"]
+    ports:
+      - "${NOMOS_PORT:-8480}:8480"
+    restart: unless-stopped
+
+volumes:
+  db:

@@ -252,6 +252,28 @@ NOMOS_FEED_READERS='pallas=catalog' uv run nomos serve
 The same server answers the tools over MCP at `/mcp`, for an agent
 holding a person's token from the identity provider (STACK 25).
 
+### Running with Docker
+
+`compose.yaml` runs PostgreSQL, the schema (`init-db`, on every start) and
+the server on port 8480, from `ghcr.io/mikecb/nomos`, which is built on
+every push to main. The image has OPA 1.23.0 and the norms, and the
+collectors for AWS, GCP, Azure and the directories; not `gh` or `kubectl`,
+so GitHub, Kubernetes and routing to GitHub issues are run elsewhere.
+
+```bash
+export POSTGRES_PASSWORD=... NOMOS_ISSUER=https://ISSUER NOMOS_AUDIENCE=nomos
+docker compose up -d
+docker compose run --rm server counts
+docker compose run --rm server evaluate       # any command, as above
+docker compose run --rm -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY \
+  -e AWS_DEFAULT_REGION server collect aws    # a source's credential, for that run only
+```
+
+Nothing runs on a schedule yet: `collect`, `reconcile`, `evaluate` and
+`route` are run as commands, by hand or from the host's cron. The actuator
+is not in the compose file; it is given its own write identity and run on
+its own.
+
 The load test, at one hundredth of full size:
 
 ```bash

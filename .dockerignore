@@ -1,0 +1,7 @@
+*
+!pyproject.toml
+!uv.lock
+!nomos/
+!norms/
+**/__pycache__
+**/*.pyc
