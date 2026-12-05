@@ -3862,3 +3862,56 @@ the honest one here: there is nothing for an owner to do.
 **Tested:** in Rego, a service-linked role is not judged and an ordinary
 role still is; end to end, AWS's Support role given a policy conforms where
 before it was unknown, and the workload role's grant still deviates.
+
+## 61. The web view: signing in, and what is waiting, 2026-12-05
+
+The first part of the web view (DESIGN 13): signing in, the layout, and
+the home page. It is built as Aletheia's and Pallas's are: Starlette, with
+the templates held in the module, no script, a content security policy
+that allows nothing from anywhere else, and signed cookies.
+
+- **Signing in.** By the authorization-code flow with PKCE, a state and a
+  nonce, against the issuer in `NOMOS_ISSUER`; the ID token is checked as
+  any token is (`auth.Verifier`), with the web view's client id as its
+  audience. A person is known by a verified email, so a sign-in without
+  one is refused. The session cookie keeps the issuer, subject, email and
+  when they signed in at the provider, so a later page can tell whether a
+  human-only commit has its fresh sign-in (`auth.FRESH`, ten minutes);
+  `/login?fresh=1` asks the provider to sign them in again.
+- **The development issuer** has no provider to sign in at. Its sign-in
+  page asks for an email and nothing else, and every page says it is the
+  development issuer.
+- **As the person.** Each page calls the tools (`tools.call`) as the
+  person, from their session, so it shows and does exactly what their token
+  would, and it is in the same ledger (`tool_call`).
+- **What is waiting** is `list_my_actions`: findings to answer, with due
+  dates; waivers and disputes to decide; systems to confirm; bindings to
+  decide. Items and findings are not yet links: their pages come next.
+- **Served together.** `nomos serve` now runs under uvicorn, an ASGI
+  server: the web view's routes first, then the existing application (the
+  tools over MCP, answers and feeds) mounted beneath them unchanged
+  (a2wsgi). The store has one connection, and uvicorn runs each request on
+  a thread of its own, so a lock lets one request at a time use it: no
+  slower than the single-threaded server it replaces. Without the session
+  secret the server serves everything but the web view, and says why.
+
+**Tested:** a person signs in with the development issuer and sees their
+findings, and the page's request is in the ledger as theirs; the norm's
+owner sees a dispute to decide; someone not in the inventory is told so; a
+forged session is refused and an unaltered one accepted; the view will not
+start without a secret or, with a real provider, a client id. With a
+provider played by the test: the code is traded with the PKCE proof; a
+wrong nonce, an unverified email or another audience is refused; a
+response this browser did not ask for is refused before the code is
+traded; `fresh=1` asks for a new sign-in. The web view and the tools are
+served by one application, and without the web view the same paths are the
+tools' alone. By hand: `nomos serve` under uvicorn with the development
+issuer signs in, refuses an unknown person, and still answers the API's
+paths.
+
+Short of the design, and known to be:
+
+- **One request at a time.** The lock keeps the one connection safe; a
+  pool of connections would let requests run together.
+- **No link yet** from the home page to an item or finding (13.7, next).
+

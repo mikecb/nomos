@@ -236,7 +236,9 @@ def _main(argv: list[str] | None = None) -> int:
     fd.add_argument("name", choices=feeds.FEEDS)
     fd.add_argument("--after", help="a cursor; without it, the snapshot")
     sv = sub.add_parser(
-        "serve", aliases=["serve-feeds"], help="serve feeds, answers and the tools (MCP) over HTTP"
+        "serve",
+        aliases=["serve-feeds"],
+        help="serve the web view, feeds, answers and the tools (MCP) over HTTP",
     )
     sv.add_argument("--host", default="127.0.0.1")
     sv.add_argument("--port", type=int, default=8480)
@@ -842,7 +844,9 @@ def _main(argv: list[str] | None = None) -> int:
         for line in lines:
             print(json.dumps(line, sort_keys=True))
     elif args.cmd in ("serve", "serve-feeds"):
-        from wsgiref.simple_server import make_server
+        import uvicorn
+
+        from nomos import web
 
         try:
             verifier = auth.Verifier.from_env()
@@ -852,8 +856,17 @@ def _main(argv: list[str] | None = None) -> int:
         readers = feeds.tokens_from_env() or auth.feed_readers(
             store, verifier, auth.readers_from_env()
         )
-        print(f"serving feeds, answers and /mcp on http://{args.host}:{args.port}/")
-        make_server(args.host, args.port, api.app(store, verifier, readers)).serve_forever()
+        settings = web.WebSettings.from_env()
+        if problems := settings.problems():
+            settings = None
+            print("not serving the web view: " + "; ".join(problems))
+        served = "the web view, feeds" if settings else "feeds"
+        print(f"serving {served}, answers and /mcp on http://{args.host}:{args.port}/")
+        uvicorn.run(
+            web.server(store, api.app(store, verifier, readers), settings),
+            host=args.host,
+            port=args.port,
+        )
     return 0
 
 

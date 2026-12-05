@@ -1,0 +1,470 @@
+"""The web view (DESIGN 13): where a person sees what is waiting on them,
+reads the graph, answers, and commits what only a person may.
+
+People sign in through the company's identity provider, by the
+authorization-code flow, as in Aletheia and Pallas. A session lasts eight
+hours; a human-only commit needs a sign-in from the last ten minutes
+(`auth.FRESH`). Every page calls the tools as the person, so what it shows
+and does is what their own token would see and do, and it is recorded in the
+same ledger.
+
+With the development issuer (`NOMOS_ISSUER=file:...`) there is no provider
+to sign in at; the sign-in page then asks only for an email, and says on
+every page that it is the development issuer.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import threading
+import time
+import urllib.parse
+import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from jinja2 import DictLoader, Environment, select_autoescape
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, RedirectResponse, Response
+from starlette.routing import Route
+
+from nomos import auth, tools
+from nomos.store import Store
+
+SESSION_COOKIE, LOGIN_COOKIE = "nomos_session", "nomos_login"
+SESSION_SECONDS = 8 * 3600
+FRESH_SECONDS = int(auth.FRESH.total_seconds())
+
+HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; style-src 'self'; img-src 'self'; "
+    "form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+}
+
+# The siblings' palette and type; wider and denser than theirs (DESIGN 13.5).
+CSS = """
+:root { --bg:#fbfbfa; --fg:#1c1c1a; --muted:#6b6b66; --line:#dddcd6; --card:#fff;
+  --ok:#1d6b3a; --warn:#8a5a00; --bad:#a3231c; --accent:#1f4f8f; }
+@media (prefers-color-scheme: dark) { :root { --bg:#161615; --fg:#ecebe6; --muted:#a09f98;
+  --line:#34342f; --card:#1e1e1c; --ok:#6cc08a; --warn:#e0b25a; --bad:#f08a80; --accent:#8ab4f0; } }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--fg);
+  font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; }
+header, main { max-width:90rem; margin:0 auto; padding:.6rem 1rem; }
+header { display:flex; gap:1rem; align-items:baseline; flex-wrap:wrap; border-bottom:1px solid var(--line); }
+header a { color:var(--fg); text-decoration:none; } header .who { margin-left:auto; color:var(--muted); }
+h1 { font-size:1.25rem; margin:.4rem 0 .8rem; } h2 { font-size:1rem; margin:1.2rem 0 .4rem; }
+a { color:var(--accent); } .muted { color:var(--muted); }
+table { width:100%; border-collapse:collapse; } th, td { text-align:left; padding:.25rem .5rem;
+  border-bottom:1px solid var(--line); vertical-align:top; } th { color:var(--muted); font-weight:500; }
+td.nowrap, th.nowrap { white-space:nowrap; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:.4rem; padding:.8rem; margin:0 0 .8rem; }
+.note { border-left:3px solid var(--warn); padding:.4rem .7rem; background:var(--card); margin:0 0 .8rem; }
+.dev { background:var(--warn); color:var(--bg); padding:.15rem .5rem; border-radius:.3rem; font-size:.85rem; }
+.wrap { overflow-x:auto; }
+.sev-critical, .sev-high { color:var(--bad); font-weight:600; } .sev-medium { color:var(--warn); }
+.sev-low, .sev-info { color:var(--muted); }
+button { font:inherit; padding:.35rem .8rem; border-radius:.35rem; border:1px solid var(--line);
+  background:var(--card); color:var(--fg); cursor:pointer; }
+button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+input[type=email], input[type=text] { font:inherit; padding:.3rem .5rem; border:1px solid var(--line);
+  border-radius:.35rem; background:var(--card); color:var(--fg); min-width:20rem; }
+"""
+
+TEMPLATES = {
+    "base.html": """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }} · Nomos</title><link rel="stylesheet" href="/static/app.css"></head><body>
+<header><a href="/"><strong>Nomos</strong></a>{% if who %}<a href="/">Waiting on you</a>{% endif %}
+{% if dev %}<span class="dev">development issuer: not for real use</span>{% endif %}
+{% if who %}<span class="who">{{ who }} · <a href="/logout">Sign out</a></span>{% endif %}</header>
+<main>{% block main %}{% endblock %}</main></body></html>""",
+    "message.html": """{% extends "base.html" %}{% block main %}<h1>{{ title }}</h1>
+<p>{{ message }}</p>{% endblock %}""",
+    "dev_login.html": """{% extends "base.html" %}{% block main %}<h1>Sign in</h1>
+<p class="note">Nomos is using the development issuer, which signs a token for anyone who asks.
+It is for trying Nomos out, never for real use.</p>
+<form method="post" action="/login"><input type="hidden" name="next" value="{{ next }}">
+<input type="hidden" name="state" value="{{ state }}">
+<p><label>Sign in as <input type="email" name="email" required autofocus></label>
+<button class="primary">Sign in</button></p></form>{% endblock %}""",
+    "home.html": """{% extends "base.html" %}{% block main %}<h1>Waiting on you</h1>
+{% if not (a.findings_to_answer or a.to_decide or a.systems_to_confirm or a.bindings_to_decide) %}
+<p class="muted">Nothing is waiting on you.</p>{% endif %}
+{% if a.findings_to_answer %}<h2>Findings to answer</h2>
+<p class="muted">On items you own. Acknowledge one, ask for a waiver or dispute its norm; until then it
+escalates when it falls due.</p>
+<div class="wrap"><table><tr><th>Severity</th><th>Finding</th><th>Item</th><th class="nowrap">Due</th><th>Why</th></tr>
+{% for f in a.findings_to_answer %}<tr><td class="sev-{{ f.severity.effective }}">{{ f.severity.effective }}</td>
+<td>{{ f.observed.untrusted_title }}<br><span class="muted">{{ f.norm }} · {{ f.id }}</span></td>
+<td>{{ f.item.observed.untrusted_label }}<br><span class="muted">{{ f.item.class }}{% if f.item.type %} · {{ f.item.type }}{% endif %}</span></td>
+<td class="nowrap">{{ f.due|day }}</td>
+<td>{{ f.observed.untrusted_reasons|join("; ") }}</td></tr>{% endfor %}</table></div>{% endif %}
+{% if a.to_decide %}<h2>To decide, as the norm's owner</h2>
+<div class="wrap"><table><tr><th>Asked</th><th>Finding</th><th>Item</th><th class="nowrap">Since</th></tr>
+{% for f in a.to_decide %}<tr><td>{{ {"waiver": "A waiver", "dispute": "A dispute of the norm"}[f.asks] }}</td>
+<td>{{ f.observed.untrusted_title }}<br><span class="muted">{{ f.norm }} · {{ f.id }}</span></td>
+<td>{{ f.item.observed.untrusted_label }}</td><td class="nowrap">{{ f.since|day }}</td></tr>{% endfor %}</table></div>{% endif %}
+{% if a.systems_to_confirm %}<h2>Systems to confirm</h2>
+<p class="muted">Nomos found these and thinks you own them. Confirming one names you its owner and sets its tier.</p>
+<div class="wrap"><table><tr><th>System</th><th>Name</th></tr>
+{% for s in a.systems_to_confirm %}<tr><td>{{ s.system }}</td><td>{{ s.observed.untrusted_name }}</td></tr>{% endfor %}
+</table></div>{% endif %}
+{% if a.bindings_to_decide %}<h2>Control bindings to decide</h2>
+<div class="wrap"><table><tr><th>Binding</th><th>Sub-control</th><th>Class</th><th>Version waiting</th></tr>
+{% for b in a.bindings_to_decide %}<tr><td>{{ b.binding }}</td><td>{{ b.sub_control }}</td><td>{{ b.class }}</td>
+<td>{{ b.waiting }}</td></tr>{% endfor %}</table></div>{% endif %}
+<p class="muted">You or your agent can answer each of these through Nomos's tools.</p>{% endblock %}""",
+}
+
+
+@dataclass
+class WebSettings:
+    issuer: str
+    # The web view's own registration with the identity provider.
+    client_id: str = ""
+    client_secret: str = ""
+    public_url: str = "http://localhost:8480"
+    session_secret: str = ""
+
+    @property
+    def development(self) -> bool:
+        return self.issuer.startswith("file:")
+
+    @classmethod
+    def from_env(cls, environ=os.environ) -> WebSettings:
+        return cls(
+            issuer=environ.get("NOMOS_ISSUER", "").rstrip("/"),
+            client_id=environ.get("NOMOS_WEB_CLIENT_ID", ""),
+            client_secret=environ.get("NOMOS_WEB_CLIENT_SECRET", ""),
+            public_url=environ.get("NOMOS_PUBLIC_URL", "http://localhost:8480").rstrip("/"),
+            session_secret=environ.get("NOMOS_SESSION_SECRET", ""),
+        )
+
+    def problems(self) -> list[str]:
+        """What stops the web view being served, if anything."""
+        out = []
+        if not self.issuer:
+            out.append("NOMOS_ISSUER is not set")
+        if len(self.session_secret) < 32:
+            out.append("NOMOS_SESSION_SECRET must be at least 32 random characters")
+        if not self.development and not self.client_id:
+            out.append("NOMOS_WEB_CLIENT_ID is not set")
+        return out
+
+
+def _b64(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def _get_json(url: str) -> dict:
+    with urllib.request.urlopen(url, timeout=10) as r:  # noqa: S310 - the issuer's https URL
+        return json.load(r)
+
+
+def discovery(issuer: str, fetch: Callable[[str], dict] = _get_json) -> dict:
+    meta = fetch(issuer.rstrip("/") + "/.well-known/openid-configuration")
+    if meta.get("issuer") != issuer:
+        raise auth.Unauthenticated("the issuer's discovery document names another issuer")
+    return meta
+
+
+def exchange_code(token_endpoint: str, fields: dict) -> dict:
+    """Trade the code the provider sent back for the person's ID token."""
+    request = urllib.request.Request(
+        token_endpoint,
+        data=urllib.parse.urlencode(fields).encode(),
+        headers={"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=10) as response:  # noqa: S310 - from discovery
+        return json.load(response)
+
+
+def create_app(
+    store: Store,
+    settings: WebSettings,
+    id_verifier: auth.Verifier | None = None,
+    config: Callable[[], dict] | None = None,
+    exchange: Callable[[str, dict], dict] = exchange_code,
+    clock: Callable[[], float] = time.time,
+    lock: threading.Lock | None = None,
+) -> Starlette:
+    """The web view over one store. `id_verifier` checks the ID tokens the
+    provider issues to this view (their audience is its client id); `config`
+    gives the provider's discovery document. `lock` serialises use of the
+    store's one connection with anything else served from the same process."""
+    if problems := settings.problems():
+        raise SystemExit("the web view cannot start: " + "; ".join(problems))
+    dev = auth.DevIssuer(settings.issuer.removeprefix("file:")) if settings.development else None
+    if not dev:
+        id_verifier = id_verifier or auth.Verifier(settings.issuer, settings.client_id)
+        cached: dict = {}
+        config = config or (lambda: cached.setdefault("c", discovery(settings.issuer)))
+    lock = lock or threading.Lock()
+    secure = settings.public_url.startswith("https://")
+    secret = settings.session_secret.encode()
+    env = Environment(loader=DictLoader(TEMPLATES), autoescape=select_autoescape(default=True))
+    env.filters["day"] = lambda t: (t or "")[:10]
+
+    # --- signed cookies ---
+
+    def seal(data: dict) -> str:
+        body = _b64(json.dumps(data, separators=(",", ":")).encode())
+        return f"{body}.{hmac.new(secret, body.encode(), hashlib.sha256).hexdigest()}"
+
+    def unseal(value: str | None) -> dict | None:
+        if not value or "." not in value:
+            return None
+        body, mac = value.rsplit(".", 1)
+        good = hmac.new(secret, body.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(mac, good):
+            return None
+        try:
+            data = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+        except ValueError:
+            return None
+        return data if data.get("exp", 0) > clock() else None
+
+    def set_cookie(response: Response, name: str, data: dict, seconds: int) -> None:
+        response.set_cookie(
+            name,
+            seal({**data, "exp": clock() + seconds}),
+            max_age=seconds,
+            httponly=True,
+            samesite="lax",
+            secure=secure,
+            path="/",
+        )
+
+    # --- rendering ---
+
+    def page(request: Request, name: str, status: int = 200, **context) -> HTMLResponse:
+        session = unseal(request.cookies.get(SESSION_COOKIE))
+        html = env.get_template(name).render(
+            who=session["email"] if session else None,
+            dev=dev is not None,
+            csrf=session["csrf"] if session else "",
+            fresh_minutes=FRESH_SECONDS // 60,
+            **context,
+        )
+        return HTMLResponse(html, status_code=status, headers=HEADERS)
+
+    def message(request: Request, title: str, text: str, status: int) -> HTMLResponse:
+        return page(request, "message.html", status, title=title, message=text)
+
+    def local(path: str | None) -> str:
+        """Only ever send someone back to a page of ours."""
+        return path if path and path.startswith("/") and not path.startswith("//") else "/"
+
+    def principal(session: dict) -> auth.Principal:
+        """The person as the tools know them, from what their sign-in said."""
+        claims = {
+            "iss": session["iss"],
+            "sub": session["sub"],
+            "email": session["email"],
+            "email_verified": True,
+            "auth_time": session["auth_time"],
+        }
+        return auth.principal(store, claims, now=clock())
+
+    def signed_in(handler):
+        def wrapped(request: Request):
+            session = unseal(request.cookies.get(SESSION_COOKIE))
+            if session is None:
+                target = urllib.parse.quote(local(request.url.path))
+                return RedirectResponse(f"/login?next={target}", status_code=303)
+            with lock:
+                try:
+                    p = principal(session)
+                except auth.Forbidden as e:
+                    return message(request, "You cannot use Nomos yet", str(e), 403)
+                if p.person is None:
+                    return message(
+                        request,
+                        "You cannot use Nomos yet",
+                        f"No person in Nomos's inventory has the email {p.email}. The directory "
+                        "Nomos reads must list you, with that email verified.",
+                        403,
+                    )
+                try:
+                    return handler(request, p)
+                except tools.ToolError as e:
+                    status = {"not_found": 404, "forbidden": 403}.get(e.code, 400)
+                    return message(request, "That could not be done", e.message, status)
+
+        return wrapped
+
+    def start_session(next_: str, issuer: str, claims: dict) -> Response:
+        now = clock()
+        response = RedirectResponse(next_, status_code=303)
+        set_cookie(
+            response,
+            SESSION_COOKIE,
+            {
+                "iss": issuer,
+                "sub": claims["sub"],
+                "email": claims["email"].lower(),
+                # When the person signed in at the provider, if it says.
+                "auth_time": min(float(claims.get("auth_time", now)), now),
+                "csrf": secrets.token_urlsafe(24),
+            },
+            SESSION_SECONDS,
+        )
+        response.delete_cookie(LOGIN_COOKIE, path="/")
+        return response
+
+    # --- sign-in ---
+
+    def login(request: Request):
+        next_ = local(request.query_params.get("next"))
+        state = secrets.token_urlsafe(24)
+        if dev:
+            response = page(request, "dev_login.html", title="Sign in", next=next_, state=state)
+            set_cookie(response, LOGIN_COOKIE, {"state": state, "next": next_}, 600)
+            return response
+        fresh = request.query_params.get("fresh") == "1"
+        nonce, proof = secrets.token_urlsafe(24), secrets.token_urlsafe(48)
+        query = {
+            "response_type": "code",
+            "client_id": settings.client_id,
+            "redirect_uri": f"{settings.public_url}/callback",
+            "scope": "openid email profile",
+            "state": state,
+            "nonce": nonce,
+            "code_challenge": _b64(hashlib.sha256(proof.encode()).digest()),
+            "code_challenge_method": "S256",
+        }
+        if fresh:
+            # Ask the provider to have the person sign in again, now.
+            query |= {"prompt": "login", "max_age": "0"}
+        try:
+            endpoint = config()["authorization_endpoint"]
+        except (KeyError, OSError, ValueError, auth.Unauthenticated):
+            return message(
+                request, "Sign-in failed", "The identity provider could not be reached.", 502
+            )
+        response = RedirectResponse(f"{endpoint}?{urllib.parse.urlencode(query)}", status_code=303)
+        pending = {"state": state, "nonce": nonce, "proof": proof, "next": next_}
+        set_cookie(response, LOGIN_COOKIE, pending, 600)
+        return response
+
+    async def dev_login(request: Request):
+        """The development issuer's sign-in: an email, and nothing to check it."""
+        if not dev:
+            return message(request, "Not found", "There is no such page.", 404)
+        pending = unseal(request.cookies.get(LOGIN_COOKIE))
+        form = await request.form()
+        if pending is None or not hmac.compare_digest(pending["state"], str(form.get("state", ""))):
+            return message(request, "Sign-in failed", "Please start again.", 400)
+        email = str(form.get("email", "")).strip().lower()
+        if "@" not in email:
+            return message(request, "Sign-in failed", "That is not an email.", 400)
+        return start_session(
+            pending["next"], dev.issuer, {"sub": email, "email": email, "auth_time": clock()}
+        )
+
+    def callback(request: Request):
+        pending = unseal(request.cookies.get(LOGIN_COOKIE))
+        if pending is None or not hmac.compare_digest(
+            pending["state"], request.query_params.get("state", "")
+        ):
+            return message(
+                request,
+                "Sign-in failed",
+                "The sign-in response did not match a request from this browser. Please try again.",
+                400,
+            )
+        code = request.query_params.get("code")
+        if not code:
+            return message(
+                request, "Sign-in failed", "The identity provider did not sign you in.", 400
+            )
+        try:
+            tokens = exchange(
+                config()["token_endpoint"],
+                {
+                    "grant_type": "authorization_code",
+                    "code": code,
+                    "redirect_uri": f"{settings.public_url}/callback",
+                    "client_id": settings.client_id,
+                    "client_secret": settings.client_secret,
+                    "code_verifier": pending["proof"],
+                },
+            )
+            claims = id_verifier.verify(tokens["id_token"])
+        except auth.Unauthenticated as e:
+            return message(request, "Sign-in failed", str(e), 400)
+        except (KeyError, OSError, ValueError):
+            return message(
+                request,
+                "Sign-in failed",
+                "The identity provider could not be reached or gave an unusable answer.",
+                502,
+            )
+        if not hmac.compare_digest(str(claims.get("nonce", "")), pending["nonce"]):
+            return message(request, "Sign-in failed", "The sign-in was not for this request.", 400)
+        if not claims.get("email") or claims.get("email_verified") is not True:
+            return message(
+                request,
+                "Sign-in failed",
+                "The identity provider did not give a verified email, which is how Nomos "
+                "knows people.",
+                400,
+            )
+        return start_session(pending["next"], settings.issuer, claims)
+
+    def logout(request: Request):
+        response = RedirectResponse("/", status_code=303)
+        response.delete_cookie(SESSION_COOKIE, path="/")
+        return response
+
+    # --- pages ---
+
+    def home(request: Request, p: auth.Principal):
+        actions = tools.call(store, p, "list_my_actions", {})
+        return page(request, "home.html", title="Waiting on you", a=actions)
+
+    def stylesheet(request: Request):
+        return Response(CSS, media_type="text/css", headers={"Cache-Control": "max-age=3600"})
+
+    return Starlette(
+        routes=[
+            Route("/", signed_in(home)),
+            Route("/login", login),
+            Route("/login", dev_login, methods=["POST"]),
+            Route("/callback", callback),
+            Route("/logout", logout),
+            Route("/static/app.css", stylesheet),
+        ]
+    )
+
+
+def serialised(app, lock: threading.Lock):
+    """A WSGI app that uses the store only while holding the lock. Its
+    responses are whole bodies, so the lock is released once it is built."""
+
+    def handle(environ, start_response):
+        with lock:
+            return list(app(environ, start_response))
+
+    return handle
+
+
+def server(store: Store, api_app, settings: WebSettings | None) -> Starlette:
+    """Everything `nomos serve` serves: the web view, where it can start, and
+    the tools, MCP, answers and feeds at their own paths (DESIGN 13.6)."""
+    from a2wsgi import WSGIMiddleware
+    from starlette.routing import Mount
+
+    lock = threading.Lock()
+    routes = list(create_app(store, settings, lock=lock).routes) if settings else []
+    routes.append(Mount("", app=WSGIMiddleware(serialised(api_app, lock))))
+    return Starlette(routes=routes)

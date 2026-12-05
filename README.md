@@ -252,6 +252,24 @@ NOMOS_FEED_READERS='pallas=catalog' uv run nomos serve
 The same server answers the tools over MCP at `/mcp`, for an agent
 holding a person's token from the identity provider (STACK 25).
 
+It also serves the web view (DESIGN 13) at `/`, where a person signs in and
+sees what is waiting on them. It needs a secret of at least 32 random
+characters to sign its cookies and, with a real identity provider, the web
+view's own registration there, whose redirect URI is
+`$NOMOS_PUBLIC_URL/callback`:
+
+```bash
+export NOMOS_SESSION_SECRET=$(python -c "import secrets; print(secrets.token_urlsafe(32))")
+export NOMOS_WEB_CLIENT_ID=... NOMOS_WEB_CLIENT_SECRET=... NOMOS_PUBLIC_URL=https://nomos.example
+uv run nomos serve
+```
+
+With the development issuer no registration is needed: the sign-in page asks
+only for an email, and every page says it is the development issuer. Sign in
+as a person in the inventory, such as the one in `me.json` above, at
+http://localhost:8480/. Without the secret, `nomos serve` serves everything
+but the web view and says why.
+
 ### Running with Docker
 
 `compose.yaml` runs PostgreSQL, the schema (`init-db`, on every start),
