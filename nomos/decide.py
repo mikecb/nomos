@@ -13,7 +13,9 @@ may make it and recorded with how they signed in (DESIGN 10.3, 12.1, 12.3).
     granting and revoking roles        a Nomos owner, signed in recently;
       (Nomos owner, auditor)             each grant is in the ledger
     proposing a system                 anyone signed in, an agent included
-    confirming a system                the person who will own it
+    confirming a system                the person who will own it; one
+                                       with no likely owner, anyone signed
+                                       in, who takes it as their own
     amending or retiring a system      its owner, or a Nomos owner
     enabling or withdrawing an action  a Nomos owner, signed in recently
       (nomos/actuate.py, with stopping
@@ -31,7 +33,7 @@ from __future__ import annotations
 
 from psycopg.types.json import Jsonb
 
-from nomos import answers, auth, controls, graph, rules, severity, systems, teams
+from nomos import answers, auth, controls, graph, reconcile, rules, severity, systems, teams
 from nomos.auth import Forbidden, Principal
 from nomos.store import Store
 
@@ -278,12 +280,18 @@ def confirm_system(
     attributes: dict | None = None,
 ) -> str:
     """The owner confirms: whoever confirms is the person who will own it,
-    whether they take the proposed owner or name themselves (DESIGN 6.5)."""
+    whether they take the proposed owner or name themselves (DESIGN 6.5).
+    A candidate with no likely owner (a UniFi site's: UniFi records none)
+    is taken by whoever confirms it, unless they name another record of
+    themselves."""
     me = auth.require_person(p, "confirm_system")
     state, proposed = _system(store, id_)
     record = owner or proposed
     if record is None:
-        raise ValueError(f"system {id_} has no owner to confirm it with")
+        mine = reconcile.records(store, [me]).get(me)
+        if not mine:
+            raise ValueError(f"system {id_} has no owner to confirm it with")
+        record = owner = mine[0][0]
     if answers.person_of(store, record) != me:
         raise Forbidden("a system is confirmed by the person who will own it")
     with store.conn.transaction():

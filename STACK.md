@@ -4196,7 +4196,7 @@ in `NOMOS_UNIFI_KEY`, sent as `X-API-KEY`. It reads:
 |---|---|---|
 | The site, and the settings that bear on security: devices upgrading themselves, SSH and whether it takes a password, UPnP, the firewall's default posture, intrusion prevention, backups | `stat/sysinfo`, `rest/setting` | `Account`, `unifi_site` |
 | Gateways, switches, access points: model, type, MAC, serial, address, firmware, whether it can be upgraded and to what, end of life, adopted, connected | `stat/device` | `Host`, `unifi_device`, part of the site |
-| Clients connected now: MAC, hostname, given name, address, wired or the SSID, the network it connects to, the device and port it is attached to, the day last seen | `stat/sta` | `Host`, `unifi_client` |
+| Clients connected now: MAC, hostname, given name, address, wired or the SSID, the network it connects to, the device and port it is attached to, the day last seen | `stat/sta` | `Host`, `unifi_client`, part of the site (since 70) |
 | Networks: purpose, subnet, VLAN, DHCP, isolated, internet access, zone | `rest/networkconf` | `Network`, `unifi_network`, part of its zone |
 | WLANs: SSID, on, security, WPA mode, cipher, WPA3 and transition, PMF, hidden, guest, client isolation | `rest/wlanconf` | `Network`, `unifi_wlan`, part of its network |
 | Firewall zones | `v2/.../firewall/zone` | `Network`, `unifi_zone`, part of the site |
@@ -4230,7 +4230,8 @@ Decisions, and why:
   `Network`, because they are not networks, and the inventory norms would
   then ask an owner of each of the console's sixty-odd predefined policies.
   Not `Entitlement`, because the people norms read an Entitlement as a
-  grant held by someone. A rule is part of its site, and owned through it.
+  grant held by someone. A rule is part of its site, and owned through it
+  once the site is in a system with an owner (70).
 - **Zones are items.** A network is part of its zone, and a policy is
   `from_zone` and `to_zone` it, so a norm about a network can find the
   policies out of its zone by following one relationship back. The
@@ -4274,7 +4275,8 @@ What they cannot check:
   one left in Internal is not judged.
 - **Who a port forward is for.** UniFi records no owner of a forward, so
   none is read. A forward is owned through its site, by a system confirmed
-  with an owner, and explained by that owner's answer to the finding.
+  with an owner, and explained by that owner's answer to the finding. Until
+  70 nothing proposed such a system, so in practice nothing was.
 - **Whether a policy's narrow match is safe.** A policy that lets a zone
   apart into Internal for one address and port deviates like one for
   everything; the reason says what it matches, and the owner may waive it.
@@ -4319,3 +4321,77 @@ Short of the design, and known to be:
   zones and policies uncovered; its rules (`rest/firewallrule`) are not
   read.
 - **Nothing links a port forward to the host it reaches** but its address.
+
+## 70. A UniFi site's system, 2026-12-05
+
+A finding reaches a person, on the home page and when routed, only when its
+item has an owner, and a UniFi item has one only through a system: UniFi
+records no owner of anything. Systems are made by confirming a candidate,
+and the only candidates Nomos suggested (17) were repositories. So nothing
+ever proposed a system for a site: against the console of 69 the WPA2-only
+WLAN's finding was opened, waited on no one, and `route` held it. The test
+in 69 that a port forward is owned through its site made the system by hand,
+which hid it.
+
+- **A second rule beside the first, in one table.** `systems.suggest` now
+  walks `ROOTS`, each a kind of item to suggest a candidate around, with
+  the rule recorded as `proposed_by` and how the candidate is named:
+  `one-system-per-repository` as before, and `one-system-per-unifi-site`
+  for each `Account` of type `unifi_site`. Both are the same shape of
+  candidate, `{"under": {graph, key}}` of the root, the root's own owner as
+  the likely owner where it has one, and the same test of "already
+  suggested": a system, of any state but retired, under that root. So each
+  site gets one candidate, once. A table rather than a general agent,
+  because DESIGN 6.5's agent is still to come, and this stands in for it
+  with the one piece of evidence each source gives.
+- **Named after the console.** A site's candidate is named by the name the
+  console was collected under (`home`), with the site's own where it is not
+  UniFi's `default` (`home/annex`). UniFi's site description is not read.
+- **No likely owner.** Nothing in UniFi says who answers for a site, and
+  there is no fallback in Nomos for one (DESIGN 16, open question 9, is still
+  open). So the candidate names none, and whoever confirms it takes it:
+  `decide.confirm_system`, given no owner and a candidate with none, names
+  the person confirming, through one of their own records; `--owner` on the
+  command line still names one. Confirmation stays "by the person who will
+  own it". On the web and through the tools, a candidate with no likely
+  owner is listed in `list_systems` to anyone signed in, marked `unclaimed`
+  ("no likely owner" on `/systems`), and its page says so; confirming it
+  makes the person its owner. It is not put on anyone's home page, since it
+  is waiting on no one in particular; candidates proposed to a person are
+  shown as before.
+- **What the site's system holds.** Membership is "the site and everything
+  part of it", followed through `part_of`: devices, port forwards, firewall
+  policies and zones are part of the site; networks of their zone (or of
+  the site without zones); WLANs of their network. Clients were not: they
+  `connects_to` a network and are `attached_to` a device. As `Host`s the
+  inventory norms ask each one for an owner and a system, so sixty-odd
+  clients would have stayed unowned and unplaced however the site was
+  owned. **A client is now part of its site**, asserted from the clients'
+  scope (and uncovered with them when `stat/sta` is refused). Of the site,
+  not of its network: a client moves between networks and stays on the
+  site, and the network is not always said. A relationship was added; none
+  changed meaning, and `connects_to` and `attached_to` still say where on
+  the site a client is.
+
+Short of the design, and known to be:
+
+- **A client that is also something else.** A client joined by identity to
+  a host read from another source becomes part of the site too, and so a
+  member of its system; its own owner, if it has one, is still nearer.
+  Nothing else reads hosts yet.
+- **An unclaimed candidate waits on no one.** It is listed, not escalated.
+  Who should be asked when no likely owner can be found is DESIGN 16, open
+  question 9.
+- **"In no system" means no system under the root.** As for repositories,
+  a site placed in a system by a rule of another shape is still suggested.
+
+**Tested:** a candidate for each site of three consoles and a second site
+of one, named `home`, `cabin` and `home/annex`, with no owner and placing
+nothing; none for a site already in a system; none again on a second run.
+Confirmed with an owner, the system holds every item read from the site,
+of all eight kinds; the inventory norms find each owned and placed; the
+WPA2-only WLAN deviates and routes to the owner, and the port forward is
+owned through the site. On the web, bob finds the site's candidate on
+`/systems` marked as having no likely owner, confirms it, owns it, and the
+WLAN's finding is then on his home page. Repositories' candidates are as
+they were; the tools' test now separates the unclaimed ones.

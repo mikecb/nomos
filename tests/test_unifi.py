@@ -11,11 +11,13 @@ from pathlib import Path
 
 import pytest
 
-from nomos import reconcile, rules, systems
+from nomos import reconcile, route, rules, systems
 from nomos.collect import lit, unifi
 from nomos.store import Assertion
 from tests.test_github import said
+from tests.test_rules import NORMS as ALL_NORMS
 from tests.test_rules import opa  # noqa: F401
+from tests.test_systems import members
 
 NORMS = Path(__file__).parents[1] / "norms" / "unifi"
 # Recorded from a console's responses, every name, address, MAC and id
@@ -74,6 +76,7 @@ def test_a_site_is_read_as_facts():
     assert nas["attached_to"] == [f"unifi:device:{AT}/02:1a:2b:00:00:02"]
     assert nas["connects_to"] == [f"unifi:network:{AT}/{uid(201)}"]
     assert nas["switch_port"] == [7] and nas["last_seen"] == ["2026-12-05"]
+    assert nas["part_of"] == [SITE]
     phone = said(clients, f"unifi:client:{AT}/02:1a:2b:00:00:84")
     assert phone["ssid"] == ["visitors"] and phone["guest"] == [True]
     media = said(fw, f"unifi:port_forward:{AT}/{uid(701)}")
@@ -246,17 +249,70 @@ def test_the_norms_on_one_site(store, opa):  # noqa: F811
         net + uid(203): "deviates",  # IoT, let into Internal by a policy
         net + uid(204): "conforms",
     }
-    # A system confirmed with an owner, of the site and everything part of
-    # it, accounts for the port forward.
-    store.collect("observed/test", ["s1"], [
-        Assertion("+", "ana", "Person", "t", "s1", "verified_email", False, lit("ana@x.org"))])  # fmt: skip
-    rule = {"under": {"graph": unifi.graph_of(C), "key": SITE}}
-    owner = store.item_id("observed/test", "ana")
-    systems.confirm(store, systems.propose(store, "home network", rule, "ana", owner), "ana")
-    reconcile.reconcile(store)
-    systems.place(store)
+    # The site's suggested system, confirmed with an owner, accounts for the
+    # port forward.
+    (cid,) = systems.suggest(store)
+    systems.confirm(store, cid, "ana", owner=ana(store))
     rules.evaluate(store, opa)
     assert by_norm(store)["port_forward_owned"][f"unifi:port_forward:{AT}/{uid(701)}"] == "conforms"
+
+
+def ana(store):
+    store.collect("observed/test", ["s1"], [
+        Assertion("+", "ana", "Person", "t", "s1", "verified_email", False, lit("ana@x.org"))])  # fmt: skip
+    reconcile.reconcile(store)
+    return store.item_id("observed/test", "ana")
+
+
+def test_a_candidate_is_suggested_for_each_site_once(store):
+    for console in (C, "cabin", "barn"):
+        unifi.collect(store, unifi.dict_fetch(recorded()), console, S)
+    unifi.collect(store, unifi.dict_fetch(recorded()), C, "annex")
+    # The barn's site is in a system already, made by hand.
+    barn = {"under": {"graph": unifi.graph_of("barn"), "key": f"unifi:site:barn/{S}"}}
+    systems.confirm(store, systems.propose(store, "barn", barn, "ana", ana(store)), "ana")
+    made = systems.suggest(store)
+    assert len(made) == 3
+    assert systems.suggest(store) == []
+    got = {s["name"]: s for s in systems.listing(store) if s["state"] == "candidate"}
+    assert set(got) == {"home", "cabin", "home/annex"}
+    home = got["home"]
+    assert home["rule"] == {"under": {"graph": unifi.graph_of(C), "key": SITE}}
+    assert home["proposed_by"] == "rule:one-system-per-unifi-site"
+    assert home["owner"] is None  # UniFi records none
+    assert home["members"] == 0  # a candidate places nothing
+
+
+def test_the_site_system_holds_the_site_and_its_findings_reach_its_owner(store, opa):  # noqa: F811
+    rules.adopt(store, rules.load_norms(NORMS, opa), "ana")
+    rules.adopt(store, rules.load_norms(ALL_NORMS / "inventory", opa), "ana")
+    unifi.collect(store, unifi.dict_fetch(recorded()), C, S)
+    reconcile.reconcile(store)
+    rules.evaluate(store, opa)
+    wpa2 = reconcile.view_item(store, unifi.graph_of(C), f"unifi:wlan:{AT}/{uid(303)}")
+    assert route.recipients(store, [wpa2])[wpa2] is None
+
+    (cid,) = systems.suggest(store)
+    systems.confirm(store, cid, "ana", owner=ana(store))
+    rules.evaluate(store, opa)
+    # Everything read from the site is in it: devices, clients, networks,
+    # WLANs, zones, policies and forwards, and the site itself.
+    every = {k for _, k, *_ in store.select_items(unifi.graph_of(C))}
+    assert members(store, cid) == every
+    assert {k.split(":")[1] for k in every} == {
+        "site", "device", "client", "network", "wlan", "zone", "firewall_policy", "port_forward"
+    }  # fmt: skip
+    # So none of it is unowned or unplaced, and the WPA2-only WLAN's finding
+    # goes to the site's owner.
+    inventory = {
+        (n.rsplit(".", 1)[-1], r)
+        for n, k, r, _ in rules.results(store)
+        if n.rsplit(".", 1)[-1] in ("owned", "placed") and k.startswith("unifi:")
+    }
+    assert inventory == {("owned", "conforms"), ("placed", "conforms")}
+    assert by_norm(store)["wlan_wpa3"][f"unifi:wlan:{AT}/{uid(303)}"] == "deviates"
+    to = route.recipients(store, [wpa2])[wpa2]
+    assert to.item == reconcile.view_item(store, "observed/test", "ana") and to.basis == "owner"
 
 
 def test_the_policies_not_read_leave_isolation_unknown(store, opa):  # noqa: F811

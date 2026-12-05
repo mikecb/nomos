@@ -135,7 +135,7 @@ Runs at full design size are written up in STACK 13, with the raw results
 in `docs/loadtest/`. The slice from GitHub to findings is STACK 15, with
 what it leaves out; the reconciler is STACK 16, ownership and systems STACK 17,
 the feeds STACK 18, routing STACK 19,
-answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24, reads and tools STACK 25, control results STACK 26, severity STACK 27, Pallas's feeds STACK 28, access against acknowledgements STACK 29, OSCAL and OCSF exports STACK 30, IAM's account of use STACK 49, Google's STACK 50, last sign-in STACK 51, what-if STACK 52, Kubernetes STACK 53, the actuator STACK 54, UniFi STACK 69.
+answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24, reads and tools STACK 25, control results STACK 26, severity STACK 27, Pallas's feeds STACK 28, access against acknowledgements STACK 29, OSCAL and OCSF exports STACK 30, IAM's account of use STACK 49, Google's STACK 50, last sign-in STACK 51, what-if STACK 52, Kubernetes STACK 53, the actuator STACK 54, UniFi STACK 69, a UniFi site's system STACK 70.
 
 Not yet: the other collectors, most of the tools, agents, automatic remediation.
 
@@ -232,11 +232,20 @@ echo | openssl s_client -connect 192.168.1.1:443 2>/dev/null | openssl x509 -noo
 export NOMOS_UNIFI_KEY=...
 uv run nomos collect unifi home --url https://192.168.1.1 --pin FINGERPRINT   # --site default
 uv run nomos adopt norms/unifi
+uv run nomos systems suggest                     # a candidate for the site, named home
+uv run nomos systems confirm N --owner GRAPH KEY # or confirm it on the web, at /systems
+uv run nomos evaluate
 ```
 
 A console with a certificate the system trusts needs no `--pin`
 (`SSL_CERT_FILE` names another bundle). There is no switch that turns
 checking off. `--file` reads responses recorded to a file instead.
+
+A site's findings reach a person only through a system with an owner.
+UniFi records no owner, so the site's candidate names none: whoever
+confirms it, on the web or with `--owner` naming their own record, owns
+it, and with it the site's devices, clients, networks, WLANs, zones,
+policies and port forwards (STACK 70).
 
 Who each finding goes to, first without sending anything:
 

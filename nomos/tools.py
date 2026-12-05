@@ -6,7 +6,8 @@
     get_item             Read     one item: attributes, owner, place, findings
     get_neighbourhood    Read     what an item is related to, one step either way
     reach                Read     what can reach an item, or what it can reach
-    list_systems         Read     systems the caller can see, and candidates for them
+    list_systems         Read     systems the caller can see, candidates for them, and
+                                  candidates no one is proposed for
     list_findings        Read     findings on the caller's items, or their norms
     list_norms           Read     adopted norms, and how many items conform to each
     get_finding          Read     one finding, its facts and its answers
@@ -14,7 +15,8 @@
     request_waiver       Write    the item's owner asks; the norm's owner decides
     dispute_norm         Write    the item's owner says the norm is wrong here
     decide_waiver        Decide   the norm's owner grants or refuses
-    confirm_system       Decide   the owner confirms a candidate system
+    confirm_system       Decide   the owner confirms a candidate system, or takes one
+                                  no one is proposed for
     list_bindings        Read     bindings, and sub-controls Pallas expects with none
     get_control_result   Read     a system's result for a sub-control, and its history
     propose_binding      Write    norms that check a sub-control on a class
@@ -326,6 +328,17 @@ def _candidates_for(store: Store, me: int) -> list[dict]:
         if answers.person_of(store, owner) == me:
             out.append({"id": id_, "name": name})
     return out
+
+
+def _unclaimed(store: Store) -> list[dict]:
+    """Candidates with no likely owner, which anyone signed in may confirm
+    and so take as their own."""
+    return [
+        {"id": id_, "name": name}
+        for id_, name in store.conn.execute(
+            "SELECT id, name FROM system WHERE state = 'candidate' AND owner IS NULL ORDER BY id"
+        ).fetchall()
+    ]
 
 
 @tool(
@@ -720,7 +733,8 @@ def _visible_systems(store: Store, s: Scope):
     "list_systems",
     "Read",
     "Systems the caller can see, with tier, owner and open findings by severity "
-    "(those the caller may see), and candidates proposed to them.",
+    "(those the caller may see), candidates proposed to them, and candidates with no "
+    "likely owner (`unclaimed`), which confirming makes the caller's.",
 )
 def list_systems(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
     out = []
@@ -758,9 +772,15 @@ def list_systems(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
             }
             | _observed(name=row["name"])
         )
-    for c in _candidates_for(store, s.person):
-        out.append({"system": c["id"], "state": "candidate"} | _observed(name=c["name"]))
-    return {"systems": out}
+    candidates = [(c, False) for c in _candidates_for(store, s.person)]
+    candidates += [(c, True) for c in (_unclaimed(store) if s.person else [])]
+    for c, unclaimed in candidates:
+        out.append(
+            {"system": c["id"], "state": "candidate"}
+            | ({"unclaimed": True} if unclaimed else {})
+            | _observed(name=c["name"])
+        )
+    return {"systems": out} | ({"criticality_tiers": _tiers(store)} if candidates else {})
 
 
 @tool(
@@ -1019,16 +1039,17 @@ def decide_waiver(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict
 @tool(
     "confirm_system",
     "Decide",
-    "Confirm a candidate system proposed to the caller. It then has a permanent "
-    "identifier and enters the catalog. A criticality tier may be asserted as it is "
-    "confirmed; list_my_actions shows what each tier means.",
+    "Confirm a candidate system proposed to the caller, or one with no likely owner, "
+    "which the caller then owns. It then has a permanent identifier and enters the "
+    "catalog. A criticality tier may be asserted as it is confirmed; list_my_actions "
+    "shows what each tier means.",
     required=("system",),
     system={"type": "integer", "description": "the candidate's number"},
     name={"type": "string", "description": "a corrected name"},
     criticality={"type": "string", "enum": list(systems.TIERS), "description": "its tier"},
 )
 def confirm_system(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
-    mine = {c["id"] for c in _candidates_for(store, s.person)}
+    mine = {c["id"] for c in _candidates_for(store, s.person) + _unclaimed(store)}
     if args["system"] not in mine and not s.everything:
         raise NotFound(f"no candidate system {args['system']} proposed to you")
     tier = args.get("criticality")
