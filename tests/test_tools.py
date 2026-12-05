@@ -98,6 +98,10 @@ def test_an_item_shows_its_owner_and_marks_what_the_estate_said(store, world, is
     assert got["owner"]["through"] == [item_key(store, "other")]
     assert got["owner"]["answered_by"]["id"] == item_key(store, "bob")
     assert got["related"]["part_of"] == [item_key(store, "other")]
+    # Each related item is named, as the caller may see it.
+    named = got["named"][item_key(store, "other")]
+    assert named["observed"]["untrusted_label"] == "other" and named["class"]
+    assert set(got["named"]) == {k for ks in got["related"].values() for k in ks}
     assert got["owned_by_caller"] and len(got["open_findings"]) == 1
 
 

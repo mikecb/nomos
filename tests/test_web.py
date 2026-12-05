@@ -10,6 +10,7 @@ from starlette.testclient import TestClient
 from nomos import api, auth, web
 from tests.test_answers import w2  # noqa: F401
 from tests.test_rules import opa  # noqa: F401
+from tests.test_tools import db9_finding, fnd, item_key, world  # noqa: F401
 
 SECRET = "s" * 32
 IDP = "https://idp.example"
@@ -200,3 +201,53 @@ def test_the_web_view_and_the_tools_are_served_together(store, w2, dev):  # noqa
     # Without the web view, the same paths are the API's alone.
     bare = TestClient(web.server(store, api.app(store, verifier, {}), None))
     assert bare.get("/").status_code == 404
+
+
+def test_from_what_is_waiting_to_the_finding_and_its_item(store, w2, dev):  # noqa: F811
+    client = dev_client(store, dev)
+    sign_in(client, "bob@example.org")
+    home = client.get("/").text
+    finding = home.split('href="/findings/')[1].split('"')[0]
+    page = client.get(f"/findings/{finding}")
+    assert page.status_code == 200
+    text = page.text
+    assert "Everything that runs" in text and "in no confirmed system" in text
+    assert "You answer for its item" in text and "opened" in text
+    item = text.split('href="/items/')[1].split('"')[0]
+    i = client.get(f"/items/{item}").text
+    # Its owner and who answers for it, what it is part of, its attribute,
+    # and the finding it came from.
+    assert "acct" in i and "bob" in i and "you answer for this" in i
+    assert "part_of" in i and "org" in i and ">name<" in i and "current" in i
+    assert f'href="/findings/{finding}"' in i
+
+
+def test_what_a_person_may_not_see_is_not_found(store, world, dev):  # noqa: F811
+    db9, f = item_key(store, "db9"), fnd(db9_finding(store))
+    cy = dev_client(store, dev)
+    sign_in(cy, "cy@example.org")
+    assert cy.get(f"/findings/{f}").status_code == 200
+    assert cy.get(f"/items/{db9}").status_code == 200
+    bob = dev_client(store, dev)
+    sign_in(bob, "bob@example.org")
+    for path in (f"/findings/{f}", f"/items/{db9}", "/findings/fnd_zzzz"):
+        r = bob.get(path)
+        assert r.status_code == 404 and "That could not be done" in r.text
+
+
+def test_what_a_source_says_is_shown_as_text(store, w2, dev):  # noqa: F811
+    from nomos import reconcile
+    from nomos.collect import lit
+    from nomos.store import Assertion
+    from tests.test_answers import G
+
+    store.collect(
+        G,
+        ["s3"],
+        [Assertion("+", "w2", "Workload", "t", "s3", "note", False, lit("<script>x()</script>"))],
+    )
+    reconcile.reconcile(store)
+    client = dev_client(store, dev)
+    sign_in(client, "bob@example.org")
+    page = client.get(f"/items/{item_key(store, 'w2')}").text
+    assert "<script>x()" not in page and "&lt;script&gt;x()&lt;/script&gt;" in page
