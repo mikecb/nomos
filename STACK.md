@@ -4179,3 +4179,143 @@ answers, with one not known matching nothing; through the pages, bob's
 findings without db9 and cy's with it, filtered by owner and severity,
 the systems with a candidate, the norms with their classes and a link to
 their findings, and the actions with no remediations.
+
+## 69. The UniFi collector, and the first network norms, 2026-12-05
+
+DESIGN 6.1 puts device configuration under hosts and network. This is the
+first reader of a network's own configuration: a UniFi OS console, which
+runs a site's gateway, switches and access points, and five norms of
+Nomos's own for it. UniFi has no CIS benchmark, so none names a reference.
+
+**Reading** (`nomos collect unifi NAME --url https://HOST [--site SITE]
+[--pin FINGERPRINT]`, `nomos/collect/unifi.py`). One site per run, through
+the Network application's API (`/proxy/network/`) with a read-only API key
+in `NOMOS_UNIFI_KEY`, sent as `X-API-KEY`. It reads:
+
+| Read | From | As |
+|---|---|---|
+| The site, and the settings that bear on security: devices upgrading themselves, SSH and whether it takes a password, UPnP, the firewall's default posture, intrusion prevention, backups | `stat/sysinfo`, `rest/setting` | `Account`, `unifi_site` |
+| Gateways, switches, access points: model, type, MAC, serial, address, firmware, whether it can be upgraded and to what, end of life, adopted, connected | `stat/device` | `Host`, `unifi_device`, part of the site |
+| Clients connected now: MAC, hostname, given name, address, wired or the SSID, the network it connects to, the device and port it is attached to, the day last seen | `stat/sta` | `Host`, `unifi_client` |
+| Networks: purpose, subnet, VLAN, DHCP, isolated, internet access, zone | `rest/networkconf` | `Network`, `unifi_network`, part of its zone |
+| WLANs: SSID, on, security, WPA mode, cipher, WPA3 and transition, PMF, hidden, guest, client isolation | `rest/wlanconf` | `Network`, `unifi_wlan`, part of its network |
+| Firewall zones | `v2/.../firewall/zone` | `Network`, `unifi_zone`, part of the site |
+| Zone-based firewall policies: action, connection states, the zones from and to, what each side matches, the console's own or not, logging | `v2/.../firewall-policies` | `NetworkRule`, `unifi_firewall_policy`, part of the site |
+| Port forwards: protocol, WAN and port, destination, the sources accepted, logging | `rest/portforward` | `NetworkRule`, `unifi_port_forward`, part of the site |
+
+Decisions, and why:
+
+- **The classic API, not the official one.** The console also offers
+  `integration/v1`, but it does not yet say which network or SSID a
+  client is on, nor anything of WLAN security, firewall policies or
+  settings. One API, one key and one shape of response were preferred to
+  a mix.
+- **Nothing secret is read, by construction.** Each object is read by the
+  fields named in the collector and no others, so a WLAN's passphrase, a
+  RADIUS secret, SSH's password, a PPPoE password and the console's keys
+  never reach a fact; UniFi prefixes most of them `x_`. Two `x_` fields
+  are flags and are read as flags: whether SSH is on and whether it takes
+  a password. Of clients nothing about traffic, signal or fingerprint is
+  read, nor an 802.1X identity: a client is a MAC, a name and where it is
+  connected. A test reads a recording full of fake secrets and finds none
+  of them in any fact.
+- **Hosts and networks are the classes already there.** Devices and
+  clients are `Host`s, with `mac_address` and a client's `hostname`, so the
+  identity rule `host-by-hostname-and-mac` (and `host-by-serial-number`
+  for devices) joins them to the same host read from elsewhere. Networks,
+  WLANs and zones are `Network`s, so the inventory norms ask who owns them.
+- **One class added, `NetworkRule`**, for a firewall policy and a port
+  forward: a rule of a network about what traffic may pass, which a
+  security group, an NSG rule or a GCP firewall rule will be too. Not
+  `Network`, because they are not networks, and the inventory norms would
+  then ask an owner of each of the console's sixty-odd predefined policies.
+  Not `Entitlement`, because the people norms read an Entitlement as a
+  grant held by someone. A rule is part of its site, and owned through it.
+- **Zones are items.** A network is part of its zone, and a policy is
+  `from_zone` and `to_zone` it, so a norm about a network can find the
+  policies out of its zone by following one relationship back. The
+  zones' names are kept on networks and policies too, for rules to read.
+- **A client's last sighting is a day.** The moment would be a new fact
+  every run. Run twice against the console, the second run opened and
+  closed nothing.
+- **Trust is pinned, not switched off.** A console's certificate is its
+  own, self-signed, for `unifi.local`, so neither the system's trust store
+  nor its name can vouch for it at an address. `--pin` takes the SHA-256
+  fingerprint of the certificate; it is checked on the connection before
+  the request, and with it the key, is sent. Without a pin the system's
+  trust store and the host's name decide, as anywhere (`SSL_CERT_FILE` for
+  another bundle). There is no switch that turns checking off. Plain HTTP
+  is refused.
+- **Three scopes per site**, each read whole: the site with its devices,
+  networks and WLANs (`unifi:<name>/<site>`), its clients
+  (`.../clients`), and its firewall: zones, policies and port forwards
+  (`.../firewall`). A call refused (401, 403) or not found (404: a console
+  too old for zone-based firewalls) leaves its predicates uncovered in its
+  own scope. Policies not read also leave each zone saying it cannot see
+  what points from it (`^from_zone`, as in 38), so whether a network is
+  let into another is unknown, not "nothing". The graph is
+  `observed/unifi/<name>`, one per console.
+
+**The norms** (`norms/unifi`):
+
+| Norm | Severity | Deviates where |
+|---|---|---|
+| `wlan_encryption` | high | a WLAN that is on is open, WEP, or accepts WPA version 1 or TKIP (UniFi's `auto` mode and cipher accept both) |
+| `wlan_wpa3` | low | a WPA WLAN offers WPA2 only; WPA3 alone or in transition mode conforms |
+| `port_forward_owned` | high | a port forward that is on has no owner, of its own or through what it is part of |
+| `firmware_current` | medium | a device can be upgraded and the site does not upgrade devices by itself; or its model is at end of life |
+| `network_isolation` | high | a guest network sits in the Internal zone without isolation; or a network kept apart (a guest network, or one in a zone other than Internal, External, Gateway or VPN) is let into Internal by a policy that is on and allows new connections, not only return traffic |
+
+What they cannot check:
+
+- **Which network is for IoT.** UniFi does not record it (its `enhanced_iot`
+  is a radio setting of a WLAN, not a statement about what is on it). A
+  network its owner has put in a zone of its own is taken as kept apart;
+  one left in Internal is not judged.
+- **Who a port forward is for.** UniFi records no owner of a forward, so
+  none is read. A forward is owned through its site, by a system confirmed
+  with an owner, and explained by that owner's answer to the finding.
+- **Whether a policy's narrow match is safe.** A policy that lets a zone
+  apart into Internal for one address and port deviates like one for
+  everything; the reason says what it matches, and the owner may waive it.
+- **The console's own firmware.** The Network application's update is read
+  (`network_update_available`), but UniFi OS's own updates are not in this
+  API.
+
+**Tested:**
+
+- **Reading, from a recording** made from a console's responses with every
+  name, address, MAC and id replaced and the lists trimmed, and a guest
+  network, a network in a zone of its own, an open and an old WLAN and two
+  port forwards added in the same shapes: what is kept; no secret in any
+  fact; a refused list and a missing one uncovered in their own scopes; a
+  console without zones.
+- **The HTTPS path**: the key sent only in its header, to the console's
+  path; refused, missing and other errors told apart; plain HTTP refused;
+  against a local server with a self-signed certificate, the right pin
+  read, and the wrong pin or none refused before anything is sent.
+- **In Rego**: each norm.
+- **End to end with Postgres and OPA**: each norm's result on one site; a
+  port forward owned once a system of the site is confirmed with an owner;
+  isolation unknown when the policies were not read; the command, from a
+  recording.
+- **Against a console**, read-only: 12 devices, 62 clients, 3 networks
+  (one LAN, two WANs), 3 WLANs, 6 zones, 63 firewall policies (all the
+  console's own) and no port forwards, in 1,732 facts, and a second run
+  changing nothing. Of the norms: every device current, with auto-upgrade
+  on; every WLAN WPA2 or better, one of them WPA2 only (a low finding);
+  nothing to isolate, as the site has no guest network and no zone apart;
+  no port forward to own.
+
+Short of the design, and known to be:
+
+- **One site per run, and UniFi OS consoles only.** A self-hosted Network
+  application signs in with a password and a cookie, not a key, and is not
+  read.
+- **Clients connected now.** A client not connected when the site is read
+  has its facts closed; the console's longer list of known clients is not
+  read.
+- **No legacy firewall rules.** A console still on the old firewall leaves
+  zones and policies uncovered; its rules (`rest/firewallrule`) are not
+  read.
+- **Nothing links a port forward to the host it reaches** but its address.

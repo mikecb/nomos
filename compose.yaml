@@ -32,6 +32,7 @@ x-nomos: &nomos
     NOMOS_PALLAS_TOKEN: ${NOMOS_PALLAS_TOKEN:-}
     NOMOS_SCIM_TOKEN: ${NOMOS_SCIM_TOKEN:-}
     NOMOS_OKTA_TOKEN: ${NOMOS_OKTA_TOKEN:-}
+    NOMOS_UNIFI_KEY: ${NOMOS_UNIFI_KEY:-}
     # For `collect github` and `route --channel github-issues`.
     GH_TOKEN: ${GH_TOKEN:-}
   depends_on:

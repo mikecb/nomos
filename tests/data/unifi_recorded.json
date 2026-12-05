@@ -1,0 +1,747 @@
+{
+ "api/s/default/rest/networkconf": {
+  "data": [
+   {
+    "_id": "00000000-0000-4000-8000-000000000201",
+    "dhcpd_enabled": true,
+    "dhcpd_start": "10.20.0.6",
+    "dhcpd_stop": "10.20.0.254",
+    "enabled": true,
+    "firewall_zone_id": "00000000-0000-4000-8000-000000000101",
+    "internet_access_enabled": true,
+    "ip_subnet": "10.20.0.1/24",
+    "name": "Main",
+    "networkgroup": "LAN",
+    "purpose": "corporate",
+    "vlan_enabled": false
+   },
+   {
+    "_id": "00000000-0000-4000-8000-000000000202",
+    "dhcpd_enabled": true,
+    "dhcpd_start": "10.20.30.6",
+    "dhcpd_stop": "10.20.30.254",
+    "enabled": true,
+    "firewall_zone_id": "00000000-0000-4000-8000-000000000101",
+    "internet_access_enabled": true,
+    "ip_subnet": "10.20.30.1/24",
+    "name": "Guest",
+    "network_isolation_enabled": false,
+    "networkgroup": "LAN",
+    "purpose": "guest",
+    "vlan": 30,
+    "vlan_enabled": true
+   },
+   {
+    "_id": "00000000-0000-4000-8000-000000000203",
+    "dhcpd_enabled": true,
+    "dhcpd_start": "10.20.40.6",
+    "dhcpd_stop": "10.20.40.254",
+    "enabled": true,
+    "firewall_zone_id": "00000000-0000-4000-8000-000000000120",
+    "internet_access_enabled": true,
+    "ip_subnet": "10.20.40.1/24",
+    "name": "Things",
+    "networkgroup": "LAN",
+    "purpose": "corporate",
+    "vlan": 40,
+    "vlan_enabled": true
+   },
+   {
+    "_id": "00000000-0000-4000-8000-000000000204",
+    "enabled": true,
+    "firewall_zone_id": "00000000-0000-4000-8000-000000000102",
+    "name": "Internet 1",
+    "purpose": "wan",
+    "vlan_enabled": false,
+    "wan_networkgroup": "WAN",
+    "wan_type": "dhcp",
+    "wan_username": "pppoe-user",
+    "x_wan_password": "FAKE-SECRET-pppoe-password"
+   }
+  ],
+  "meta": {
+   "rc": "ok"
+  }
+ },
+ "api/s/default/rest/portforward": {
+  "data": [
+   {
+    "_id": "00000000-0000-4000-8000-000000000701",
+    "destination_ip": "any",
+    "dst_port": "32400",
+    "enabled": true,
+    "fwd": "10.20.0.20",
+    "fwd_port": "32400",
+    "log": false,
+    "name": "media",
+    "pfwd_interface": "wan",
+    "proto": "tcp_udp",
+    "src_limiting_enabled": false
+   },
+   {
+    "_id": "00000000-0000-4000-8000-000000000702",
+    "destination_ip": "any",
+    "dst_port": "27015",
+    "enabled": false,
+    "fwd": "10.20.0.31",
+    "fwd_port": "27015",
+    "log": true,
+    "name": "old game",
+    "pfwd_interface": "wan",
+    "proto": "udp",
+    "src": "198.51.100.0/24",
+    "src_limiting_enabled": true,
+    "src_limiting_type": "ip"
+   }
+  ],
+  "meta": {
+   "rc": "ok"
+  }
+ },
+ "api/s/default/rest/setting": {
+  "data": [
+   {
+    "_id": "00000000-0000-4000-8000-000000000901",
+    "auto_upgrade": false,
+    "auto_upgrade_hour": 3,
+    "debug_tools_enabled": false,
+    "key": "mgmt",
+    "site_id": "00000000-0000-4000-8000-000000000900",
+    "x_api_token": "FAKE-SECRET-api-token",
+    "x_mgmt_key": "FAKE-SECRET-mgmt-key",
+    "x_ssh_auth_password_enabled": true,
+    "x_ssh_enabled": true,
+    "x_ssh_password": "FAKE-SECRET-ssh-password",
+    "x_ssh_sha512passwd": "FAKE-SECRET-ssh-hash",
+    "x_ssh_username": "FAKE-SECRET-ssh-user"
+   },
+   {
+    "_id": "00000000-0000-4000-8000-000000000902",
+    "key": "usg",
+    "upnp_enabled": false,
+    "upnp_secure_mode": true
+   },
+   {
+    "_id": "00000000-0000-4000-8000-000000000903",
+    "default_security_posture": "ALLOW_ALL",
+    "key": "global_network"
+   },
+   {
+    "_id": "00000000-0000-4000-8000-000000000904",
+    "ad_blocking_enabled": false,
+    "ips_mode": "ips",
+    "key": "ips",
+    "utm_token": "FAKE-SECRET-utm-token"
+   },
+   {
+    "_id": "00000000-0000-4000-8000-000000000905",
+    "autobackup_enabled": true,
+    "key": "super_mgmt"
+   },
+   {
+    "_id": "00000000-0000-4000-8000-000000000906",
+    "enabled": true,
+    "key": "connectivity",
+    "x_mesh_essid": "FAKE-SECRET-mesh-essid",
+    "x_mesh_psk": "FAKE-SECRET-mesh-psk"
+   },
+   {
+    "_id": "00000000-0000-4000-8000-000000000907",
+    "enabled": true,
+    "key": "magic_site_to_site_vpn",
+    "public_key": "FAKE-SECRET-public-key",
+    "x_private_key": "FAKE-SECRET-private-key"
+   }
+  ],
+  "meta": {
+   "rc": "ok"
+  }
+ },
+ "api/s/default/rest/wlanconf": {
+  "data": [
+   {
+    "_id": "00000000-0000-4000-8000-000000000301",
+    "enabled": true,
+    "enhanced_iot": false,
+    "group_rekey": null,
+    "hide_ssid": false,
+    "is_guest": false,
+    "l2_isolation": false,
+    "name": "home",
+    "networkconf_id": "00000000-0000-4000-8000-000000000201",
+    "pmf_mode": "optional",
+    "private_preshared_keys": [],
+    "security": "wpapsk",
+    "wpa3_support": true,
+    "wpa3_transition": true,
+    "wpa_enc": "ccmp",
+    "wpa_mode": "wpa2",
+    "x_iapp_key": "FAKE-SECRET-iapp-key",
+    "x_passphrase": "FAKE-SECRET-passphrase"
+   },
+   {
+    "_id": "00000000-0000-4000-8000-000000000302",
+    "enabled": true,
+    "enhanced_iot": false,
+    "group_rekey": null,
+    "hide_ssid": false,
+    "is_guest": false,
+    "l2_isolation": true,
+    "name": "home-fast",
+    "networkconf_id": "00000000-0000-4000-8000-000000000201",
+    "pmf_mode": "required",
+    "private_preshared_keys": [],
+    "sae_psk": "FAKE-SECRET-sae-psk",
+    "security": "wpapsk",
+    "wlan_band": "5g",
+    "wpa3_support": true,
+    "wpa3_transition": false,
+    "wpa_enc": "ccmp",
+    "wpa_mode": "wpa2",
+    "x_iapp_key": "FAKE-SECRET-iapp-key",
+    "x_passphrase": "FAKE-SECRET-passphrase"
+   },
+   {
+    "_id": "00000000-0000-4000-8000-000000000303",
+    "enabled": true,
+    "enhanced_iot": true,
+    "group_rekey": null,
+    "hide_ssid": false,
+    "is_guest": false,
+    "l2_isolation": false,
+    "name": "things",
+    "networkconf_id": "00000000-0000-4000-8000-000000000203",
+    "pmf_mode": "disabled",
+    "private_preshared_keys": [],
+    "sae_psk": "FAKE-SECRET-sae-psk",
+    "security": "wpapsk",
+    "wlan_band": "2g",
+    "wpa3_support": false,
+    "wpa3_transition": false,
+    "wpa_enc": "ccmp",
+    "wpa_mode": "wpa2",
+    "x_iapp_key": "FAKE-SECRET-iapp-key",
+    "x_passphrase": "FAKE-SECRET-passphrase"
+   },
+   {
+    "_id": "00000000-0000-4000-8000-000000000304",
+    "enabled": true,
+    "hide_ssid": false,
+    "is_guest": true,
+    "l2_isolation": true,
+    "name": "visitors",
+    "networkconf_id": "00000000-0000-4000-8000-000000000202",
+    "pmf_mode": "disabled",
+    "security": "open"
+   },
+   {
+    "_id": "00000000-0000-4000-8000-000000000305",
+    "enabled": true,
+    "hide_ssid": true,
+    "is_guest": false,
+    "l2_isolation": false,
+    "name": "old-printer",
+    "networkconf_id": "00000000-0000-4000-8000-000000000201",
+    "pmf_mode": "disabled",
+    "radius_macacl_empty_password": "FAKE-SECRET-radius",
+    "security": "wpapsk",
+    "wpa3_support": false,
+    "wpa3_transition": false,
+    "wpa_enc": "auto",
+    "wpa_mode": "auto",
+    "x_passphrase": "FAKE-SECRET-printer-passphrase"
+   },
+   {
+    "_id": "00000000-0000-4000-8000-000000000306",
+    "enabled": false,
+    "name": "off",
+    "networkconf_id": "00000000-0000-4000-8000-000000000201",
+    "security": "open"
+   }
+  ],
+  "meta": {
+   "rc": "ok"
+  }
+ },
+ "api/s/default/stat/device": {
+  "data": [
+   {
+    "_id": "00000000-0000-4000-8000-000000000401",
+    "adopted": true,
+    "displayable_version": "6.1.7",
+    "ip": "10.20.0.2",
+    "is_access_point": false,
+    "last_seen": 1796400001,
+    "mac": "02:1a:2b:00:00:01",
+    "model": "UDMA6A8",
+    "model_in_eol": false,
+    "model_in_lts": false,
+    "name": "Gateway",
+    "required_version": "0.0.1",
+    "serial": "0A1B2C3D4E01",
+    "state": 1,
+    "type": "udm",
+    "upgradable": false,
+    "uptime": 1001,
+    "version": "6.1.7.37215",
+    "x_authkey": "FAKE-SECRET-device-authkey"
+   },
+   {
+    "_id": "00000000-0000-4000-8000-000000000402",
+    "adopted": true,
+    "displayable_version": "7.6.11",
+    "ip": "10.20.0.3",
+    "is_access_point": false,
+    "last_seen": 1796400002,
+    "mac": "02:1a:2b:00:00:02",
+    "model": "US68P",
+    "model_in_eol": true,
+    "model_in_lts": false,
+    "name": "Switch",
+    "required_version": "5.46.0",
+    "serial": "0A1B2C3D4E02",
+    "state": 1,
+    "type": "usw",
+    "upgradable": false,
+    "uptime": 1002,
+    "version": "7.6.11.17272",
+    "x_authkey": "FAKE-SECRET-device-authkey"
+   },
+   {
+    "_id": "00000000-0000-4000-8000-000000000403",
+    "adopted": true,
+    "displayable_version": "8.8.14",
+    "ip": "10.20.0.4",
+    "is_access_point": true,
+    "last_seen": 1796400003,
+    "mac": "02:1a:2b:00:00:03",
+    "model": "U7PRO",
+    "model_in_eol": false,
+    "model_in_lts": false,
+    "name": "AP Upstairs",
+    "required_version": "7.0.9",
+    "serial": "0A1B2C3D4E03",
+    "state": 1,
+    "type": "uap",
+    "upgradable": false,
+    "uptime": 1003,
+    "version": "8.8.14.20179",
+    "x_authkey": "FAKE-SECRET-device-authkey"
+   },
+   {
+    "_id": "00000000-0000-4000-8000-000000000404",
+    "adopted": true,
+    "displayable_version": "8.8.14",
+    "ip": "10.20.0.5",
+    "is_access_point": true,
+    "last_seen": 1796400004,
+    "mac": "02:1a:2b:00:00:04",
+    "model": "U6IW",
+    "model_in_eol": false,
+    "model_in_lts": false,
+    "name": "AP Kitchen",
+    "required_version": "6.2.49",
+    "serial": "0A1B2C3D4E04",
+    "state": 1,
+    "type": "uap",
+    "upgradable": true,
+    "upgrade_to_firmware": "8.9.1.20500",
+    "uptime": 1004,
+    "version": "8.8.14.20179",
+    "x_authkey": "FAKE-SECRET-device-authkey"
+   }
+  ],
+  "meta": {
+   "rc": "ok"
+  }
+ },
+ "api/s/default/stat/sta": {
+  "data": [
+   {
+    "_id": "00000000-0000-4000-8000-000000000501",
+    "anon_client_id": "00000000-0000-4000-8000-000000000599",
+    "dev_cat": 51,
+    "dev_family": 5,
+    "fingerprint_source": 1,
+    "first_seen": 1792420925,
+    "hostname": "nas",
+    "ip": "10.20.0.20",
+    "is_guest": false,
+    "is_wired": true,
+    "last_1x_identity": "someone@example.org",
+    "last_seen": 1796494601,
+    "last_uplink_name": "Switch",
+    "mac": "02:1a:2b:00:00:81",
+    "name": "Storage",
+    "network": "Main",
+    "network_id": "00000000-0000-4000-8000-000000000201",
+    "os_name": 1,
+    "oui": "Example Vendor",
+    "sw_mac": "02:1a:2b:00:00:02",
+    "sw_port": 7,
+    "uptime": 987158
+   },
+   {
+    "_id": "00000000-0000-4000-8000-000000000502",
+    "anon_client_id": "00000000-0000-4000-8000-000000000599",
+    "ap_mac": "02:1a:2b:00:00:03",
+    "bssid": "02:aa:bb:cc:dd:02",
+    "dev_cat": 63,
+    "dev_family": 47,
+    "essid": "home",
+    "fingerprint_source": 1,
+    "first_seen": 1761870919,
+    "hostname": "laptop-1",
+    "ip": "10.20.0.31",
+    "is_guest": false,
+    "is_wired": false,
+    "last_1x_identity": "someone@example.org",
+    "last_seen": 1796494602,
+    "last_uplink_name": "AP Upstairs",
+    "mac": "02:1a:2b:00:00:82",
+    "network": "Main",
+    "network_id": "00000000-0000-4000-8000-000000000201",
+    "os_name": 1,
+    "oui": "Example Vendor",
+    "radio_proto": "ng",
+    "rx_bytes": 108520264,
+    "signal": -56,
+    "tx_bytes": 17757511,
+    "uptime": 787452
+   },
+   {
+    "_id": "00000000-0000-4000-8000-000000000503",
+    "anon_client_id": "00000000-0000-4000-8000-000000000599",
+    "ap_mac": "02:1a:2b:00:00:04",
+    "bssid": "02:aa:bb:cc:dd:03",
+    "dev_cat": 83,
+    "dev_family": 55,
+    "essid": "things",
+    "fingerprint_source": 1,
+    "first_seen": 1761412048,
+    "ip": "10.20.40.12",
+    "is_guest": false,
+    "is_wired": false,
+    "last_1x_identity": "someone@example.org",
+    "last_seen": 1796494603,
+    "last_uplink_name": "AP Kitchen",
+    "mac": "02:1a:2b:00:00:83",
+    "network": "Things",
+    "network_id": "00000000-0000-4000-8000-000000000203",
+    "os_name": 1,
+    "oui": "Example Vendor",
+    "radio_proto": "ng",
+    "rx_bytes": 1117171,
+    "signal": -57,
+    "tx_bytes": 1579475,
+    "uptime": 246129
+   },
+   {
+    "_id": "00000000-0000-4000-8000-000000000504",
+    "anon_client_id": "00000000-0000-4000-8000-000000000599",
+    "ap_mac": "02:1a:2b:00:00:03",
+    "bssid": "02:aa:bb:cc:dd:04",
+    "dev_cat": 63,
+    "dev_family": 47,
+    "essid": "visitors",
+    "fingerprint_source": 1,
+    "first_seen": 1761870919,
+    "hostname": "visitor-phone",
+    "ip": "10.20.30.15",
+    "is_guest": true,
+    "is_wired": false,
+    "last_1x_identity": "someone@example.org",
+    "last_seen": 1796494604,
+    "last_uplink_name": "AP Upstairs",
+    "mac": "02:1a:2b:00:00:84",
+    "network": "Guest",
+    "network_id": "00000000-0000-4000-8000-000000000202",
+    "os_name": 1,
+    "oui": "Example Vendor",
+    "radio_proto": "ng",
+    "rx_bytes": 108520264,
+    "signal": -56,
+    "tx_bytes": 17757511,
+    "uptime": 787452
+   }
+  ],
+  "meta": {
+   "rc": "ok"
+  }
+ },
+ "api/s/default/stat/sysinfo": {
+  "data": [
+   {
+    "console_display_version": "6.1.7",
+    "hostname": "console",
+    "name": "Console",
+    "timezone": "America/New_York",
+    "update_available": false,
+    "version": "11.1.61"
+   }
+  ],
+  "meta": {
+   "rc": "ok"
+  }
+ },
+ "v2/api/site/default/firewall-policies": [
+  {
+   "_id": "00000000-0000-4000-8000-000000000601",
+   "action": "BLOCK",
+   "connection_state_type": "ALL",
+   "connection_states": [],
+   "create_allow_respond": true,
+   "destination": {
+    "match_opposite_ports": false,
+    "matching_target": "ANY",
+    "port_matching_type": "ANY",
+    "zone_id": "00000000-0000-4000-8000-000000000101"
+   },
+   "enabled": true,
+   "icmp_typename": "ANY",
+   "index": 2147483647,
+   "ip_version": "BOTH",
+   "logging": false,
+   "match_ip_sec": false,
+   "name": "Block All Traffic",
+   "predefined": true,
+   "protocol": "all",
+   "schedule": {
+    "mode": "ALWAYS"
+   },
+   "source": {
+    "match_opposite_ports": false,
+    "matching_target": "ANY",
+    "port_matching_type": "ANY",
+    "zone_id": "00000000-0000-4000-8000-000000000105"
+   }
+  },
+  {
+   "_id": "00000000-0000-4000-8000-000000000602",
+   "action": "ALLOW",
+   "connection_state_type": "RESPOND_ONLY",
+   "connection_states": [
+    "RELATED",
+    "ESTABLISHED"
+   ],
+   "create_allow_respond": true,
+   "destination": {
+    "match_opposite_ports": false,
+    "matching_target": "ANY",
+    "port_matching_type": "ANY",
+    "zone_id": "00000000-0000-4000-8000-000000000101"
+   },
+   "enabled": true,
+   "icmp_typename": "ANY",
+   "index": 30000,
+   "ip_version": "BOTH",
+   "logging": false,
+   "match_ip_sec": false,
+   "name": "Allow Return Traffic",
+   "predefined": true,
+   "protocol": "all",
+   "schedule": {
+    "mode": "ALWAYS"
+   },
+   "source": {
+    "match_opposite_ports": false,
+    "matching_target": "ANY",
+    "port_matching_type": "ANY",
+    "zone_id": "00000000-0000-4000-8000-000000000105"
+   }
+  },
+  {
+   "_id": "00000000-0000-4000-8000-000000000603",
+   "action": "ALLOW",
+   "connection_state_type": "ALL",
+   "connection_states": [],
+   "create_allow_respond": true,
+   "destination": {
+    "match_opposite_ports": false,
+    "matching_target": "ANY",
+    "port_matching_type": "ANY",
+    "zone_id": "00000000-0000-4000-8000-000000000101"
+   },
+   "enabled": true,
+   "icmp_typename": "ANY",
+   "index": 2147483647,
+   "ip_version": "BOTH",
+   "logging": false,
+   "match_ip_sec": false,
+   "name": "Allow All Traffic",
+   "predefined": true,
+   "protocol": "all",
+   "schedule": {
+    "mode": "ALWAYS"
+   },
+   "source": {
+    "match_opposite_ports": false,
+    "matching_target": "ANY",
+    "port_matching_type": "ANY",
+    "zone_id": "00000000-0000-4000-8000-000000000101"
+   }
+  },
+  {
+   "_id": "00000000-0000-4000-8000-000000000604",
+   "action": "BLOCK",
+   "connection_state_type": "CUSTOM",
+   "connection_states": [
+    "INVALID"
+   ],
+   "create_allow_respond": true,
+   "destination": {
+    "match_opposite_ports": false,
+    "matching_target": "ANY",
+    "port_matching_type": "ANY",
+    "zone_id": "00000000-0000-4000-8000-000000000101"
+   },
+   "enabled": true,
+   "icmp_typename": "ANY",
+   "index": 30001,
+   "ip_version": "BOTH",
+   "logging": false,
+   "match_ip_sec": false,
+   "name": "Block Invalid Traffic",
+   "predefined": true,
+   "protocol": "all",
+   "schedule": {
+    "mode": "ALWAYS"
+   },
+   "source": {
+    "match_opposite_ports": false,
+    "matching_target": "ANY",
+    "port_matching_type": "ANY",
+    "zone_id": "00000000-0000-4000-8000-000000000102"
+   }
+  },
+  {
+   "_id": "00000000-0000-4000-8000-000000000605",
+   "action": "ALLOW",
+   "connection_state_type": "ALL",
+   "connection_states": [],
+   "create_allow_respond": true,
+   "destination": {
+    "match_opposite_ports": false,
+    "matching_target": "ANY",
+    "port_matching_type": "ANY",
+    "zone_id": "00000000-0000-4000-8000-000000000105"
+   },
+   "enabled": true,
+   "icmp_typename": "ANY",
+   "index": 2147483647,
+   "ip_version": "BOTH",
+   "logging": false,
+   "match_ip_sec": false,
+   "name": "Allow All Traffic",
+   "predefined": true,
+   "protocol": "all",
+   "schedule": {
+    "mode": "ALWAYS"
+   },
+   "source": {
+    "match_opposite_ports": false,
+    "matching_target": "ANY",
+    "port_matching_type": "ANY",
+    "zone_id": "00000000-0000-4000-8000-000000000101"
+   }
+  },
+  {
+   "_id": "00000000-0000-4000-8000-000000000610",
+   "action": "ALLOW",
+   "connection_state_type": "ALL",
+   "connection_states": [],
+   "create_allow_respond": true,
+   "destination": {
+    "ips": [
+     "10.20.0.20"
+    ],
+    "matching_target": "IP",
+    "port": "445",
+    "port_matching_type": "SPECIFIC",
+    "zone_id": "00000000-0000-4000-8000-000000000101"
+   },
+   "enabled": true,
+   "icmp_typename": "ANY",
+   "index": 10000,
+   "ip_version": "BOTH",
+   "logging": true,
+   "match_ip_sec": false,
+   "name": "Things to NAS",
+   "predefined": false,
+   "protocol": "tcp",
+   "schedule": {
+    "mode": "ALWAYS"
+   },
+   "source": {
+    "matching_target": "ANY",
+    "port_matching_type": "ANY",
+    "zone_id": "00000000-0000-4000-8000-000000000120"
+   }
+  }
+ ],
+ "v2/api/site/default/firewall/zone": [
+  {
+   "_id": "00000000-0000-4000-8000-000000000101",
+   "attr_no_edit": false,
+   "default_zone": true,
+   "name": "Internal",
+   "network_ids": [
+    "00000000-0000-4000-8000-000000000201",
+    "00000000-0000-4000-8000-000000000202"
+   ],
+   "zone_key": "internal"
+  },
+  {
+   "_id": "00000000-0000-4000-8000-000000000102",
+   "attr_no_edit": true,
+   "default_zone": true,
+   "name": "External",
+   "network_ids": [
+    "00000000-0000-4000-8000-000000000204"
+   ],
+   "zone_key": "external"
+  },
+  {
+   "_id": "00000000-0000-4000-8000-000000000103",
+   "attr_no_edit": true,
+   "default_zone": true,
+   "name": "Gateway",
+   "network_ids": [],
+   "zone_key": "gateway"
+  },
+  {
+   "_id": "00000000-0000-4000-8000-000000000104",
+   "attr_no_edit": true,
+   "default_zone": true,
+   "name": "Vpn",
+   "network_ids": [],
+   "zone_key": "vpn"
+  },
+  {
+   "_id": "00000000-0000-4000-8000-000000000105",
+   "attr_no_edit": false,
+   "default_zone": true,
+   "name": "Hotspot",
+   "network_ids": [],
+   "zone_key": "hotspot"
+  },
+  {
+   "_id": "00000000-0000-4000-8000-000000000106",
+   "attr_no_edit": false,
+   "default_zone": true,
+   "name": "Dmz",
+   "network_ids": [],
+   "zone_key": "dmz"
+  },
+  {
+   "_id": "00000000-0000-4000-8000-000000000120",
+   "attr_no_edit": false,
+   "default_zone": false,
+   "name": "IoT",
+   "network_ids": [
+    "00000000-0000-4000-8000-000000000203"
+   ],
+   "zone_key": null
+  }
+ ]
+}
