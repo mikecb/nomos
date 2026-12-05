@@ -34,7 +34,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 from starlette.routing import Route
 
-from nomos import auth, tools
+from nomos import auth, reconcile, severity, tools
 from nomos.store import Store
 
 SESSION_COOKIE, LOGIN_COOKIE = "nomos_session", "nomos_login"
@@ -75,6 +75,12 @@ td.nowrap, th.nowrap { white-space:nowrap; }
 button { font:inherit; padding:.35rem .8rem; border-radius:.35rem; border:1px solid var(--line);
   background:var(--card); color:var(--fg); cursor:pointer; }
 button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+form.search { display:grid; grid-template-columns:repeat(auto-fill,minmax(14rem,1fr)); gap:.5rem 1rem;
+  align-items:end; margin:0 0 1rem; } form.search label { display:flex; flex-direction:column; gap:.15rem;
+  color:var(--muted); } form.search .wide { grid-column:1/-1; }
+form.search input, form.search select, form.search textarea { min-width:0; width:100%; }
+textarea, select { font:inherit; padding:.3rem .5rem; border:1px solid var(--line); border-radius:.35rem;
+  background:var(--card); color:var(--fg); }
 input[type=email], input[type=text] { font:inherit; padding:.3rem .5rem; border:1px solid var(--line);
   border-radius:.35rem; background:var(--card); color:var(--fg); min-width:20rem; }
 """
@@ -86,7 +92,7 @@ TEMPLATES = {
     "base.html": """{% from "macros.html" import item %}<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ title }} · Nomos</title><link rel="stylesheet" href="/static/app.css"></head><body>
-<header><a href="/"><strong>Nomos</strong></a>{% if who %}<a href="/">Waiting on you</a>{% endif %}
+<header><a href="/"><strong>Nomos</strong></a>{% if who %}<a href="/">Waiting on you</a><a href="/search">Search</a>{% endif %}
 {% if dev %}<span class="dev">development issuer: not for real use</span>{% endif %}
 {% if who %}<span class="who">{{ who }} · <a href="/logout">Sign out</a></span>{% endif %}</header>
 <main>{% block main %}{% endblock %}</main></body></html>""",
@@ -128,7 +134,8 @@ escalates when it falls due.</p>
 <p class="muted">You or your agent can answer each of these through Nomos's tools.</p>{% endblock %}""",
     "item.html": """{% extends "base.html" %}{% from "macros.html" import item %}{% block main %}
 <h1>{{ i.observed.untrusted_label or i.id }}</h1>
-<p class="muted">{{ i.id }} · {{ i.class }}{% if i.type %} · {{ i.type }}{% endif %}{% if i.owned_by_caller %} · <strong>you answer for this</strong>{% endif %}</p>
+<p class="muted">{{ i.id }} · {{ i.class }}{% if i.type %} · {{ i.type }}{% endif %}{% if i.owned_by_caller %} · <strong>you answer for this</strong>{% endif %}
+ · <a href="/search?item={{ i.id }}#reach">what can reach it</a></p>
 <h2>Owner</h2>
 {% if i.owner.item %}<p>{{ item(i.owner.item) }}{% if i.owner.through %}<br><span class="muted">through {% for t in i.owner.through %}<a href="/items/{{ t }}">{{ t }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</span>{% endif %}</p>
 {% if i.owner.answered_by and i.owner.answered_by.id != i.owner.item.id %}<p class="muted">Answered for by {{ item(i.owner.answered_by) }}</p>{% endif %}
@@ -178,6 +185,46 @@ escalates when it falls due.</p>
 <div class="wrap"><table><tr><th class="nowrap">When</th><th>Event</th><th>Detail</th></tr>
 {% for x in f.history %}<tr><td class="nowrap">{{ x.at|day }}</td><td>{{ x.event }}</td><td>{{ x.observed.untrusted_detail|value }}</td></tr>{% endfor %}
 </table></div>{% endblock %}""",
+    "search.html": """{% extends "base.html" %}{% from "macros.html" import item %}{% block main %}
+<h1>Search</h1>
+<datalist id="classes">{% for c in classes %}<option value="{{ c }}">{% endfor %}</datalist>
+<form class="search" method="get" action="/search">
+<label>Text in the label or id<input type="text" name="text" value="{{ q.text }}"></label>
+<label>Class<input type="text" name="class" list="classes" value="{{ q['class'] }}"></label>
+<label>Type<input type="text" name="type" value="{{ q.type }}"></label>
+<label>With an open finding of the norm<input type="text" name="norm" value="{{ q.norm }}"></label>
+<label>At or above severity<select name="severity"><option value="">any</option>
+{% for v in levels %}<option{% if q.severity == v %} selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
+<label>Answered for by (a per_ id, or "me")<input type="text" name="owner" value="{{ q.owner }}"></label>
+<label class="wide">Attributes, one to a line: <code>name = value</code>, or <code>name = a | b</code> for any of them
+<textarea name="where" rows="2">{{ q.where }}</textarea></label>
+<p><button class="primary">Search</button></p></form>
+{% if error %}<p class="note">{{ error }}</p>{% endif %}
+{% if result %}<p class="muted">{{ result["items"]|length }}{% if result.cursor %}+{% endif %} found{% if result.unknown %}; {{ result.unknown }} more could not be told, because an attribute asked for is not known of them{% endif %}.</p>
+<div class="wrap"><table><tr><th>Item</th><th>Id</th><th></th></tr>
+{% for i in result["items"] %}<tr><td>{{ item(i) }}</td><td class="muted">{{ i.id }}</td><td>{% if i.owned_by_caller %}yours{% endif %}</td></tr>{% else %}
+<tr><td colspan="3" class="muted">Nothing that you can see.</td></tr>{% endfor %}</table></div>
+{% if result.cursor %}<p><a href="/search?{{ more }}">More</a></p>{% endif %}{% endif %}
+<h2 id="reach">What can reach an item</h2>
+<form class="search" method="get" action="/reach">
+<label>Item (its id)<input type="text" name="item" value="{{ r.item }}" required></label>
+<label>Direction<select name="direction"><option value="to"{% if r.direction != "from" %} selected{% endif %}>what can reach it</option>
+<option value="from"{% if r.direction == "from" %} selected{% endif %}>what it can reach</option></select></label>
+<label>Along (relationships, comma-separated; ^ walks one backwards)<input type="text" name="along" value="{{ r.along }}" required></label>
+<label>Only to items of class<input type="text" name="far" list="classes" value="{{ r.far }}"></label>
+<p><button>Find paths</button></p></form>
+{% endblock %}""",
+    "reach.html": """{% extends "base.html" %}{% from "macros.html" import item %}{% block main %}
+<h1>{% if g.direction == "to" %}What can reach{% else %}What is reached from{% endif %} <a href="/items/{{ g.item }}">{{ g.item }}</a></h1>
+<p>{{ g.reachable_from if g.direction == "to" else g.reaches }} found{% if g.truncated %}; the shortest {{ g.paths|length }} shown{% endif %}.
+Known: <span class="{{ 'sev-medium' if g.known != 'current' }}">{{ g.known }}</span>.</p>
+{% if not g.complete %}<p class="note">The search is not complete: some steps are not known of {{ g.gaps|length }} items it passed, so a path through them could be missing.</p>{% endif %}
+{% if g.stopped_at_authority %}<p class="note">The search stopped at items you may not see.</p>{% endif %}
+{% for path in g.paths %}<div class="card"><p>{{ item(path.far) }}</p><ol>
+{% for i in path["items"] %}<li><a href="/items/{{ i }}">{{ i }}</a>{% if not loop.last %}{% set h = path.hops[loop.index0] %}
+<span class="muted"> {{ h.verb }} ({{ h.known }}{% if h.sources %}, from {{ h.sources|join(", ") }}{% endif %})</span>{% endif %}</li>{% endfor %}</ol></div>
+{% else %}<p class="muted">No path found.</p>{% endfor %}
+<p><a href="/search?item={{ g.item }}">Search again</a></p>{% endblock %}""",
 }
 
 
@@ -223,6 +270,29 @@ def _value(v) -> str:
     if isinstance(v, str):
         return v
     return json.dumps(v, ensure_ascii=False, sort_keys=True)
+
+
+def _where(text: str) -> dict:
+    """`name = value` lines as a search's `where`; `a | b` is any of them, and
+    a value that reads as JSON (true, 3, null) is taken as that."""
+    out: dict = {}
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        name, eq, value = line.partition("=")
+        if not eq or not name.strip():
+            raise ValueError(f"not `name = value`: {line.strip()}")
+
+        def one(v: str):
+            v = v.strip()
+            try:
+                return json.loads(v)
+            except ValueError:
+                return v
+
+        values = [one(v) for v in value.split("|")]
+        out[name.strip()] = values if len(values) > 1 else values[0]
+    return out
 
 
 def _b64(data: bytes) -> str:
@@ -507,6 +577,52 @@ def create_app(
         f = tools.call(store, p, "get_finding", {"finding": request.path_params["ident"]})
         return page(request, "finding.html", title=f["observed"]["untrusted_title"], f=f)
 
+    def classes() -> list[str]:
+        return [
+            r[0]
+            for r in store.conn.execute(
+                "SELECT DISTINCT class FROM item WHERE g = %s ORDER BY 1",
+                (store.graph(reconcile.VIEW),),
+            )
+        ]
+
+    def search(request: Request, p: auth.Principal):
+        fields = ("text", "class", "type", "norm", "severity", "owner", "where", "cursor")
+        q = {k: request.query_params.get(k, "").strip() for k in fields}
+        r = {k: request.query_params.get(k, "") for k in ("item", "direction", "along", "far")}
+        context = {"q": q, "r": r, "levels": severity.LEVELS, "classes": classes()}
+        args: dict = {k: q[k] for k in ("text", "class", "type", "cursor") if q[k]}
+        if q["norm"] or q["severity"]:
+            args["finding"] = {k: q[k] for k in ("norm", "severity") if q[k]}
+        if q["owner"]:
+            me = q["owner"] == "me"
+            args["owner"] = tools.call(store, p, "whoami", {})["person"]["id"] if me else q["owner"]
+        try:
+            if q["where"]:
+                args["where"] = _where(q["where"])
+        except ValueError as e:
+            return page(request, "search.html", title="Search", error=str(e), **context)
+        if not any(q[k] for k in fields if k != "cursor"):
+            return page(request, "search.html", title="Search", **context)
+        result = tools.call(store, p, "search_items", args | {"limit": 100})
+        more = urllib.parse.urlencode(
+            {k: v for k, v in q.items() if v} | {"cursor": result["cursor"] or ""}
+        )
+        return page(request, "search.html", title="Search", result=result, more=more, **context)
+
+    def reach(request: Request, p: auth.Principal):
+        qp = request.query_params
+        args = {
+            "item": qp.get("item", "").strip(),
+            "direction": "from" if qp.get("direction") == "from" else "to",
+            "along": [v.strip() for v in qp.get("along", "").split(",") if v.strip()],
+            "paths": 20,
+        }
+        if qp.get("far", "").strip():
+            args["from" if args["direction"] == "to" else "to"] = {"class": qp["far"].strip()}
+        g = tools.call(store, p, "reach", args)
+        return page(request, "reach.html", title="Reach", g=g)
+
     def stylesheet(request: Request):
         return Response(CSS, media_type="text/css", headers={"Cache-Control": "max-age=3600"})
 
@@ -515,6 +631,8 @@ def create_app(
             Route("/", signed_in(home)),
             Route("/items/{ident}", signed_in(item_page)),
             Route("/findings/{ident}", signed_in(finding_page)),
+            Route("/search", signed_in(search)),
+            Route("/reach", signed_in(reach)),
             Route("/login", login),
             Route("/login", dev_login, methods=["POST"]),
             Route("/callback", callback),

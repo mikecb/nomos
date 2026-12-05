@@ -124,6 +124,7 @@ def test_stale_hops_and_unknown_absence(store, world, issuer):  # noqa: F811
         ({"along": ["part_of"], "to": {"class": "X"}}, "invalid_input", "to"),
         ({"along": ["part_of"], "from": {"where": {"a": 1}}}, "invalid_input", "from"),
         ({"along": ["^"]}, "invalid_input", "along"),
+        ({"along": []}, "invalid_input", "along"),
         ({"along": ["part_of"], "avoiding": {"tag": "x"}}, "invalid_input", "avoiding"),
         ({"along": ["part_of"], "avoiding": {"system": ["sys_NONE"]}}, "not_found", None),
         ({"along": "part_of"}, "invalid_input", "along"),

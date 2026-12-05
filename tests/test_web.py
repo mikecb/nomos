@@ -8,7 +8,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from nomos import api, auth, web
-from tests.test_answers import w2  # noqa: F401
+from tests.test_answers import PLACED, w2  # noqa: F401
 from tests.test_rules import opa  # noqa: F401
 from tests.test_tools import db9_finding, fnd, item_key, world  # noqa: F401
 
@@ -251,3 +251,34 @@ def test_what_a_source_says_is_shown_as_text(store, w2, dev):  # noqa: F811
     sign_in(client, "bob@example.org")
     page = client.get(f"/items/{item_key(store, 'w2')}").text
     assert "<script>x()" not in page and "&lt;script&gt;x()&lt;/script&gt;" in page
+
+
+def test_a_person_searches_what_they_may_see(store, world, dev):  # noqa: F811
+    client = dev_client(store, dev)
+    sign_in(client, "bob@example.org")
+    w2_, db9 = item_key(store, "w2"), item_key(store, "db9")
+    assert "Text in the label" in client.get("/search").text
+    page = client.get("/search?text=w2").text
+    assert f'href="/items/{w2_}"' in page
+    assert w2_ in client.get("/search?where=name+%3D+w2").text
+    assert w2_ in client.get("/search?owner=me&class=Workload").text
+    assert w2_ in client.get(f"/search?norm={PLACED}&severity=low").text
+    # What only cy owns is not found by bob, by any way of asking.
+    for q in ("text=db9", "where=name+%3D+db9", "class=Datastore"):
+        assert db9 not in client.get(f"/search?{q}").text
+    assert "not `name = value`" in client.get("/search?where=colour").text
+    unknown = client.get("/search?where=colour+%3D+red").text
+    assert "could not be told" in unknown
+
+
+def test_a_person_asks_what_reaches_an_item(store, world, dev):  # noqa: F811
+    client = dev_client(store, dev)
+    sign_in(client, "bob@example.org")
+    w2_, other = item_key(store, "w2"), item_key(store, "other")
+    r = client.get(f"/reach?item={w2_}&direction=from&along=part_of")
+    assert r.status_code == 200 and f'href="/items/{other}"' in r.text and "part_of" in r.text
+    # An item bob may not see is not found here either.
+    db9 = item_key(store, "db9")
+    assert client.get(f"/reach?item={db9}&along=part_of").status_code == 404
+    bad = client.get(f"/reach?item={w2_}&along=")
+    assert bad.status_code == 400

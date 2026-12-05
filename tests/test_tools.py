@@ -269,3 +269,27 @@ def test_a_nomos_owner_sees_everything(store, world, issuer):  # noqa: F811
     assert item_key(store, "db9") in {x["item"]["id"] for x in found}
     assert use(store, issuer, "dee", "whoami")["roles"] == ["nomos_owner"]
     assert who(store, "dee")
+
+
+def test_search_by_attribute_finding_and_owner(store, world, issuer):  # noqa: F811
+    def keys(**args):
+        got = use(store, issuer, "bob", "search_items", **args)
+        return {x["id"] for x in got["items"]}, got.get("unknown")
+
+    w2_, other, acct = (item_key(store, k) for k in ("w2", "other", "acct"))
+    assert keys(where={"name": "w2"}) == ({w2_}, 0)
+    assert keys(where={"name": ["w2", "other"]}) == ({w2_, other}, 0)
+    # An attribute no source states is not known of anything: nothing is
+    # listed, and every item is counted as one that could not be told.
+    found, unknown = keys(where={"colour": "red"})
+    assert found == set() and unknown >= 3
+    # Items with an open finding bob may see, of a norm, at a severity.
+    assert keys(finding={"norm": PLACED})[0] == {w2_, other}
+    assert keys(finding={"severity": "critical"})[0] == set()
+    assert keys(finding={"norm": PLACED}, text="w2")[0] == {w2_}
+    # What a person answers for; a person not known answers for nothing.
+    bob = use(store, issuer, "bob", "whoami")["person"]["id"]
+    assert {w2_, other, acct} <= keys(owner=bob)[0]
+    assert keys(owner="per_ZZZZ")[0] == set()
+    bad = use(store, issuer, "bob", "search_items", finding={"severity": "dire"})
+    assert bad["error"] == "invalid_input" and bad["field"] == "finding"

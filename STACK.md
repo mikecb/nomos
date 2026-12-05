@@ -3951,3 +3951,46 @@ Short of the design, and known to be:
   grants to it) comes with the neighbourhood graph (13.3).
 - **No answering yet.** A finding's page says who may answer it; the forms
   for owners' answers come later (13.7).
+
+## 63. The web view: search, 2026-12-05
+
+The third step of the web view (DESIGN 13.7): a search page, and a way
+to ask what can reach an item.
+
+- **`search_items` asks more.** As well as class, type and text, by
+  attributes (`where`, tested as a norm's `select` tests them: each named
+  attribute known, with one value among those asked for); by an open
+  finding the caller may see, of a norm and at a severity or above; and
+  by who answers for an item (a `per_` identifier). An item whose `where`
+  cannot be told, because an attribute is not known of it, is not listed
+  but counted (`unknown`): an absence the search cannot vouch for is not
+  passed off as one. Who answers for an item is already shown with it, so
+  the person named need not be one the caller sees; one not known matches
+  nothing.
+- **The search page** sets these from a form: text, class (offered from
+  the classes there are), type, norm, severity, who answers ("me", or an
+  identifier), and attributes as `name = value` lines, `a | b` for any of
+  them, a value that reads as JSON taken as that. Results link to each
+  item and say which are yours.
+- **What can reach an item** is `reach` from a form: an item, a direction,
+  the relationships to walk, and optionally the class of the far end. Each
+  path is shown hop by hop, with how well each hop is known and from where,
+  and the page says when the search is not complete or stopped at what the
+  person may not see. Each item's page links to it.
+- **`reach` refuses an empty `along`**, which walked nowhere and answered
+  that nothing reached.
+
+**Tested:** search by attribute (one value, any of several, an attribute
+no source states), by finding and severity, by who answers, and refusing a
+severity that is none; through the page, by text, attribute, owner and
+finding, with an item only cy owns not found by bob however he asks, a
+malformed line refused, and items that cannot be told counted; a path from
+w2 along `part_of`; an item bob may not see is not found by `reach`; an
+empty `along` is refused.
+
+Short of the design, and known to be:
+
+- **One page of results.** The page shows up to a hundred and links to the
+  next; it does not count all there are.
+- **Attributes are compared whole.** `where` tests equality, as a norm's
+  `select` does; there is no range or substring test on a value.

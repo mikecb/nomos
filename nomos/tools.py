@@ -307,18 +307,44 @@ def _candidates_for(store: Store, me: int) -> list[dict]:
 @tool(
     "search_items",
     "Read",
-    "Find items the caller can see, by class, type or text in their label.",
+    "Find items the caller can see: by class, type or text in their label; by attributes "
+    "(`where`, tested as a norm's `select` tests them); by their open findings; or by who "
+    "answers for them. An item whose `where` cannot be told is not listed but counted.",
     **{
         "class": {"type": "string", "description": "e.g. Repository, Datastore, Person"},
         "type": {"type": "string"},
         "text": {"type": "string", "description": "a substring of the item's label"},
+        "where": {
+            "type": "object",
+            "description": "{attribute: value or [any of these values]}: each attribute "
+            "known, with one value that is among those named",
+        },
+        "finding": {
+            "type": "object",
+            "description": "{norm?, severity?}: items with an open finding the caller may "
+            "see, of this norm, at this severity or above",
+        },
+        "owner": {
+            "type": "string",
+            "description": "a per_ identifier: items that person answers for",
+        },
         "cursor": {"type": "string"},
         "limit": {"type": "integer", "minimum": 1, "maximum": 200},
     },
 )
 def search_items(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    from nomos import rules
+
     limit = int(args.get("limit") or PAGE)
     after = int(args["cursor"]) if args.get("cursor") else 0
+    where = args.get("where") or {}
+    if not isinstance(where, dict) or not all(isinstance(k, str) and k for k in where):
+        raise InvalidInput("where", "an object of attribute names")
+    wanted = args.get("finding") or {}
+    if set(wanted) - {"norm", "severity"}:
+        raise InvalidInput("finding", "by norm and severity only")
+    if wanted.get("severity") is not None and wanted["severity"] not in severity.LEVELS:
+        raise InvalidInput("finding", f"severity is one of {', '.join(severity.LEVELS)}")
     q = (
         "SELECT i.id FROM item i WHERE i.g = %s AND i.id > %s "
         "AND (%s::text IS NULL OR i.class = %s) AND (%s::text IS NULL OR i.type = %s) "
@@ -334,11 +360,48 @@ def search_items(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
     who = graph.describe(store, ids)
     text = (args.get("text") or "").lower()
     hits = [i for i in ids if text in who[i]["label"].lower() or text in who[i]["key"].lower()]
+    unsure = 0
+    if where:
+        sight = graph.Sight(store, store.clock())
+        sight.load(hits)
+        attrs = store.attributes(hits, list(where))
+        kept = []
+        for i in hits:
+            vals = {k: [rules._decode(v, x) for v, x, _, _ in attrs.get(i, {}).get(k, [])]
+                    for k in where}  # fmt: skip
+            if not all(sight.knows(i, k) and len(vals[k]) == 1 for k in where):
+                unsure += 1
+            elif all(vals[k][0] in (w if isinstance(w, list) else [w]) for k, w in where.items()):
+                kept.append(i)
+        hits = kept
+    if wanted:
+        floor = severity.LEVELS.index(wanted.get("severity") or severity.LEVELS[0])
+        rows = _finding_rows(store, "f.state = 'open' AND f.item = ANY(%s)", (hits,))
+        with_ = {
+            r["item"]
+            for r in rows
+            if (not wanted.get("norm") or r["norm"] == wanted["norm"])
+            and severity.LEVELS.index(r["severity"]) >= floor
+            and s.sees_finding(r["item"], r["norm"], authority.personal(r["deviations"]))
+        }
+        hits = [i for i in hits if i in with_]
+    if args.get("owner"):
+        # Who answers for an item the caller sees is shown with it (get_item),
+        # so the person need not be one they see; one not known matches nothing.
+        row = store.conn.execute(
+            "SELECT id FROM item WHERE g = %s AND key = %s AND class = 'Person'",
+            (store.graph(reconcile.VIEW), args["owner"]),
+        ).fetchone()
+        to = route.recipients(store, hits) if row else {}
+        hits = [i for i in hits if to.get(i) and to[i].item == row[0]]
     page = hits[:limit]
-    return {
+    out = {
         "items": [_summary(who[i]) | {"owned_by_caller": s.answers_for(i)} for i in page],
         "cursor": str(page[-1]) if len(hits) > limit else None,
     }
+    if where:
+        out["unknown"] = unsure
+    return out
 
 
 @tool(
@@ -488,7 +551,7 @@ def reach(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
         raise InvalidInput(side, f"with direction `{direction}` the item is the `{side}` end")
     if far is not None and not (isinstance(far.get("class"), str) and far["class"]):
         raise InvalidInput("from" if direction == "to" else "to", "names a class")
-    if not all(v.lstrip("^") for v in args["along"]):
+    if not args["along"] or not all(v.lstrip("^") for v in args["along"]):
         raise InvalidInput("along", "each names a relationship")
     avoid = args.get("avoiding") or {}
     if set(avoid) - {"class", "system"}:
