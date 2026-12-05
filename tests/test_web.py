@@ -320,3 +320,100 @@ def test_the_graph_library_is_the_one_pinned(store, dev):
     assert client.get("/static/graph.js").status_code == 200
     assert client.get("/static/web.py").status_code == 404
     assert client.get("/static/..%2Fweb.py").status_code == 404
+
+
+def form_of(page: str, kind: str) -> dict:
+    """The hidden fields of the form for `kind` on a page."""
+    part = page.split(f'name="kind" value="{kind}"')[0].rsplit("<form", 1)[1]
+    after = page.split(f'name="kind" value="{kind}"')[1]
+    return {
+        "csrf": part.split('name="csrf" value="')[1].split('"')[0],
+        "kind": kind,
+        "idem": after.split('name="idem" value="')[1].split('"')[0],
+    }
+
+
+def test_the_owner_answers_a_finding_on_its_page(store, w2, dev):  # noqa: F811
+    client = dev_client(store, dev)
+    sign_in(client, "bob@example.org")
+    home = client.get("/").text
+    f = home.split('href="/findings/')[1].split('"')[0]
+    page = client.get(f"/findings/{f}").text
+    assert "Acknowledge" in page and "Ask for a waiver" in page and "Dispute the norm" in page
+    fields = form_of(page, "dispute")
+    # Without the session's token, nothing is said.
+    forged = fields | {"csrf": "x" * 32, "why": "placed"}
+    r = client.post(f"/findings/{f}/answer", data=forged)
+    assert r.status_code == 403
+    r = client.post(f"/findings/{f}/answer", data=fields | {"why": "it is placed"})
+    assert r.status_code == 303 and r.headers["location"] == f"/findings/{f}?done=dispute"
+    after = client.get(r.headers["location"]).text
+    assert "The norm is disputed" in after and "it is placed" in after
+    # Sent twice, the same form says it once.
+    client.post(f"/findings/{f}/answer", data=fields | {"why": "it is placed"})
+    ((n,),) = store.conn.execute(
+        "SELECT count(*) FROM tool_call WHERE tool = 'dispute_norm' AND outcome = 'ok'"
+    ).fetchall()
+    assert n == 1
+    # The norm's owner, dee, sees it waiting, and is offered no answer of the owner's.
+    dee = dev_client(store, dev)
+    sign_in(dee, "dee@example.org")
+    assert "Ask for a waiver" not in dee.get(f"/findings/{f}").text
+
+
+def test_a_waiver_asked_for_on_the_web(store, w2, dev):  # noqa: F811
+    client = dev_client(store, dev)
+    sign_in(client, "bob@example.org")
+    f = client.get("/").text.split('href="/findings/')[1].split('"')[0]
+    fields = form_of(client.get(f"/findings/{f}").text, "waiver")
+    bad = client.post(
+        f"/findings/{f}/answer",
+        data=fields | {"why": "w", "instead": "i", "until": "not a date"},
+    )
+    assert bad.status_code == 400
+    r = client.post(
+        f"/findings/{f}/answer",
+        data=fields | {"why": "a migration", "instead": "reviewed weekly", "until": "2027-01-31"},
+    )
+    assert r.status_code == 303
+    page = client.get(r.headers["location"]).text
+    assert "A waiver is asked for, until 2027-01-31" in page
+
+
+def test_someone_else_cannot_answer_for_the_item(store, world, dev):  # noqa: F811
+    bob = dev_client(store, dev)
+    sign_in(bob, "bob@example.org")
+    mine = bob.get("/").text.split('href="/findings/')[1].split('"')[0]
+    fields = form_of(bob.get(f"/findings/{mine}").text, "dispute")  # bob's own token
+    # db9's finding is cy's to answer; bob may not even see it.
+    r = bob.post(f"/findings/{fnd(db9_finding(store))}/answer", data=fields | {"why": "no"})
+    assert r.status_code == 404
+    # Signed out, a form is sent to sign in, and says nothing.
+    out = dev_client(store, dev)
+    r = out.post(f"/findings/{mine}/answer", data=fields | {"why": "no"})
+    assert r.status_code == 303 and r.headers["location"].startswith("/login")
+
+
+def test_the_owner_confirms_a_candidate_system(store, world, dev):  # noqa: F811
+    from nomos import systems
+
+    systems.suggest(store)
+    client = dev_client(store, dev)
+    sign_in(client, "bob@example.org")
+    home = client.get("/").text
+    path = "/systems/candidates/" + home.split('href="/systems/candidates/')[1].split('"')[0]
+    page = client.get(path).text
+    assert "tier_1" in page and "Not now" in page
+    fields = form_of(page, "confirm")
+    r = client.post(path, data=fields | {"name": "the shop", "criticality": "tier_2",
+                                         "rationale": "mine"})  # fmt: skip
+    assert r.status_code == 303 and r.headers["location"].startswith("/items/sys_")
+    system = client.get(r.headers["location"])
+    assert system.status_code == 200 and "the shop" in system.text
+    (confirmed,) = [x for x in systems.listing(store) if x["state"] == "confirmed"]
+    assert confirmed["attributes"]["criticality"]["value"] == "tier_2"
+    # Now it is no candidate, and cy never could confirm it.
+    assert client.get(path).status_code == 404
+    cy = dev_client(store, dev)
+    sign_in(cy, "cy@example.org")
+    assert cy.get(path).status_code == 404
