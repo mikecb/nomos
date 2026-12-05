@@ -5,9 +5,9 @@ Status: draft v0.3 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md),
 
 The tool interface is how every agent, a person's or the platform's, works
 with Nomos. It is served over the Model Context Protocol. There are 60
-tools, each named for a task someone actually has. Twenty-five are built
-(STACK 25, 27, 32, 52, 54): `whoami`, `list_my_actions`, `search_items`, `get_item`,
-`reach`, `what_if`,
+tools, each named for a task someone actually has. Twenty-six are built
+(STACK 25, 27, 32, 52, 54, 64): `whoami`, `list_my_actions`, `search_items`, `get_item`,
+`get_neighbourhood`, `reach`, `what_if`,
 `list_systems`, `list_findings`, `get_finding`, `acknowledge_finding`,
 `request_waiver`, `dispute_norm`, `decide_waiver`, `confirm_system`,
 `list_bindings`, `get_control_result`, `propose_binding`,
@@ -101,7 +101,7 @@ effective severity, then age.
 | `explain_view` | Read | For one item, where each attribute's value came from: every source's claim, which won and by which precedence rule, and the identity links that joined its records. |
 | `get_history` | Read | The timeline of an item or of one of its facts: each value, when it held, when Nomos learned it, and which run saw it. |
 | `diff` | Read | What changed for an item, a system or a selector between two times: facts added, removed and changed, with the actor where an event source names one. |
-| `get_neighbourhood` | Read | What an item is related to, along chosen verbs, to a chosen depth. |
+| `get_neighbourhood` | Read | What an item is related to, along chosen verbs, to a chosen depth. Built one step deep, both ways, saying how well each relationship is known (STACK 64). |
 | `reach` | Read | What can reach an item, or what an item can reach, along chosen verbs, optionally avoiding kinds or systems. See 3.1. |
 | `find_path` | Read | One or more paths between two items or selectors, with each hop's fact and source. |
 | `get_instances` | Read | The log of short-lived instances of an immutable template: what ran where, when, from which version. |

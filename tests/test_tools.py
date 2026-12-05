@@ -243,7 +243,7 @@ def test_the_tools_over_mcp(store, world, issuer):  # noqa: F811
     assert "untrusted_" in got["result"]["instructions"]
     assert rpc("notifications/initialized", id_=None)[0] == 202
     listed = rpc("tools/list")[1]["result"]["tools"]
-    assert len(listed) == len(tools.TOOLS) == 25
+    assert len(listed) == len(tools.TOOLS) == 26
     ack = next(t for t in listed if t["name"] == "acknowledge_finding")
     assert {"finding", "idempotency_key", "rationale"} <= set(ack["inputSchema"]["required"])
 
@@ -293,3 +293,27 @@ def test_search_by_attribute_finding_and_owner(store, world, issuer):  # noqa: F
     assert keys(owner="per_ZZZZ")[0] == set()
     bad = use(store, issuer, "bob", "search_items", finding={"severity": "dire"})
     assert bad["error"] == "invalid_input" and bad["field"] == "finding"
+
+
+def test_an_items_neighbourhood_is_what_the_caller_may_see(store, world, issuer):  # noqa: F811
+    org, other, w2_ = (item_key(store, k) for k in ("org", "other", "w2"))
+    n = use(store, issuer, "bob", "get_neighbourhood", item=other)
+    assert n["item"] == other and n["nodes"][0]["id"] == other
+    assert {x["id"] for x in n["nodes"]} >= {org, w2_}
+    edges = {(e["from"], e["verb"], e["to"]): e for e in n["edges"]}
+    # Both ways: what it is part of, and what is part of it.
+    assert (other, "part_of", org) in edges and (w2_, "part_of", other) in edges
+    assert edges[(w2_, "part_of", other)]["known"] == "current"
+    marked = {x["id"]: x for x in n["nodes"]}
+    assert marked[w2_]["open_findings"] == 1 and marked[w2_]["worst"] == "low"
+    assert marked[org]["open_findings"] == 0 and marked[org]["worst"] is None
+    # Around the organisation, bob is told something is there, not what.
+    at_org = use(store, issuer, "bob", "get_neighbourhood", item=org)
+    assert {x["id"] for x in at_org["nodes"]} == {org, other} and at_org["not_visible"] >= 1
+    cy = use(store, issuer, "cy", "get_neighbourhood", item=org)
+    assert len(cy["nodes"]) > len(at_org["nodes"])
+    # Only the relationships asked about.
+    only = use(store, issuer, "bob", "get_neighbourhood", item=other, along=["owned_by"])
+    assert {e["verb"] for e in only["edges"]} == {"owned_by"}
+    db9 = item_key(store, "db9")
+    assert use(store, issuer, "bob", "get_neighbourhood", item=db9)["error"] == "not_found"
