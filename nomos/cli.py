@@ -60,6 +60,7 @@ def _main(argv: list[str] | None = None) -> int:
             "entra",
             "okta",
             "kubernetes",
+            "unifi",
             "sign-in",
             "usage",
         ],  # fmt: skip
@@ -71,11 +72,21 @@ def _main(argv: list[str] | None = None) -> int:
         "--url: which feeds (all three if none); for gcp: project IDs; for "
         "gcp-recommender: project IDs, folders/ID or organizations/ID; for azure: "
         "subscription IDs; for workspace, entra or okta: a name for the account, tenant "
-        "or org; for kubernetes: a name for the cluster; for sign-in: the directory (entra, okta or workspace) and its name as "
+        "or org; for kubernetes: a name for the cluster; for unifi: a name for the console; for sign-in: the directory (entra, okta or workspace) and its name as "
         "given when it was read; for usage: the GCP project, folders/ID or organizations/ID, or the AWS "
         "account ID, whose audit log petrify read",
     )
-    c.add_argument("--url", help="for pallas: its base URL (token in NOMOS_PALLAS_TOKEN)")
+    c.add_argument(
+        "--url",
+        help="for pallas: its base URL (token in NOMOS_PALLAS_TOKEN); for unifi: the console's, "
+        "https://HOST (API key in NOMOS_UNIFI_KEY)",
+    )
+    c.add_argument("--site", default="default", help="for unifi: the site to read")
+    c.add_argument(
+        "--pin",
+        help="for unifi: the SHA-256 fingerprint of the console's certificate, to trust its "
+        "own self-signed one; without it the system's trust store decides",
+    )
     c.add_argument(
         "--domain",
         help="for okta: the org's domain, e.g. example.okta.com (token in "
@@ -113,7 +124,7 @@ def _main(argv: list[str] | None = None) -> int:
     c.add_argument(
         "--file",
         help="for a directory: a SCIM export; for pallas: one feed's snapshot; for aws, "
-        "aws-last-accessed, gcp and gcp-recommender: responses recorded to a file; for usage: what `petrify show --json` "
+        "aws-last-accessed, gcp, gcp-recommender, kubernetes and unifi: responses recorded to a file; for usage: what `petrify show --json` "
         "wrote of the audit log",
     )
     c.add_argument(
@@ -330,6 +341,51 @@ def _main(argv: list[str] | None = None) -> int:
         ):
             print(
                 f"{reading.scope}: {stats.staged} facts read, {stats.opened} new, "
+                f"{stats.closed} closed"
+            )
+            for call in reading.refused:
+                print(f"  refused: {call}")
+    elif args.cmd == "collect" and args.source == "unifi":
+        import ssl
+
+        from nomos.collect import unifi
+
+        if len(args.target) != 1:
+            print("unifi reads one console: NAME --url https://HOST [--site SITE]", file=sys.stderr)
+            return 2
+        if args.file:
+            fetch = unifi.file_fetch(args.file)
+        elif args.url and os.environ.get("NOMOS_UNIFI_KEY"):
+            try:
+                fetch = unifi.unifi_fetch(args.url, os.environ["NOMOS_UNIFI_KEY"], args.pin)
+            except ValueError as e:
+                print(f"unifi: {e}", file=sys.stderr)
+                return 2
+        else:
+            print("unifi needs --file, or --url and NOMOS_UNIFI_KEY", file=sys.stderr)
+            return 2
+        try:
+            runs = unifi.collect(store, fetch, args.target[0], args.site)
+        except unifi.Untrusted as e:
+            print(f"unifi: {e}; nothing was sent", file=sys.stderr)
+            return 1
+        except ssl.SSLCertVerificationError as e:
+            print(
+                f"unifi: {e.verify_message}; nothing was sent. A console's own certificate "
+                "is trusted by its fingerprint: --pin SHA256",
+                file=sys.stderr,
+            )
+            return 1
+        for stats, reading in runs:
+            what = {
+                "": f"{reading.devices} devices, {reading.networks} networks, "
+                f"{reading.wlans} WLANs",
+                "/clients": f"{reading.clients} clients",
+                "/firewall": f"{reading.zones} zones, {reading.policies} policies, "
+                f"{reading.port_forwards} port forwards",
+            }[reading.scope.removeprefix(f"unifi:{args.target[0]}/{args.site}")]
+            print(
+                f"{reading.scope}: {what}; {stats.staged} facts read, {stats.opened} new, "
                 f"{stats.closed} closed"
             )
             for call in reading.refused:

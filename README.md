@@ -68,15 +68,22 @@ Building has started. What exists:
   `kubectl get --raw`: namespaces and their owners by label, service
   accounts, roles and bindings as grants, and workloads with their images,
   service accounts and privileges.
+- `nomos/collect/unifi.py`: one site of a UniFi OS console at a time,
+  through the Network application's API with a read-only key: the site's
+  security settings, its gateways, switches and access points with their
+  firmware, the clients connected now, networks, WLANs and their security,
+  firewall zones and policies, and port forwards. No secret is read.
 - `nomos/collect/directory.py`: people and groups from any SCIM 2.0
   directory, or a SCIM export; linked to GitHub users by login.
-- `norms/`: forty-five norms in Rego, with tests: eight for AWS (one of
+- `norms/`: fifty norms in Rego, with tests: eight for AWS (one of
   them Nomos's own: a trail that logs and does not deliver), six each for
   GCP and Azure, the others referring to recommendations of the CIS AWS Foundations
   Benchmark v3.0.0, the CIS Google Cloud Platform Foundation Benchmark
   v3.0.0 and the CIS Microsoft Azure Foundations Benchmark v3.0.0 by
   number, five for Kubernetes, referring to the CIS Kubernetes Benchmark
-  v1.9.0, nine for GitHub, three
+  v1.9.0, five of Nomos's own for UniFi networks (WLAN encryption, WPA3,
+  port forwards with an owner, device firmware, guest and other networks
+  kept out of the main one), nine for GitHub, three
   about the inventory itself (unowned, unplaced, answered by nobody current),
   and three for people (required documents accepted, by each person and by
   whoever holds access to a system; nobody who has left still holding
@@ -128,7 +135,7 @@ Runs at full design size are written up in STACK 13, with the raw results
 in `docs/loadtest/`. The slice from GitHub to findings is STACK 15, with
 what it leaves out; the reconciler is STACK 16, ownership and systems STACK 17,
 the feeds STACK 18, routing STACK 19,
-answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24, reads and tools STACK 25, control results STACK 26, severity STACK 27, Pallas's feeds STACK 28, access against acknowledgements STACK 29, OSCAL and OCSF exports STACK 30, IAM's account of use STACK 49, Google's STACK 50, last sign-in STACK 51, what-if STACK 52, Kubernetes STACK 53, the actuator STACK 54.
+answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24, reads and tools STACK 25, control results STACK 26, severity STACK 27, Pallas's feeds STACK 28, access against acknowledgements STACK 29, OSCAL and OCSF exports STACK 30, IAM's account of use STACK 49, Google's STACK 50, last sign-in STACK 51, what-if STACK 52, Kubernetes STACK 53, the actuator STACK 54, UniFi STACK 69.
 
 Not yet: the other collectors, most of the tools, agents, automatic remediation.
 
@@ -211,6 +218,25 @@ A directory's graph is `observed/directory/<name>`; `bootstrap` names the
 graph a key is in when it is given the wrong one. Do not run
 `nomos actuate` with a read-only key: it has nothing to do, and the
 actuator is never given the reader's key.
+
+### A UniFi network
+
+The UniFi reader needs an API key from the console (Settings, Control
+Plane, Integrations); a read-only one is enough. The console's certificate
+is its own, self-signed, so it is trusted by its SHA-256 fingerprint, which
+is checked before the key is sent. Read the fingerprint from the console,
+or once with `openssl`, and check it against the console's own settings:
+
+```bash
+echo | openssl s_client -connect 192.168.1.1:443 2>/dev/null | openssl x509 -noout -fingerprint -sha256
+export NOMOS_UNIFI_KEY=...
+uv run nomos collect unifi home --url https://192.168.1.1 --pin FINGERPRINT   # --site default
+uv run nomos adopt norms/unifi
+```
+
+A console with a certificate the system trusts needs no `--pin`
+(`SSL_CERT_FILE` names another bundle). There is no switch that turns
+checking off. `--file` reads responses recorded to a file instead.
 
 Who each finding goes to, first without sending anything:
 
