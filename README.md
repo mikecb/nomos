@@ -253,7 +253,9 @@ The same server answers the tools over MCP at `/mcp`, for an agent
 holding a person's token from the identity provider (STACK 25).
 
 It also serves the web view (DESIGN 13) at `/`, where a person signs in and
-sees what is waiting on them. It needs a secret of at least 32 random
+sees what is waiting on them, searches the inventory, and reads an item and
+the graph around it (the one page that runs a script: a graph library
+vendored in `nomos/static`, served by Nomos itself). It needs a secret of at least 32 random
 characters to sign its cookies and, with a real identity provider, the web
 view's own registration there, whose redirect URI is
 `$NOMOS_PUBLIC_URL/callback`:

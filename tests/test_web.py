@@ -282,3 +282,41 @@ def test_a_person_asks_what_reaches_an_item(store, world, dev):  # noqa: F811
     assert client.get(f"/reach?item={db9}&along=part_of").status_code == 404
     bad = client.get(f"/reach?item={w2_}&along=")
     assert bad.status_code == 400
+
+
+def test_the_item_page_draws_its_neighbourhood(store, world, dev):  # noqa: F811
+    client = dev_client(store, dev)
+    sign_in(client, "bob@example.org")
+    other, org, w2_ = (item_key(store, k) for k in ("other", "org", "w2"))
+    page = client.get(f"/items/{other}")
+    # Scripts run here, and only from Nomos; on every other page, none.
+    policy = page.headers["content-security-policy"]
+    assert "script-src 'self'" in policy and "unsafe" not in policy and "http" not in policy
+    assert "script-src" not in client.get("/").headers["content-security-policy"]
+    assert f'<script src="/static/{web.CYTOSCAPE}">' in page.text
+    assert f'data-item="{other}"' in page.text
+    # The same neighbourhood is listed, both ways, for a browser without scripts.
+    rows = page.text.split("<h2>Neighbours</h2>")[1]
+    assert f'href="/items/{org}"' in rows and f'href="/items/{w2_}"' in rows
+    assert "← part_of" in rows and "→ part_of" in rows and "1 open finding" in rows
+    # What the script reads, as bob would through the tools.
+    n = client.get(f"/items/{other}/neighbourhood")
+    assert n.status_code == 200 and n.headers["content-type"] == "application/json"
+    assert {e["verb"] for e in n.json()["edges"]} >= {"part_of"}
+    assert client.get(f"/items/{org}/neighbourhood").json()["not_visible"] >= 1
+    db9 = item_key(store, "db9")
+    assert client.get(f"/items/{db9}/neighbourhood").status_code == 404
+
+
+def test_the_graph_library_is_the_one_pinned(store, dev):
+    import hashlib
+
+    client = dev_client(store, dev)
+    lib = client.get(f"/static/{web.CYTOSCAPE}")
+    assert lib.status_code == 200 and lib.headers["content-type"].startswith("text/javascript")
+    assert hashlib.sha256(lib.content).hexdigest() == (
+        "71fa9ebec21a7ca2c40cff6aacc30d1f6464e363662ad4b2c197e1adc770cd94"
+    )
+    assert client.get("/static/graph.js").status_code == 200
+    assert client.get("/static/web.py").status_code == 404
+    assert client.get("/static/..%2Fweb.py").status_code == 404

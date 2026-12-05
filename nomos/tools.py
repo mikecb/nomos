@@ -1,9 +1,10 @@
-"""Seventeen of the tools of TOOLS.md, each limited by what the caller may see.
+"""Eighteen of the tools of TOOLS.md, each limited by what the caller may see.
 
     whoami               Read     who the caller is, what they own, their limits
     list_my_actions      Read     everything waiting on the caller
     search_items         Read     items by class, type or text
     get_item             Read     one item: attributes, owner, place, findings
+    get_neighbourhood    Read     what an item is related to, one step either way
     reach                Read     what can reach an item, or what it can reach
     list_systems         Read     systems the caller can see, and candidates for them
     list_findings        Read     findings on the caller's items, or their norms
@@ -60,6 +61,7 @@ from nomos.store import Store
 
 CAP = 512  # characters of any estate-derived string
 PAGE = 50
+NEIGHBOURS = 200  # relationships drawn around one item
 
 
 class InvalidInput(ValueError):
@@ -467,6 +469,62 @@ def get_item(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
         )
     ]
     return out
+
+
+@tool(
+    "get_neighbourhood",
+    "Read",
+    "What an item is related to, one step either way: each neighbour the caller may see, "
+    "with its open findings, and each relationship, which way it points and how well it "
+    "is known (current, stale or uncovered). Neighbours the caller may not see are counted, "
+    "not named.",
+    required=("item",),
+    item={"type": "string", "description": "the item's itm_, per_ or sys_ identifier"},
+    along={
+        "type": "array",
+        "items": {"type": "string"},
+        "description": "only these relationships; all of them without it",
+    },
+)
+def get_neighbourhood(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    i = authority.item(store, s, args["item"])
+    along = args.get("along") or None
+    rows = store.conn.execute(
+        "SELECT f.s, dp.name, f.o FROM fact_current f JOIN dict_predicate dp ON dp.id = f.p "
+        "WHERE f.g = %s AND f.o_is_item AND (f.s = %s OR f.o = %s) "
+        "AND (%s::text[] IS NULL OR dp.name = ANY(%s)) ORDER BY 2, 1, 3",
+        (store.graph(reconcile.VIEW), i, i, along, along),
+    ).fetchall()
+    unseen = {(a if b == i else b) for a, _v, b in rows} - {i}
+    seen = {x for x in unseen if s.sees(x)}
+    edges = [(a, v, b) for a, v, b in rows if a in seen | {i} and b in seen | {i}]
+    shown = edges[:NEIGHBOURS]
+    nodes = {i} | {x for a, _v, b in shown for x in (a, b)}
+    named = _summaries(store, nodes)
+    open_ = _finding_rows(store, "f.state = 'open' AND f.item = ANY(%s)", (sorted(nodes),))
+    marks: dict[int, list[str]] = {}
+    for r in open_:  # most severe first
+        if s.sees_finding(r["item"], r["norm"], authority.personal(r["deviations"])):
+            marks.setdefault(r["item"], []).append(r["severity"])
+    coverage, now = store.coverage(), store.clock()
+    return {
+        "item": named[i]["id"],
+        "nodes": [
+            named[x]
+            | {
+                "open_findings": len(marks.get(x, [])),
+                "worst": marks[x][0] if x in marks else None,
+                "owned_by_caller": s.answers_for(x),
+            }
+            for x in sorted(nodes, key=lambda x: (x != i, named[x]["id"]))
+        ],
+        "edges": [
+            {"from": named[a]["id"], "to": named[b]["id"]} | _hop(store, coverage, a, v, b, now)
+            for a, v, b in shown
+        ],
+        "not_visible": len(unseen - seen),
+        "truncated": len(edges) > len(shown),
+    }
 
 
 _ENDS = {

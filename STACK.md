@@ -3994,3 +3994,40 @@ Short of the design, and known to be:
   next; it does not count all there are.
 - **Attributes are compared whole.** `where` tests equality, as a norm's
   `select` does; there is no range or substring test on a value.
+
+## 64. The web view: the neighbourhood graph, 2026-12-05
+
+The fourth step of the web view (DESIGN 13.7): an item's page draws its
+neighbourhood (DESIGN 13.3).
+
+- **`get_neighbourhood`** (TOOLS 2.2), one step either way: each
+  relationship from the item and to it, with which way it points and how
+  well it is known (current, stale or uncovered, as `reach` says of a hop),
+  and each neighbour the caller may see, with its open findings the caller
+  may see and the most severe of them. Neighbours the caller may not see
+  are counted, not named; `along` limits the relationships. At most 200
+  relationships are returned, and it says when there were more.
+- **The graph** is Cytoscape.js 3.35.0 (MIT), its npm build unchanged,
+  vendored in `nomos/static` and served by Nomos; a test checks its hash.
+  `nomos/static/graph.js`, Nomos's own, reads
+  `/items/{id}/neighbourhood` (the tool's answer, behind the same session)
+  and draws it: a node's border is coloured by its worst open finding, a
+  hop not current is dashed, and clicking a node draws its neighbours and
+  offers a link to its page (a double click opens it). Names from the
+  estate are drawn on the canvas or set as text, never as markup.
+- **Only the item page runs a script**, and only from Nomos: its policy
+  adds `script-src 'self'; connect-src 'self'` and nothing else. The
+  library writes a `<style>` element unless an element has its id; the
+  page carries an empty one so that nothing is refused.
+- **The list below the graph** is the same neighbourhood, both ways
+  (`→` from the item, `←` to it), with how each is known and each
+  neighbour's open findings, for reading and for a browser without
+  scripts, where the graph's box stays hidden.
+
+**Tested:** bob's neighbourhood of `other` both ways, with how each hop is
+known and each neighbour's findings; at the organisation, what bob may not
+see is counted and what cy may see is drawn; `along`; an item bob may not
+see is not found, as a page and as JSON; the item page's policy allows
+scripts from Nomos alone and no other page allows any; the library served
+is the pinned one, and nothing else under `/static` is served. In a
+browser (Chromium), the graph draws and expands with no refusals.

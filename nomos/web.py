@@ -27,11 +27,12 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 from jinja2 import DictLoader, Environment, select_autoescape
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, RedirectResponse, Response
+from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 
 from nomos import auth, reconcile, severity, tools
@@ -48,6 +49,15 @@ HEADERS = {
     "Referrer-Policy": "no-referrer",
     "Cache-Control": "no-store",
 }
+# The item page draws its graph with a library pinned and served by Nomos
+# itself, so it alone may run scripts, and only from Nomos (DESIGN 13.3).
+GRAPH_HEADERS = HEADERS | {
+    "Content-Security-Policy": HEADERS["Content-Security-Policy"]
+    + "; script-src 'self'; connect-src 'self'"
+}
+STATIC = Path(__file__).parent / "static"
+CYTOSCAPE = "cytoscape-3.35.0.min.js"
+SCRIPTS = (CYTOSCAPE, "graph.js")
 
 # The siblings' palette and type; wider and denser than theirs (DESIGN 13.5).
 CSS = """
@@ -70,6 +80,8 @@ td.nowrap, th.nowrap { white-space:nowrap; }
 .note { border-left:3px solid var(--warn); padding:.4rem .7rem; background:var(--card); margin:0 0 .8rem; }
 .dev { background:var(--warn); color:var(--bg); padding:.15rem .5rem; border-radius:.3rem; font-size:.85rem; }
 .wrap { overflow-x:auto; }
+.graph { position:relative; height:30rem; border:1px solid var(--line); border-radius:.4rem;
+  background:var(--card); margin:0 0 .4rem; }
 .sev-critical, .sev-high { color:var(--bad); font-weight:600; } .sev-medium { color:var(--warn); }
 .sev-low, .sev-info { color:var(--muted); }
 button { font:inherit; padding:.35rem .8rem; border-radius:.35rem; border:1px solid var(--line);
@@ -152,11 +164,19 @@ escalates when it falls due.</p>
 {% for name, a in i.attributes|dictsort %}<tr><td class="nowrap">{{ name }}</td><td>{{ a.observed.untrusted_value|value }}</td>
 <td class="{{ 'sev-medium' if a.known != 'current' }}">{{ a.known }}</td></tr>{% else %}
 <tr><td colspan="3" class="muted">None.</td></tr>{% endfor %}</table></div>
-<h2>Related</h2>
-<div class="wrap"><table><tr><th>Relationship</th><th>Item</th></tr>
-{% for pred, keys in i.related|dictsort %}{% for k in keys %}<tr><td class="nowrap">{{ pred }}</td>
-<td>{% if i.named[k] %}{{ item(i.named[k]) }}{% else %}<a href="/items/{{ k }}">{{ k }}</a>{% endif %}</td></tr>{% endfor %}{% else %}
-<tr><td colspan="2" class="muted">None that you can see.</td></tr>{% endfor %}</table></div>
+<h2>Neighbours</h2>
+<div id="graph" class="graph" data-item="{{ i.id }}" hidden></div>
+{# Cytoscape adds an inline style unless an element has this id; the policy would refuse it. #}
+<template id="__________cytoscape_stylesheet"></template>
+<p class="muted"><span id="graph-status"></span> <a id="graph-open" hidden></a></p>
+{% if n.not_visible %}<p class="muted">{{ n.not_visible }} more that you may not see.</p>{% endif %}
+{% if n.truncated %}<p class="note">There are more relationships than are shown.</p>{% endif %}
+<div class="wrap"><table><tr><th>Relationship</th><th>Item</th><th>Known</th></tr>
+{% for e in neighbours %}<tr><td class="nowrap">{% if e.out %}→ {{ e.verb }}{% else %}<span class="muted">← {{ e.verb }}</span>{% endif %}</td>
+<td>{{ item(e.node) }}{% if e.node.open_findings %}<br><span class="sev-{{ e.node.worst }}">{{ e.node.open_findings }} open finding{{ "s" if e.node.open_findings > 1 }}</span>{% endif %}</td>
+<td class="{{ 'sev-medium' if e.known != 'current' }}">{{ e.known }}</td></tr>{% else %}
+<tr><td colspan="3" class="muted">None that you can see.</td></tr>{% endfor %}</table></div>
+{% for src in scripts %}<script src="/static/{{ src }}"></script>{% endfor %}
 {% endblock %}""",
     "finding.html": """{% extends "base.html" %}{% from "macros.html" import item %}{% block main %}
 <h1>{{ f.observed.untrusted_title }}</h1>
@@ -381,7 +401,9 @@ def create_app(
 
     # --- rendering ---
 
-    def page(request: Request, name: str, status: int = 200, **context) -> HTMLResponse:
+    def page(
+        request: Request, name: str, status: int = 200, headers=HEADERS, **context
+    ) -> HTMLResponse:
         session = unseal(request.cookies.get(SESSION_COOKIE))
         html = env.get_template(name).render(
             who=session["email"] if session else None,
@@ -390,7 +412,7 @@ def create_app(
             fresh_minutes=FRESH_SECONDS // 60,
             **context,
         )
-        return HTMLResponse(html, status_code=status, headers=HEADERS)
+        return HTMLResponse(html, status_code=status, headers=headers)
 
     def message(request: Request, title: str, text: str, status: int) -> HTMLResponse:
         return page(request, "message.html", status, title=title, message=text)
@@ -570,8 +592,36 @@ def create_app(
     def item_page(request: Request, p: auth.Principal):
         i = tools.call(store, p, "get_item", {"item": request.path_params["ident"]})
         findings = [tools.call(store, p, "get_finding", {"finding": f}) for f in i["open_findings"]]
+        n = tools.call(store, p, "get_neighbourhood", {"item": i["id"]})
+        nodes = {x["id"]: x for x in n["nodes"]}
+        neighbours = sorted(
+            (
+                {
+                    "out": e["from"] == i["id"],
+                    "verb": e["verb"],
+                    "node": nodes[e["to"] if e["from"] == i["id"] else e["from"]],
+                    "known": e["known"],
+                }
+                for e in n["edges"]
+            ),
+            key=lambda e: (not e["out"], e["verb"], e["node"]["id"]),
+        )
         title = i["observed"]["untrusted_label"] or i["id"]
-        return page(request, "item.html", title=title, i=i, findings=findings)
+        return page(
+            request,
+            "item.html",
+            headers=GRAPH_HEADERS,
+            title=title,
+            i=i,
+            findings=findings,
+            n=n,
+            neighbours=neighbours,
+            scripts=SCRIPTS,
+        )
+
+    def neighbourhood(request: Request, p: auth.Principal):
+        n = tools.call(store, p, "get_neighbourhood", {"item": request.path_params["ident"]})
+        return JSONResponse(n, headers=HEADERS)
 
     def finding_page(request: Request, p: auth.Principal):
         f = tools.call(store, p, "get_finding", {"finding": request.path_params["ident"]})
@@ -626,10 +676,23 @@ def create_app(
     def stylesheet(request: Request):
         return Response(CSS, media_type="text/css", headers={"Cache-Control": "max-age=3600"})
 
+    scripts = {name: (STATIC / name).read_bytes() for name in SCRIPTS}
+
+    def script(request: Request):
+        body = scripts.get(request.path_params["name"])
+        if body is None:
+            return Response("Not found", status_code=404, media_type="text/plain")
+        return Response(
+            body,
+            media_type="text/javascript",
+            headers={"Cache-Control": "max-age=3600", "X-Content-Type-Options": "nosniff"},
+        )
+
     return Starlette(
         routes=[
             Route("/", signed_in(home)),
             Route("/items/{ident}", signed_in(item_page)),
+            Route("/items/{ident}/neighbourhood", signed_in(neighbourhood)),
             Route("/findings/{ident}", signed_in(finding_page)),
             Route("/search", signed_in(search)),
             Route("/reach", signed_in(reach)),
@@ -638,6 +701,7 @@ def create_app(
             Route("/callback", callback),
             Route("/logout", logout),
             Route("/static/app.css", stylesheet),
+            Route("/static/{name}", script),
         ]
     )
 
