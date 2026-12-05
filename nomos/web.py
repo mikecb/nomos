@@ -80,7 +80,10 @@ input[type=email], input[type=text] { font:inherit; padding:.3rem .5rem; border:
 """
 
 TEMPLATES = {
-    "base.html": """<!doctype html><html lang="en"><head><meta charset="utf-8">
+    "macros.html": """{% macro item(i) -%}
+<a href="/items/{{ i.id }}">{{ i.observed.untrusted_label or i.id }}</a><br><span class="muted">{{ i.class }}{% if i.type %} · {{ i.type }}{% endif %}</span>
+{%- endmacro %}""",
+    "base.html": """{% from "macros.html" import item %}<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ title }} · Nomos</title><link rel="stylesheet" href="/static/app.css"></head><body>
 <header><a href="/"><strong>Nomos</strong></a>{% if who %}<a href="/">Waiting on you</a>{% endif %}
@@ -96,7 +99,7 @@ It is for trying Nomos out, never for real use.</p>
 <input type="hidden" name="state" value="{{ state }}">
 <p><label>Sign in as <input type="email" name="email" required autofocus></label>
 <button class="primary">Sign in</button></p></form>{% endblock %}""",
-    "home.html": """{% extends "base.html" %}{% block main %}<h1>Waiting on you</h1>
+    "home.html": """{% extends "base.html" %}{% from "macros.html" import item %}{% block main %}<h1>Waiting on you</h1>
 {% if not (a.findings_to_answer or a.to_decide or a.systems_to_confirm or a.bindings_to_decide) %}
 <p class="muted">Nothing is waiting on you.</p>{% endif %}
 {% if a.findings_to_answer %}<h2>Findings to answer</h2>
@@ -104,25 +107,77 @@ It is for trying Nomos out, never for real use.</p>
 escalates when it falls due.</p>
 <div class="wrap"><table><tr><th>Severity</th><th>Finding</th><th>Item</th><th class="nowrap">Due</th><th>Why</th></tr>
 {% for f in a.findings_to_answer %}<tr><td class="sev-{{ f.severity.effective }}">{{ f.severity.effective }}</td>
-<td>{{ f.observed.untrusted_title }}<br><span class="muted">{{ f.norm }} · {{ f.id }}</span></td>
-<td>{{ f.item.observed.untrusted_label }}<br><span class="muted">{{ f.item.class }}{% if f.item.type %} · {{ f.item.type }}{% endif %}</span></td>
+<td><a href="/findings/{{ f.id }}">{{ f.observed.untrusted_title }}</a><br><span class="muted">{{ f.norm }} · {{ f.id }}</span></td>
+<td>{{ item(f.item) }}</td>
 <td class="nowrap">{{ f.due|day }}</td>
 <td>{{ f.observed.untrusted_reasons|join("; ") }}</td></tr>{% endfor %}</table></div>{% endif %}
 {% if a.to_decide %}<h2>To decide, as the norm's owner</h2>
 <div class="wrap"><table><tr><th>Asked</th><th>Finding</th><th>Item</th><th class="nowrap">Since</th></tr>
 {% for f in a.to_decide %}<tr><td>{{ {"waiver": "A waiver", "dispute": "A dispute of the norm"}[f.asks] }}</td>
-<td>{{ f.observed.untrusted_title }}<br><span class="muted">{{ f.norm }} · {{ f.id }}</span></td>
-<td>{{ f.item.observed.untrusted_label }}</td><td class="nowrap">{{ f.since|day }}</td></tr>{% endfor %}</table></div>{% endif %}
+<td><a href="/findings/{{ f.id }}">{{ f.observed.untrusted_title }}</a><br><span class="muted">{{ f.norm }} · {{ f.id }}</span></td>
+<td>{{ item(f.item) }}</td><td class="nowrap">{{ f.since|day }}</td></tr>{% endfor %}</table></div>{% endif %}
 {% if a.systems_to_confirm %}<h2>Systems to confirm</h2>
 <p class="muted">Nomos found these and thinks you own them. Confirming one names you its owner and sets its tier.</p>
 <div class="wrap"><table><tr><th>System</th><th>Name</th></tr>
-{% for s in a.systems_to_confirm %}<tr><td>{{ s.system }}</td><td>{{ s.observed.untrusted_name }}</td></tr>{% endfor %}
+{% for s in a.systems_to_confirm %}<tr><td><a href="/items/{{ s.system }}">{{ s.system }}</a></td><td>{{ s.observed.untrusted_name }}</td></tr>{% endfor %}
 </table></div>{% endif %}
 {% if a.bindings_to_decide %}<h2>Control bindings to decide</h2>
 <div class="wrap"><table><tr><th>Binding</th><th>Sub-control</th><th>Class</th><th>Version waiting</th></tr>
 {% for b in a.bindings_to_decide %}<tr><td>{{ b.binding }}</td><td>{{ b.sub_control }}</td><td>{{ b.class }}</td>
 <td>{{ b.waiting }}</td></tr>{% endfor %}</table></div>{% endif %}
 <p class="muted">You or your agent can answer each of these through Nomos's tools.</p>{% endblock %}""",
+    "item.html": """{% extends "base.html" %}{% from "macros.html" import item %}{% block main %}
+<h1>{{ i.observed.untrusted_label or i.id }}</h1>
+<p class="muted">{{ i.id }} · {{ i.class }}{% if i.type %} · {{ i.type }}{% endif %}{% if i.owned_by_caller %} · <strong>you answer for this</strong>{% endif %}</p>
+<h2>Owner</h2>
+{% if i.owner.item %}<p>{{ item(i.owner.item) }}{% if i.owner.through %}<br><span class="muted">through {% for t in i.owner.through %}<a href="/items/{{ t }}">{{ t }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</span>{% endif %}</p>
+{% if i.owner.answered_by and i.owner.answered_by.id != i.owner.item.id %}<p class="muted">Answered for by {{ item(i.owner.answered_by) }}</p>{% endif %}
+{% else %}<p class="note">No owner is known{% if i.owner.known %} ({{ i.owner.known }}){% endif %}.</p>{% endif %}
+{% if i.systems %}<h2>Systems</h2><p>{% for x in i.systems %}<a href="/items/{{ x }}">{{ x }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</p>{% endif %}
+<h2>Open findings</h2>
+{% if findings %}<div class="wrap"><table><tr><th>Severity</th><th>Finding</th><th>State</th><th class="nowrap">Since</th></tr>
+{% for f in findings %}<tr><td class="sev-{{ f.severity.effective }}">{{ f.severity.effective }}</td>
+<td><a href="/findings/{{ f.id }}">{{ f.observed.untrusted_title }}</a><br><span class="muted">{{ f.norm }}</span></td>
+<td>{{ f.state }}</td><td class="nowrap">{{ f.since|day }}</td></tr>{% endfor %}</table></div>
+{% else %}<p class="muted">None that you can see.</p>{% endif %}
+<h2>Attributes</h2>
+<div class="wrap"><table><tr><th>Attribute</th><th>Value</th><th>Known</th></tr>
+{% for name, a in i.attributes|dictsort %}<tr><td class="nowrap">{{ name }}</td><td>{{ a.observed.untrusted_value|value }}</td>
+<td class="{{ 'sev-medium' if a.known != 'current' }}">{{ a.known }}</td></tr>{% else %}
+<tr><td colspan="3" class="muted">None.</td></tr>{% endfor %}</table></div>
+<h2>Related</h2>
+<div class="wrap"><table><tr><th>Relationship</th><th>Item</th></tr>
+{% for pred, keys in i.related|dictsort %}{% for k in keys %}<tr><td class="nowrap">{{ pred }}</td>
+<td>{% if i.named[k] %}{{ item(i.named[k]) }}{% else %}<a href="/items/{{ k }}">{{ k }}</a>{% endif %}</td></tr>{% endfor %}{% else %}
+<tr><td colspan="2" class="muted">None that you can see.</td></tr>{% endfor %}</table></div>
+{% endblock %}""",
+    "finding.html": """{% extends "base.html" %}{% from "macros.html" import item %}{% block main %}
+<h1>{{ f.observed.untrusted_title }}</h1>
+<p class="muted">{{ f.id }} · {{ f.norm }} · <span class="sev-{{ f.severity.effective }}">{{ f.severity.effective }}</span>{% if f.severity.effective != f.severity.base %} (raised from {{ f.severity.base }}{% if f.severity.raised_for %} for {{ f.severity.raised_for|join(", ") }}{% endif %}){% endif %}
+ · {{ f.state }} since {{ f.since|day }} · opened {{ f.opened_at|day }}</p>
+<div class="wrap"><table><tr><th>Item</th><th>Why</th></tr><tr><td>{{ item(f.item) }}</td>
+<td><ul>{% for r in f.observed.untrusted_reasons %}<li>{{ r }}</li>{% endfor %}</ul>
+<span class="muted">Opened: {{ f.observed.untrusted_why_opened }}</span></td></tr></table></div>
+{% if f.answered_by_caller or f.norm_owned_by_caller %}<p class="muted">{% if f.answered_by_caller %}You answer for its item.{% endif %}
+{% if f.norm_owned_by_caller %}You own its norm.{% endif %} You or your agent answer it through Nomos's tools.</p>{% endif %}
+{% if f.answers.waiver or f.answers.request or f.answers.dispute %}<h2>Standing</h2><ul>
+{% if f.answers.waiver %}<li>Waived{% if f.answers.waiver.until %} until {{ f.answers.waiver.until|day }}{% endif %}.</li>{% endif %}
+{% if f.answers.request %}<li>A waiver is asked for{% if f.answers.request.until %}, until {{ f.answers.request.until|day }}{% endif %}, and not yet decided.</li>{% endif %}
+{% if f.answers.dispute %}<li>The norm is disputed, and the dispute not yet answered.</li>{% endif %}</ul>{% endif %}
+{% if f.narrower %}<h2>A narrower grant</h2><ul>{% for n in f.narrower %}<li>{{ n.summary }}{% if n.write_with %}<br><span class="muted">{{ n.write_with }}</span>{% endif %}</li>{% endfor %}</ul>{% endif %}
+<h2>What the norm read</h2>
+<div class="wrap"><table><tr><th>Fact</th><th>Value</th><th>From</th></tr>
+{% for x in f.facts %}<tr><td class="nowrap">{{ x.predicate }}</td><td>{{ x.observed.untrusted_value|value }}</td><td class="muted">{{ x.source }}</td></tr>{% else %}
+<tr><td colspan="3" class="muted">The norm cited no fact of the item; its reasons say what it found.</td></tr>{% endfor %}</table></div>
+<h2>Answers</h2>
+<div class="wrap"><table><tr><th class="nowrap">When</th><th>Said</th><th>By</th><th>Detail</th></tr>
+{% for x in f.answers.answers %}<tr><td class="nowrap">{{ x.at|day }}</td><td>{{ x.kind }}</td>
+<td>{% if x.by %}<a href="/items/{{ x.by }}">{{ x.by }}</a>{% endif %}</td><td>{{ x.detail|value }}</td></tr>{% else %}
+<tr><td colspan="4" class="muted">Nothing has been said yet.</td></tr>{% endfor %}</table></div>
+<h2>History</h2>
+<div class="wrap"><table><tr><th class="nowrap">When</th><th>Event</th><th>Detail</th></tr>
+{% for x in f.history %}<tr><td class="nowrap">{{ x.at|day }}</td><td>{{ x.event }}</td><td>{{ x.observed.untrusted_detail|value }}</td></tr>{% endfor %}
+</table></div>{% endblock %}""",
 }
 
 
@@ -159,6 +214,15 @@ class WebSettings:
         if not self.development and not self.client_id:
             out.append("NOMOS_WEB_CLIENT_ID is not set")
         return out
+
+
+def _value(v) -> str:
+    """A value as text: strings as they are, anything else as JSON."""
+    if v is None:
+        return ""
+    if isinstance(v, str):
+        return v
+    return json.dumps(v, ensure_ascii=False, sort_keys=True)
 
 
 def _b64(data: bytes) -> str:
@@ -213,6 +277,7 @@ def create_app(
     secret = settings.session_secret.encode()
     env = Environment(loader=DictLoader(TEMPLATES), autoescape=select_autoescape(default=True))
     env.filters["day"] = lambda t: (t or "")[:10]
+    env.filters["value"] = _value
 
     # --- signed cookies ---
 
@@ -297,7 +362,7 @@ def create_app(
                 try:
                     return handler(request, p)
                 except tools.ToolError as e:
-                    status = {"not_found": 404, "forbidden": 403}.get(e.code, 400)
+                    status = {"not_found": 404, "not_permitted_for_tier": 403}.get(e.code, 400)
                     return message(request, "That could not be done", e.message, status)
 
         return wrapped
@@ -432,12 +497,24 @@ def create_app(
         actions = tools.call(store, p, "list_my_actions", {})
         return page(request, "home.html", title="Waiting on you", a=actions)
 
+    def item_page(request: Request, p: auth.Principal):
+        i = tools.call(store, p, "get_item", {"item": request.path_params["ident"]})
+        findings = [tools.call(store, p, "get_finding", {"finding": f}) for f in i["open_findings"]]
+        title = i["observed"]["untrusted_label"] or i["id"]
+        return page(request, "item.html", title=title, i=i, findings=findings)
+
+    def finding_page(request: Request, p: auth.Principal):
+        f = tools.call(store, p, "get_finding", {"finding": request.path_params["ident"]})
+        return page(request, "finding.html", title=f["observed"]["untrusted_title"], f=f)
+
     def stylesheet(request: Request):
         return Response(CSS, media_type="text/css", headers={"Cache-Control": "max-age=3600"})
 
     return Starlette(
         routes=[
             Route("/", signed_in(home)),
+            Route("/items/{ident}", signed_in(item_page)),
+            Route("/findings/{ident}", signed_in(finding_page)),
             Route("/login", login),
             Route("/login", dev_login, methods=["POST"]),
             Route("/callback", callback),

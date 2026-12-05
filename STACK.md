@@ -3915,3 +3915,39 @@ Short of the design, and known to be:
   pool of connections would let requests run together.
 - **No link yet** from the home page to an item or finding (13.7, next).
 
+
+## 62. The web view: an item, a finding, 2026-12-05
+
+The second step of the web view (DESIGN 13.7): the pages for an item and a
+finding, and links to them from what is waiting.
+
+- **An item** (`/items/<id>`, any `itm_`, `per_` or `sys_` identifier):
+  its owner, and whom it is owned through and who answers for it; its
+  systems; its open findings; each attribute, with whether it is current;
+  and what it is related to, each a link. `get_item` now names each
+  related item (`named`: its class, type and label), so the page, and an
+  agent, need not ask again for each.
+- **A finding** (`/findings/<id>`): its norm and severity (and what raised
+  it), its item, its reasons, whether it is waived, asked to be waived or
+  disputed, the narrower grant it proposes where there is one, the facts
+  the norm read and where from, everything said to it, and its history.
+- **What is not theirs is not found.** Each page is the tool's answer for
+  the person, so an item or finding they may not see is a 404, as it is
+  through the tools, and says no more than that.
+- **What a source says is text.** Labels, values, reasons and details come
+  from sources and are shown escaped, never as markup.
+
+**Tested:** from the home page to a finding, and from it to its item, with
+the owner, what it is part of, its attribute and the finding on the item's
+page; an item and finding only cy owns are found by cy and not by bob, nor
+is a finding that does not exist; a source's value holding markup is shown
+as text (and the test fails with escaping turned off); `get_item` names
+exactly the related items it lists.
+
+Short of the design, and known to be:
+
+- **Only what an item points to.** The item page lists the relationships
+  from it, as `get_item` gives them; what points to it (its parts, the
+  grants to it) comes with the neighbourhood graph (13.3).
+- **No answering yet.** A finding's page says who may answer it; the forms
+  for owners' answers come later (13.7).

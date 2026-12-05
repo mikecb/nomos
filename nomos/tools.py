@@ -345,7 +345,8 @@ def search_items(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
     "get_item",
     "Read",
     "One item: its attributes in the reconciled view and whether each is current, "
-    "its owner and the path that gives it, what it is part of, its systems, its open findings.",
+    "its owner and the path that gives it, what it is part of, its systems, its open findings; "
+    "`named` gives the class, type and label of each related item.",
     required=("item",),
     item={"type": "string", "description": "the item's itm_, per_ or sys_ identifier"},
 )
@@ -380,6 +381,8 @@ def get_item(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
     # Related items are named only where the caller may see them.
     keys = {k: v for k, v in _keys_to_items(store, related).items() if s.sees(v)}
     out["related"] = {pred: [k for k in ks if k in keys] for pred, ks in related.items()}
+    named = _summaries(store, set(keys.values()))
+    out["named"] = {k: named[v] for k, v in keys.items()}
     to = route.recipients(store, [i])[i]
     out["owner"] = (
         {
