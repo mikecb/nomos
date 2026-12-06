@@ -4471,3 +4471,23 @@ to the shortest wait, with the throttled role behind the next. A recorded
 throttle is unread, and a throttled `ListRoles` leaves roles uncovered.
 250 unthrottled roles are read in four waits. The actuator's check, refused
 or throttled, changes nothing and says which.
+
+## 73. Every page of a GitHub list, 2026-12-06
+
+Issue #62. The GitHub collector asked for a repository's collaborators and
+workflows a hundred at a time and read only the first hundred: past that,
+grants and workflows were silently missing, and a full run would have
+closed what it had said of them before.
+
+Each list is now read page after page (`&page=2`, `&page=3`...) until a
+page is short. A page past the first that is refused or missing leaves the
+whole list unread, uncovered as a refusal of the first page is, since part
+of a list is not all of it. The other collectors already read every page
+in their providers' ways (Okta's and GitHub's `Link`, Azure's and Graph's
+`nextLink`, Google's `nextPageToken`, Kubernetes's `continue`, SCIM's
+`startIndex`), and Pallas refuses a snapshot whose end line says there is
+more.
+
+**Tested:** 230 collaborators over three pages and 150 workflows over two
+are all read; a second page refused leaves the repository's grants unknown
+and names the page.
