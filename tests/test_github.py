@@ -166,6 +166,30 @@ def test_what_is_refused_is_uncovered_and_not_guessed():
     assert repo["actions.enabled"] == [True]
 
 
+def test_every_page_of_a_list_is_read():
+    people = [{"login": f"u{i}", "role_name": "write"} for i in range(230)]
+    flows = [{"name": f"w{i}", "path": f"gen/{i}", "state": "active"} for i in range(150)]
+    paged = {"collaborators?per_page=100": people[:100],
+             "collaborators?per_page=100&page=2": people[100:200],
+             "collaborators?per_page=100&page=3": people[200:],
+             "actions/workflows?per_page=100": {"total_count": 150, "workflows": flows[:100]},
+             "actions/workflows?per_page=100&page=2": {"workflows": flows[100:]}}  # fmt: skip
+    reading = github.read_repository(api(**paged), "acme", "shop")
+    grants = {a.s_key for a in reading.assertions if a.s_key.startswith("github:grant:")}
+    assert len(grants) == 230 and "github:grant:acme/shop:u229" in grants
+    assert not reading.uncovered and not reading.refused
+
+
+def test_a_page_not_read_leaves_the_whole_list_unknown():
+    people = [{"login": f"u{i}", "role_name": "write"} for i in range(100)]
+    reading = github.read_repository(
+        api(**{"collaborators?per_page=100": people, "collaborators?per_page=100&page=2": 403}),
+        "acme", "shop",
+    )  # fmt: skip
+    assert "^on" in reading.uncovered
+    assert reading.refused == ["repos/acme/shop/collaborators?per_page=100&page=2"]
+
+
 def test_refused_collaborators_leave_this_repository_unknown_and_no_other():
     reading = github.read_repository(api(**{"collaborators?per_page=100": 403}), "acme", "shop")
     assert {"grants_to", "^on"} <= reading.uncovered and "on" not in reading.uncovered

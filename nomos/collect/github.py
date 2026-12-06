@@ -46,6 +46,8 @@ GRANT_REFUSED = ["role", "grants_to", "^on"]
 WORKFLOW = ["name", "path", "state", "part_of"]
 WORKFLOW_TEXT = ["uses", "declares_permissions", "on_pull_request_target"]
 
+PAGE = 100  # GitHub's largest page
+
 _USES = re.compile(r"^\s*(?:-\s*)?uses:\s*['\"]?([^'\"\s#]+)", re.M)
 
 
@@ -102,6 +104,27 @@ def read_repository(fetch: Fetch, owner: str, name: str) -> Reading:
             out.uncovered.update(preds)
             out.refused.append(path)
         return status, body
+
+    def every(path, preds, field=None):
+        """Every page of a list, GitHub's `page` after `page`, until one is
+        short (`?per_page=100` in `path`). A page refused or missing past
+        the first leaves the whole list unread: part of it is not all of it."""
+        status, body = get(path, preds)
+        if status != 200:
+            return status, body
+        items = list(body if field is None else body.get(field, []))
+        last, n = len(items), 1
+        while last == PAGE:
+            n += 1
+            status, page = fetch(f"{path}&page={n}")
+            if status != 200:
+                out.uncovered.update(preds)
+                out.refused.append(f"{path}&page={n}")
+                return 403, None
+            more = page if field is None else page.get(field, [])
+            items += more
+            last = len(more)
+        return 200, items if field is None else body | {field: items}
 
     status, r = fetch(base)
     if status != 200:
@@ -181,7 +204,7 @@ def read_repository(fetch: Fetch, owner: str, name: str) -> Reading:
         repo("actions.can_approve_pull_requests", a["can_approve_pull_request_reviews"])
 
     # Who can do what: one Entitlement per person and repository.
-    status, people = get(f"{base}/collaborators?per_page=100", GRANT_REFUSED)
+    status, people = every(f"{base}/collaborators?per_page={PAGE}", GRANT_REFUSED)
     if status == 200:
         for c in people:
             grant = f"github:grant:{full}:{c['login']}"
@@ -196,7 +219,9 @@ def read_repository(fetch: Fetch, owner: str, name: str) -> Reading:
                 say(grant, "Entitlement", "github_repository_role", pred, value, is_item)
 
     # Workflows, and what their text shows.
-    status, w = get(f"{base}/actions/workflows?per_page=100", WORKFLOW + WORKFLOW_TEXT)
+    status, w = every(
+        f"{base}/actions/workflows?per_page={PAGE}", WORKFLOW + WORKFLOW_TEXT, "workflows"
+    )
     if status == 200:
         for wf in w["workflows"]:
             path = wf["path"]
