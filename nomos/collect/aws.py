@@ -248,22 +248,44 @@ class Reading:
     buckets: int = 0
 
 
-def denies_insecure_transport(policy: dict) -> bool:
+def denies_insecure_transport(policy: dict, bucket: str | None = None) -> bool:
     """Whether a bucket policy denies every request not made over TLS: a Deny
-    for everyone, on every S3 action, when `aws:SecureTransport` is false."""
-    statements = policy.get("Statement", [])
-    for s in statements if isinstance(statements, list) else [statements]:
-        if s.get("Effect") != "Deny":
+    for everyone, on every S3 action, on the bucket's objects (when `bucket`
+    is given), whose only condition is that `aws:SecureTransport` is false.
+
+    A Deny with any further condition denies only some insecure requests,
+    and one that names only some objects, or everyone but some principals,
+    or every action but some, leaves the rest allowed: none of those is
+    counted. IAM reads condition keys and actions without regard to case,
+    a value as a list of values, and `BoolIfExists` as `Bool` for a key
+    every request carries."""
+    for s in statements(policy):
+        if s.get("Effect") != "Deny" or {"NotPrincipal", "NotAction", "NotResource"} & set(s):
             continue
         principal = s.get("Principal")
-        if principal != "*" and (not isinstance(principal, dict) or principal.get("AWS") != "*"):
+        if principal != "*" and (
+            not isinstance(principal, dict) or "*" not in _list(principal.get("AWS"))
+        ):
             continue
-        actions = s.get("Action", [])
-        actions = actions if isinstance(actions, list) else [actions]
-        if not {"*", "s3:*"} & set(actions):
+        if not {"*", "s3:*"} & {str(a).lower() for a in _list(s.get("Action"))}:
             continue
-        cond = (s.get("Condition") or {}).get("Bool") or {}
-        if str(cond.get("aws:SecureTransport", "")).lower() == "false":
+        if bucket is not None and not any(
+            fnmatchcase(f"arn:aws:s3:::{bucket}/object", str(r)) for r in _list(s.get("Resource"))
+        ):
+            continue
+        cond = s.get("Condition") or {}
+        if len(cond) != 1:
+            continue
+        ((op, test),) = cond.items()
+        if op not in ("Bool", "BoolIfExists") or not isinstance(test, dict) or len(test) != 1:
+            continue
+        ((key, values),) = test.items()
+        values = _list(values)
+        if (
+            key.lower() == "aws:securetransport"
+            and values
+            and all(str(v).lower() == "false" for v in values)
+        ):
             return True
     return False
 
@@ -306,11 +328,27 @@ def allows(doc: dict) -> tuple[list[str], bool]:
     return sorted(named), excepting
 
 
+# The actions that assume a role. A trust policy may allow others too
+# (`sts:TagSession`, `sts:SetSourceIdentity`), which assume nothing alone.
+_ASSUME = ("sts:assumerole", "sts:assumerolewithwebidentity", "sts:assumerolewithsaml")
+
+
+def _assumes(s: dict) -> bool:
+    """Whether an Allow statement of a trust policy lets its principals
+    assume the role: an action it names, with IAM's wildcards and without
+    regard to case, is one that does, or it allows all but some actions and
+    those are not all of them."""
+    if "NotAction" in s:
+        but = [str(a).lower() for a in _list(s["NotAction"])]
+        return any(not any(fnmatchcase(x, b) for b in but) for x in _ASSUME)
+    return any(fnmatchcase(x, str(a).lower()) for a in _list(s.get("Action")) for x in _ASSUME)
+
+
 def trusted(doc: dict) -> list[str]:
     """Who a role's trust policy lets assume it, as `<kind>:<principal>`."""
     out = set()
     for s in statements(doc):
-        if s.get("Effect") != "Allow":
+        if s.get("Effect") != "Allow" or not _assumes(s):
             continue
         principal = s.get("Principal")
         if principal == "*" or "NotPrincipal" in s:
@@ -327,11 +365,17 @@ def web_subjects(doc: dict) -> list[str]:
     service account."""
     out = set()
     for s in statements(doc):
-        if s.get("Effect") != "Allow":
+        if s.get("Effect") != "Allow" or not _assumes(s):
             continue
-        for test in (s.get("Condition") or {}).values():
+        for op, test in (s.get("Condition") or {}).items():
             for k, v in test.items() if isinstance(test, dict) else []:
-                if k.endswith(":sub"):
+                if not k.lower().endswith(":sub"):
+                    continue
+                # A negated test (`StringNotLike`) names the subjects it
+                # keeps out: every other subject may assume the role.
+                if "Not" in op:
+                    out.add(f"{k}=*")
+                else:
                     out.update(f"{k}={w}" for w in _list(v))
     return sorted(out)
 
@@ -597,7 +641,7 @@ def read_account(
                 s3.refused.append(f"s3:GetBucketPolicy Bucket={name} (not JSON)")
                 continue
             bucket("has_policy", True)
-            bucket("denies_insecure_transport", denies_insecure_transport(doc))
+            bucket("denies_insecure_transport", denies_insecure_transport(doc, name))
 
     # What each managed policy a role has attached allows, each a scope of
     # its own: AWS's own are the same in every account that attaches them.

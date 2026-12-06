@@ -189,10 +189,30 @@ def test_what_is_refused_is_uncovered_in_its_own_scope_only():
         (TLS_ONLY["Statement"][0] | {"Action": "s3:GetObject"}, False),  # only some requests
         (TLS_ONLY["Statement"][0] | {"Principal": {"AWS": "arn:aws:iam::1:root"}}, False),
         (TLS_ONLY["Statement"][0] | {"Condition": {}}, False),
+        # As IAM reads them: a list of everyone, a value as a list, any case.
+        (TLS_ONLY["Statement"][0] | {"Principal": {"AWS": ["*"]}}, True),
+        (TLS_ONLY["Statement"][0] | {"Condition": {"Bool": {"aws:SecureTransport": ["false"]}}}, True),
+        (TLS_ONLY["Statement"][0] | {"Condition": {"Bool": {"AWS:securetransport": "FALSE"}}}, True),
+        (TLS_ONLY["Statement"][0] | {"Condition": {"BoolIfExists": {"aws:SecureTransport": "false"}}}, True),
+        (TLS_ONLY["Statement"][0] | {"Action": ["S3:*"]}, True),
+        # Narrower than every insecure request: none of these is counted.
+        (TLS_ONLY["Statement"][0] | {"Condition": {
+            "Bool": {"aws:SecureTransport": "false"},
+            "StringEquals": {"aws:SourceVpc": "vpc-1"}}}, False),
+        (TLS_ONLY["Statement"][0] | {"Condition": {"Bool": {
+            "aws:SecureTransport": "false", "aws:ViaAWSService": "false"}}}, False),
+        (TLS_ONLY["Statement"][0] | {"Condition": {"Bool": {"aws:SecureTransport": ["false", "true"]}}}, False),
+        (TLS_ONLY["Statement"][0] | {"Resource": "arn:aws:s3:::logs"}, False),  # the bucket, no object
+        (TLS_ONLY["Statement"][0] | {"Resource": "arn:aws:s3:::other/*"}, False),
+        (TLS_ONLY["Statement"][0] | {"Resource": "*"}, True),
+        (TLS_ONLY["Statement"][0] | {"NotPrincipal": {"AWS": "arn:aws:iam::1:root"}}, False),
+        ({k: v for k, v in TLS_ONLY["Statement"][0].items() if k != "Action"}
+         | {"NotAction": "s3:GetObject"}, False),
+        ("not a statement", False),
     ],
-)
+)  # fmt: skip
 def test_refusing_plain_http_is_read_from_the_policy(statement, denies):
-    assert aws.denies_insecure_transport({"Statement": [statement]}) is denies
+    assert aws.denies_insecure_transport({"Statement": [statement]}, "logs") is denies
 
 
 def by_norm(store):
@@ -528,11 +548,48 @@ def test_a_refused_policy_is_unknown():
         ({"Principal": {"Federated": "arn:aws:iam::1:oidc-provider/x"}},
          ["Federated:arn:aws:iam::1:oidc-provider/x"]),
         ({"Principal": {"AWS": "arn:aws:iam::1:root"}, "Effect": "Deny"}, []),
+        # Only a statement that lets them assume the role trusts anyone.
+        ({"Principal": {"AWS": "arn:aws:iam::1:root"}, "Action": "sts:TagSession"}, []),
+        ({"Principal": {"AWS": "arn:aws:iam::1:root"},
+          "Action": ["sts:TagSession", "STS:AssumeRole"]}, ["AWS:arn:aws:iam::1:root"]),
+        ({"Principal": {"AWS": "arn:aws:iam::1:root"}, "Action": "sts:Assume*"},
+         ["AWS:arn:aws:iam::1:root"]),
+        ({"Principal": {"AWS": "arn:aws:iam::1:root"}, "Action": "*"}, ["AWS:arn:aws:iam::1:root"]),
+        ({"Principal": {"AWS": "arn:aws:iam::1:root"}, "Action": None,
+          "NotAction": "sts:TagSession"}, ["AWS:arn:aws:iam::1:root"]),
+        ({"Principal": {"AWS": "arn:aws:iam::1:root"}, "Action": None,
+          "NotAction": "sts:Assume*"}, []),
     ],
 )  # fmt: skip
 def test_who_may_assume_a_role(statement, who):
-    doc = {"Statement": [{"Effect": "Allow", "Action": "sts:AssumeRole"} | statement]}
+    s = {"Effect": "Allow", "Action": "sts:AssumeRole"} | statement
+    doc = {"Statement": [{k: v for k, v in s.items() if v is not None}]}
     assert aws.trusted(doc) == who
+
+
+GH_SUB = "token.actions.githubusercontent.com:sub"
+
+
+@pytest.mark.parametrize(
+    "condition, action, subjects",
+    [
+        ({"StringLike": {GH_SUB: ["repo:acme/site:*", "repo:acme/api:*"]}},
+         "sts:AssumeRoleWithWebIdentity", [f"{GH_SUB}=repo:acme/api:*", f"{GH_SUB}=repo:acme/site:*"]),
+        ({"StringEquals": {GH_SUB.upper(): "repo:acme/site:ref:refs/heads/main"}},
+         "sts:AssumeRoleWithWebIdentity", [f"{GH_SUB.upper()}=repo:acme/site:ref:refs/heads/main"]),
+        # Keeping one repository out lets every other one in.
+        ({"StringNotLike": {GH_SUB: "repo:acme/fork:*"}}, "sts:AssumeRoleWithWebIdentity",
+         [f"{GH_SUB}=*"]),
+        ({"ForAllValues:StringNotEquals": {GH_SUB: "x"}}, "sts:AssumeRoleWithWebIdentity",
+         [f"{GH_SUB}=*"]),
+        # A statement that assumes nothing names no subject that may.
+        ({"StringLike": {GH_SUB: "repo:acme/site:*"}}, "sts:TagSession", []),
+    ],
+)  # fmt: skip
+def test_the_subjects_a_trust_policy_lets_assume_a_role(condition, action, subjects):
+    doc = {"Statement": [{"Effect": "Allow", "Action": action, "Condition": condition,
+                          "Principal": {"Federated": GITHUB.removeprefix("Federated:")}}]}  # fmt: skip
+    assert aws.web_subjects(doc) == subjects
 
 
 GITHUB = f"Federated:arn:aws:iam::{ACCT}:oidc-provider/token.actions.githubusercontent.com"
@@ -635,3 +692,38 @@ def advanced(*fields):
 )  # fmt: skip
 def test_what_a_trail_records_whole(selectors, got):
     assert aws.data_recorded(selectors) == got
+
+
+def test_policies_of_many_statements_as_accounts_write_them():
+    # A website bucket: CloudFront may read, a VPC-only deny, and the TLS deny
+    # on the bucket and its objects. Only the last refuses all plain HTTP.
+    site = {"Version": "2012-10-17", "Statement": [
+        {"Sid": "CloudFront", "Effect": "Allow",
+         "Principal": {"Service": "cloudfront.amazonaws.com"}, "Action": "s3:GetObject",
+         "Resource": "arn:aws:s3:::site/*"},
+        {"Sid": "VpcOnly", "Effect": "Deny", "Principal": "*", "Action": "s3:*",
+         "Resource": ["arn:aws:s3:::site", "arn:aws:s3:::site/*"],
+         "Condition": {"Bool": {"aws:SecureTransport": "false"},
+                       "StringNotEquals": {"aws:SourceVpce": "vpce-1"}}},
+    ]}  # fmt: skip
+    assert not aws.denies_insecure_transport(site, "site")
+    site["Statement"].append(
+        {"Sid": "TlsOnly", "Effect": "Deny", "Principal": {"AWS": ["*"]}, "Action": ["s3:*"],
+         "Resource": ["arn:aws:s3:::site", "arn:aws:s3:::site/*"],
+         "Condition": {"Bool": {"aws:SecureTransport": ["false"]}}})  # fmt: skip
+    assert aws.denies_insecure_transport(site, "site")
+
+    # A deploy role: GitHub Actions on main may assume it, the account's
+    # admins may tag its sessions, and nobody else.
+    trust_ = {"Version": "2012-10-17", "Statement": [
+        {"Effect": "Allow", "Principal": {"Federated": GITHUB.removeprefix("Federated:")},
+         "Action": ["sts:AssumeRoleWithWebIdentity", "sts:TagSession"],
+         "Condition": {"StringEquals": {"token.actions.githubusercontent.com:aud": "sts.amazonaws.com"},
+                       "StringLike": {GH_SUB: "repo:acme/site:ref:refs/heads/main"}}},
+        {"Effect": "Allow", "Principal": {"AWS": f"arn:aws:iam::{ACCT}:role/admin"},
+         "Action": "sts:TagSession"},
+        {"Effect": "Deny", "Principal": "*", "Action": "sts:AssumeRole"},
+    ]}  # fmt: skip
+    assert aws.trusted(trust_) == [GITHUB]
+    assert aws.web_subjects(trust_) == [f"{GH_SUB}=repo:acme/site:ref:refs/heads/main"]
+    assert aws.workloads({"deploy": aws.trusted(trust_)}, ACCT, aws.WORKLOAD_ISSUERS) == {"deploy"}
