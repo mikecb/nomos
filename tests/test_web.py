@@ -421,6 +421,38 @@ def test_the_owner_confirms_a_candidate_system(store, world, dev):  # noqa: F811
     assert cy.get(path).status_code == 404
 
 
+def test_a_site_with_no_likely_owner_is_taken_by_whoever_confirms_it(store, world, dev, opa):  # noqa: F811
+    from nomos import reconcile, rules, systems
+    from nomos.collect import unifi
+    from tests.test_unifi import AT, NORMS, C, recorded, uid
+
+    rules.adopt(store, rules.load_norms(NORMS, opa), "ana")
+    unifi.collect(store, unifi.dict_fetch(recorded()), "home", "default")
+    rules.evaluate(store, opa)
+    systems.suggest(store)
+    (site,) = [s for s in systems.listing(store) if s["name"] == C]
+    assert site["owner"] is None
+    client = dev_client(store, dev)
+    sign_in(client, "bob@example.org")
+    assert "wlan_wpa3" not in client.get("/").text  # nobody's yet
+    listed = client.get("/systems").text
+    path = f"/systems/candidates/{site['id']}"
+    assert f'href="{path}"' in listed and "no likely owner" in listed
+    page = client.get(path).text
+    assert "found no likely owner" in page
+    r = client.post(path, data=form_of(page, "confirm") | {"rationale": "my network"})
+    assert r.status_code == 303 and r.headers["location"].startswith("/items/sys_")
+    (confirmed,) = [s for s in systems.listing(store) if s["name"] == C]
+    assert confirmed["state"] == "confirmed" and confirmed["owner"] == "bob"
+    assert client.get(path).status_code == 404
+    # The site's WPA2-only WLAN is now bob's to answer.
+    rules.evaluate(store, opa)
+    home = client.get("/").text
+    assert "nomos.norms.unifi.wlan_wpa3" in home
+    wlan = reconcile.view_item(store, unifi.graph_of(C), f"unifi:wlan:{AT}/{uid(303)}")
+    assert store.conn.execute("SELECT key FROM item WHERE id = %s", (wlan,)).fetchone()[0] in home
+
+
 class Later:
     """The web view's clock, which a test can move on."""
 

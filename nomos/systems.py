@@ -319,11 +319,36 @@ def place(store: Store) -> dict[str, int]:
     return counts
 
 
-def suggest(store: Store, by: str = "rule:one-system-per-repository") -> list[int]:
-    """Propose a candidate for every repository that is in no system and has
-    no candidate yet. A stand-in for the agent of DESIGN 6.5: it groups by
-    the one piece of evidence a code host gives, and names the declared
-    owner of the code as the likely owner."""
+def _repository_name(key: str) -> str:
+    return key.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+
+
+def _unifi_site_name(key: str) -> str:
+    """`unifi:site:home/default` is `home`: the name the console was given
+    when it was collected, with the site's own where it is not UniFi's
+    `default`."""
+    console, _, site = key.removeprefix("unifi:site:").partition("/")
+    return console if site in ("", "default") else f"{console}/{site}"
+
+
+# What a candidate is suggested around, one per item of each kind that is in
+# no system and has no candidate yet: (class, type, rule, what the evidence
+# calls it, how it is named). Each candidate is the item and everything part
+# of it.
+ROOTS = (
+    ("Repository", None, "one-system-per-repository", "repository", _repository_name),
+    ("Account", "unifi_site", "one-system-per-unifi-site", "unifi_site", _unifi_site_name),
+)
+
+
+def suggest(store: Store) -> list[int]:
+    """Propose a candidate for every repository, and every UniFi site, that
+    is in no system and has no candidate yet. A stand-in for the agent of
+    DESIGN 6.5: it groups by the one piece of evidence each source gives (the
+    repository a code host holds, the site a network console runs), and names
+    the declared owner of the root as the likely owner, where there is one.
+    UniFi records none, so a site's candidate is taken by whoever confirms
+    it."""
     reconcile.reconcile(store)
     made = []
     taken = {
@@ -332,23 +357,23 @@ def suggest(store: Store, by: str = "rule:one-system-per-repository") -> list[in
             "SELECT rule FROM system WHERE state <> 'retired' AND rule ? 'under'"
         )
     }
-    for item, *_ in store.select_items(reconcile.VIEW, "Repository"):
-        (record, graph_name, key, _scope, _g) = reconcile.records(store, [item])[item][0]
-        if (graph_name, key) in taken:
-            continue
-        owners = graph.edges(store, [item], [graph.OWN_OUT], "out").get(item, [])
-        owner = reconcile.records(store, owners[:1]).get(owners[0])[0][0] if owners else None
-        name = key.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
-        made.append(
-            propose(
-                store,
-                name,
-                {"under": {"graph": graph_name, "key": key}},
-                by,
-                owner=owner,
-                evidence={"repository": key, "record": record},
+    for class_, type_, rule, called, name_of in ROOTS:
+        for item, *_ in store.select_items(reconcile.VIEW, class_, type_):
+            (record, graph_name, key, _scope, _g) = reconcile.records(store, [item])[item][0]
+            if (graph_name, key) in taken:
+                continue
+            owners = graph.edges(store, [item], [graph.OWN_OUT], "out").get(item, [])
+            owner = reconcile.records(store, owners[:1]).get(owners[0])[0][0] if owners else None
+            made.append(
+                propose(
+                    store,
+                    name_of(key),
+                    {"under": {"graph": graph_name, "key": key}},
+                    f"rule:{rule}",
+                    owner=owner,
+                    evidence={called: key, "record": record},
+                )
             )
-        )
     return made
 
 

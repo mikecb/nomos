@@ -15,11 +15,12 @@ network's place in the inventory, and no more:
                     type, MAC and serial number, address, firmware, whether
                     it can be upgraded and to what, whether its model is at
                     end of life, and whether it is adopted and connected
-    clients         each client connected now as a Host (`unifi_client`): its
-                    MAC, hostname, the name it was given, address, whether it
-                    is wired, the SSID it joined, the network it `connects_to`,
-                    the device it is `attached_to` (and the switch port), and
-                    the day it was last seen
+    clients         each client connected now as a Host (`unifi_client`),
+                    `part_of` the site: its MAC, hostname, the name it was
+                    given, address, whether it is wired, the SSID it joined,
+                    the network it `connects_to`, the device it is
+                    `attached_to` (and the switch port), and the day it was
+                    last seen
     networks        each network as a Network (`unifi_network`), `part_of` its
                     firewall zone: purpose, subnet, VLAN, DHCP, whether it is
                     isolated and may reach the internet
@@ -90,7 +91,7 @@ DEVICE = [
 ]  # fmt: skip
 CLIENT = [
     "mac_address", "hostname", "name", "ip_address", "wired", "ssid", "connects_to",
-    "attached_to", "switch_port", "guest", "last_seen",
+    "attached_to", "switch_port", "guest", "last_seen", "part_of",
 ]  # fmt: skip
 NETWORK = [
     "name", "enabled", "purpose", "subnet", "vlan", "dhcp", "isolated", "internet_access",
@@ -447,6 +448,11 @@ def read_site(fetch: Fetch, name: str, site: str = "default") -> list[Reading]:
         # The day, not the moment: a client seen every run would otherwise
         # be a new fact every run.
         client("last_seen", _day(c.get("last_seen")))
+        # Part of the site, as its devices are, so it is in the site's system
+        # and owned through it. Of the site, not of its network: a client
+        # moves between networks and stays on the site, and the network it
+        # is on is not always said. `connects_to` and `attached_to` say where.
+        client("part_of", skey, True)
 
     for p in get(fw, FORWARD, f"api/s/{site}/rest/portforward") or []:
         pid = p.get("_id")

@@ -206,9 +206,12 @@ def test_waivers_are_asked_for_and_granted_by_a_person(store, world, issuer):  #
 
 def test_a_candidate_system_is_confirmed_by_its_owner(store, world, issuer):  # noqa: F811
     made = systems.suggest(store)
-    # One candidate per repository; only `other` has an owner, bob.
-    mine = use(store, issuer, "bob", "list_systems")["systems"]
+    # One candidate per repository; only `other` has an owner, bob. The rest
+    # have none, and are listed to anyone as unclaimed.
+    listed = use(store, issuer, "bob", "list_systems")["systems"]
+    mine = [s for s in listed if not s.get("unclaimed")]
     assert [s["state"] for s in mine] == ["candidate"] and mine[0]["system"] in made
+    assert {s["system"] for s in listed} == set(made)
     cid = mine[0]["system"]
     no = use(store, issuer, "cy", "confirm_system", system=cid, idempotency_key="c", rationale="r")
     assert no["error"] == "not_found"
@@ -216,7 +219,9 @@ def test_a_candidate_system_is_confirmed_by_its_owner(store, world, issuer):  # 
         store, issuer, "bob", "confirm_system", system=cid, idempotency_key="c", rationale="mine"
     )
     assert got["outcome"] == "applied" and got["system"].startswith("sys_")
-    (s,) = use(store, issuer, "bob", "list_systems")["systems"]
+    (s,) = [
+        s for s in use(store, issuer, "bob", "list_systems")["systems"] if s["state"] != "candidate"
+    ]
     assert s["system"] == got["system"] and s["owned_by_caller"]
 
 

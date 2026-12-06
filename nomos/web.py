@@ -258,7 +258,8 @@ can answer it through Nomos's tools as well.</p>
 </table></div>{% endblock %}""",
     "candidate.html": """{% extends "base.html" %}{% from "macros.html" import hidden with context %}{% block main %}
 <h1>Confirm a system</h1>
-<p class="muted">Candidate {{ c.system }}. Nomos found it and thinks you own it. Confirming it names you
+<p class="muted">Candidate {{ c.system }}. {% if c.unclaimed %}Nomos found it, and found no likely owner for
+it.{% else %}Nomos found it and thinks you own it.{% endif %} Confirming it names you
 its owner, gives it a permanent identifier and enters it in the catalog.</p>
 <form class="card" method="post" action="/systems/candidates/{{ c.system }}">{{ hidden("confirm") }}
 <label>Name<input type="text" name="name" value="{{ c.observed.untrusted_name }}" required maxlength="200"></label>
@@ -363,7 +364,7 @@ decline it, and have it prepared again.</p>{% endif %}
     "systems.html": """{% extends "base.html" %}{% from "macros.html" import item %}{% block main %}
 <h1>Systems</h1>
 <div class="wrap"><table><tr><th>System</th><th>State</th><th>Tier</th><th>Owner</th><th>Members</th>{% for lv in levels|reverse %}<th>{{ lv }}</th>{% endfor %}</tr>
-{% for x in systems %}<tr><td>{% if x.state == "candidate" %}<a href="/systems/candidates/{{ x.system }}">{{ x.observed.untrusted_name }}</a><br><span class="muted">candidate {{ x.system }}</span>{% else %}<a href="/items/{{ x.system }}">{{ x.observed.untrusted_name }}</a><br><span class="muted">{{ x.system }}{% if x.owned_by_caller %} · yours{% endif %}</span>{% endif %}</td>
+{% for x in systems %}<tr><td>{% if x.state == "candidate" %}<a href="/systems/candidates/{{ x.system }}">{{ x.observed.untrusted_name }}</a><br><span class="muted">candidate {{ x.system }}{% if x.unclaimed %} · no likely owner{% endif %}</span>{% else %}<a href="/items/{{ x.system }}">{{ x.observed.untrusted_name }}</a><br><span class="muted">{{ x.system }}{% if x.owned_by_caller %} · yours{% endif %}</span>{% endif %}</td>
 <td>{{ x.state }}</td><td>{{ x.criticality or "" }}</td><td>{% if x.owner %}{{ item(x.owner) }}{% endif %}</td><td>{{ x.members if x.members is not none }}</td>
 {% for lv in levels|reverse %}<td class="{{ 'sev-' ~ lv if x.open_findings and x.open_findings[lv] }}">{{ x.open_findings[lv] if x.open_findings else "" }}</td>{% endfor %}</tr>{% else %}
 <tr><td colspan="9" class="muted">None that you can see.</td></tr>{% endfor %}</table></div>
@@ -936,10 +937,11 @@ def create_app(
         return RedirectResponse(f"/findings/{r['finding']}", status_code=303)
 
     def candidate(p: auth.Principal, n: str) -> tuple[dict, dict]:
-        mine = tools.call(store, p, "list_my_actions", {})
-        for c in mine["systems_to_confirm"]:
-            if str(c["system"]) == n:
-                return c, mine.get("criticality_tiers", {})
+        # Those proposed to the caller, and those proposed to no one.
+        listed = tools.call(store, p, "list_systems", {})
+        for c in listed["systems"]:
+            if c["state"] == "candidate" and str(c["system"]) == n:
+                return c, listed.get("criticality_tiers", {})
         raise tools.ToolError("not_found", f"no candidate system {n} proposed to you")
 
     def candidate_page(request: Request, p: auth.Principal):

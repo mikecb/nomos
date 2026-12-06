@@ -122,10 +122,10 @@ effective severity, then age.
 
 | Tool | Tier | Purpose |
 |---|---|---|
-| `list_systems` | Read | Systems the caller can see, confirmed and candidate. |
+| `list_systems` | Read | Systems the caller can see, confirmed and candidate: candidates proposed to the caller, and those with no likely owner (`unclaimed`). |
 | `get_system` | Read | One system: owner, membership rule, composition, each catalog attribute with its basis, the evidence of who operates it, and its control results. |
 | `propose_system` | Write | A candidate system: a membership rule, the evidence that the items belong together, and a likely owner. Always a proposal to that person. |
-| `confirm_system` | Decide | The owner confirms a candidate, with any correction to its name or rule, and may assert its criticality tier against Pallas's wording of it. It then has a permanent identifier and enters the catalog. |
+| `confirm_system` | Decide | The owner confirms a candidate, with any correction to its name or rule, and may assert its criticality tier against Pallas's wording of it. It then has a permanent identifier and enters the catalog. A candidate with no likely owner is confirmed by whoever takes it, who becomes its owner. |
 | `assert_attribute` | Decide | The owner states a catalog attribute of their system: data kinds, where it serves, customer-facing, criticality tier, contains AI. An assertion is a source and outranks inference. |
 | `propose_owner` | Write | Propose an owner or custodian for an item or system that has none, or a change of one, with evidence. Goes to the proposed person, and to the present owner if there is one. |
 | `accept_ownership` | Decide | Accept, decline or hand on ownership or custody that has been proposed to the caller. |
