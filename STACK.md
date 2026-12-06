@@ -4522,3 +4522,39 @@ it; one per host; a 401 is tried once with a new token, and a second 401
 stops the run; eight calls together ask once. Every HTTP source raises
 `NotSignedIn` on 401 and still refuses on 403, and the command prints it
 and fails.
+## 75. AWS policies read as IAM reads them, 2026-12-06
+
+Issue #61. An audit of how the AWS reader reads policies found two that
+could say too much and several that said too little.
+
+**Whether a bucket refuses plain HTTP** (`denies_insecure_transport`)
+counted a Deny with further conditions, which denies only some insecure
+requests (only outside a VPC endpoint, say), and a Deny on the bucket
+alone, which leaves its objects readable over HTTP: both read as
+conforming. Now a Deny counts only if it is for everyone, on every S3
+action, on the bucket's objects, with `aws:SecureTransport` false its only
+condition; a `NotPrincipal`, `NotAction` or `NotResource` never counts. It
+also missed Denies IAM honours: `{"AWS": ["*"]}`, a value given as a list
+(`["false"]`), condition keys and actions in another case, and
+`BoolIfExists`. Those now count.
+
+**Who a role's trust policy trusts** (`trusted`, `web_subjects`) counted
+every Allow, though only one that allows `sts:AssumeRole`,
+`AssumeRoleWithWebIdentity` or `AssumeRoleWithSAML` (by name, wildcard or
+`NotAction` that leaves one) lets anyone assume the role. A principal
+allowed only `sts:TagSession` was counted as trusted, and so a workload's
+role that also let its admins tag sessions was not found a workload's.
+And a negated test of an OIDC subject (`StringNotLike` on `:sub`) was read
+as the subjects allowed, when it names the ones kept out: it is now read as
+every subject (`<issuer>:sub=*`). Subject keys are matched without regard
+to case.
+
+What `allows` reads was already lowercased where it is compared, and Deny
+statements, resources and conditions in role policies are still not read,
+as before: an action is allowed if any statement allows it.
+
+**Tested:** each of those statements alone, and two policies of several
+statements as accounts write them: a website bucket with a CloudFront
+allow, a VPC-only deny and a TLS deny, which refuses plain HTTP only once
+the last is there; and a deploy role GitHub Actions on main may assume
+and admins may only tag, which is a workload's.
