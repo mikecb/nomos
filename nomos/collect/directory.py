@@ -33,7 +33,7 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from nomos.collect import lit
+from nomos.collect import NotSignedIn, lit
 from nomos.store import Assertion, RunStats, Store
 
 ENTERPRISE = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"
@@ -61,7 +61,9 @@ def scim_fetch(base: str, token: str | None = None) -> Fetch:
             with urllib.request.urlopen(req, timeout=30) as r:  # noqa: S310 - a configured URL
                 return r.status, json.load(r)
         except urllib.error.HTTPError as e:
-            return (403 if e.code in (401, 403) else e.code), None
+            if e.code == 401:
+                raise NotSignedIn("The SCIM service", path) from e
+            return e.code, None
 
     return fetch
 

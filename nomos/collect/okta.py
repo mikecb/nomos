@@ -48,7 +48,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from urllib.parse import quote
 
-from nomos.collect import close_gone, lit
+from nomos.collect import NotSignedIn, close_gone, lit
 from nomos.store import Assertion, RunStats, Store
 
 __all__ = ["collect", "dict_fetch", "file_fetch", "okta_fetch", "read"]
@@ -108,7 +108,9 @@ def okta_fetch(domain: str, token: str, oauth: bool = False, opener: Opener | No
 
     def one(url, path):
         status, got, body = opener(url, headers)
-        if status in (401, 403):
+        if status == 401:
+            raise NotSignedIn("Okta", path)
+        if status == 403:
             raise Refused(path)
         if status == 404:
             raise Missing(path)

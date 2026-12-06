@@ -5,6 +5,19 @@ from __future__ import annotations
 import json
 
 
+class NotSignedIn(RuntimeError):
+    """The source did not accept the credentials at all (HTTP 401): expired,
+    revoked or wrong. Not a refusal of one call, which leaves only what
+    that call shows uncovered: nothing this run read could be believed to be
+    all there is, so the run stops and says so."""
+
+    def __init__(self, source: str, path: str):
+        super().__init__(
+            f"{source} did not accept the credentials (HTTP 401) for {path}: "
+            "they have expired or are wrong. Nothing was read."
+        )
+
+
 def lit(value) -> str:
     """How a collector writes a value: as a JSON scalar, so that `true`, `2`
     and `"2"` stay distinct all the way to a rule."""

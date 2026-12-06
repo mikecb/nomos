@@ -67,7 +67,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from urllib.parse import quote
 
-from nomos.collect import lit
+from nomos.collect import NotSignedIn, lit
 from nomos.store import Assertion, RunStats, Store
 
 GRAPH = "observed/gcp"
@@ -119,7 +119,9 @@ def google_fetch(session=None, scopes: list[str] | None = None) -> Fetch:
         if token:
             url += ("&" if "?" in url else "?") + f"pageToken={quote(token)}"
         r = session.request("POST" if body is not None else "GET", url, json=body)
-        if r.status_code in (401, 403):
+        if r.status_code == 401:
+            raise NotSignedIn("Google", path)
+        if r.status_code == 403:
             raise Refused(path)
         if r.status_code == 404:
             raise Missing(path)
