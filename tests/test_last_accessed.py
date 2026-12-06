@@ -3,6 +3,7 @@ from __future__ import annotations
 from nomos import reconcile, rules
 from nomos.collect import aws, last_accessed
 from tests.test_aws import ACCT, APP_POLICY
+from tests.test_aws import readings as aws_readings
 from tests.test_aws import recorded as aws_recorded
 from tests.test_gcp import NORMS
 from tests.test_github import said
@@ -225,3 +226,91 @@ def test_a_service_linked_role_is_not_judged(store, opa):  # noqa: F811
         [],
     )
     assert found[APP_GRANT] == ("deviates", [])
+
+
+def done(services=()):
+    return {"JobStatus": "COMPLETED", "JobCompletionDate": "2026-11-30T12:00:00Z",
+            "ServicesLastAccessed": list(services) or [service("s3")]}  # fmt: skip
+
+
+def many(n):
+    return [last_accessed.Role(f"r{i}", f"arn:aws:iam::{ACCT}:role/r{i}", True, False)
+            for i in range(n)]  # fmt: skip
+
+
+def test_throttled_the_rest_are_read_and_the_roles_left_are_named():
+    roles = many(4)
+    # IAM throttles every start of r1's job, and r2's first two starts and
+    # one look at its job; the rest it answers.
+    tries = {"r1": 0, "r2": 0, "look": 0}
+
+    def fetch(service_, operation, **params):
+        if operation == "GenerateServiceLastAccessedDetails":
+            name = params["Arn"].rsplit("/", 1)[-1]
+            if name in ("r1", "r2"):
+                tries[name] += 1
+                if name == "r1" or tries[name] <= 2:
+                    raise aws.Throttled(name)
+            return {"JobId": f"j-{name}"}
+        if params["JobId"] == "j-r2" and tries["look"] == 0:
+            tries["look"] += 1
+            raise aws.Throttled("look")
+        return done()
+
+    waited = []
+    r = last_accessed.read(fetch, ACCT, roles, wait=waited.append)
+    assert r.roles == 3
+    assert r.unread == [f"iam:GenerateServiceLastAccessedDetails Arn=arn:aws:iam::{ACCT}:role/r1"]
+    assert tries["r1"] == last_accessed.STARTS
+    # Each throttled round waits twice as long as the one before, up to a limit.
+    assert waited == [4.0, 8.0, 16.0, 32.0, 60.0, 60.0]
+
+
+def test_a_round_not_throttled_goes_back_to_the_shortest_wait():
+    roles = many(2)
+    starts, looks = [], []
+
+    def fetch(service_, operation, **params):
+        if operation == "GenerateServiceLastAccessedDetails":
+            starts.append(params["Arn"])
+            if len(starts) == 1:
+                raise aws.Throttled("once")
+            return {"JobId": params["Arn"]}
+        looks.append(params["JobId"])
+        return done() if len(looks) >= 4 else {"JobStatus": "IN_PROGRESS"}
+
+    waited = []
+    r = last_accessed.read(fetch, ACCT, roles, wait=waited.append)
+    # r0 is throttled and goes behind r1, which IAM starts next round.
+    assert starts == [roles[0].arn, roles[1].arn, roles[0].arn] and r.roles == 2
+    assert waited[0] == 4.0 and waited[1:] == [2.0] * (len(waited) - 1)
+
+
+def test_a_recorded_throttle_is_unread_not_fatal():
+    roles = many(1)
+    recording = {f"iam:GenerateServiceLastAccessedDetails Arn={roles[0].arn}":
+                 {"Error": {"Code": "ThrottlingException"}}}  # fmt: skip
+    r = last_accessed.read(aws.dict_fetch(recording), ACCT, roles, wait=lambda s: None)
+    assert r.unread == [f"iam:GenerateServiceLastAccessedDetails Arn={roles[0].arn}"]
+    # Throttled is a kind of refusal: every AWS reader leaves it unread.
+    _, iam, _ = aws_readings(**{"iam:ListRoles": {"Error": {"Code": "Throttling"}}})
+    assert "workload" in iam.uncovered and iam.refused == ["iam:ListRoles"]
+
+
+def test_unthrottled_the_time_is_about_the_slowest_jobs():
+    roles = many(250)
+    looks: dict[str, int] = {}
+
+    def fetch(service_, operation, **params):
+        if operation == "GenerateServiceLastAccessedDetails":
+            return {"JobId": params["Arn"]}
+        looks[params["JobId"]] = looks.get(params["JobId"], 0) + 1
+        # Every job is done on the third look.
+        return done() if looks[params["JobId"]] >= 3 else {"JobStatus": "IN_PROGRESS"}
+
+    waited = []
+    r = last_accessed.read(fetch, ACCT, roles, wait=waited.append)
+    assert r.roles == 250 and not r.unread
+    # Three batches of at most 100, a round apart: two rounds more than one
+    # job alone would take, however many roles there are past that.
+    assert waited == [2.0] * 4 and set(looks.values()) == {3}

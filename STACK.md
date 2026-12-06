@@ -4433,3 +4433,41 @@ and judges it again once it is in reach. A refused GCP bucket policy
 leaves only that bucket unknown. In the store, a run that cannot read one
 item's predicate keeps it while closing another item's, and a whole read
 later closes it.
+
+## 72. Throttled is unread, not the read stopped, 2026-12-06
+
+Issue #48, from the first run against a real account (58). The
+last-accessed reader asked for every role's job at once, then polled them
+in rounds (§58). At thousands of roles IAM may throttle those calls;
+boto3 retries a few times, and past that the error was not one Nomos knew,
+so it stopped the whole read.
+
+**`Throttled` is a kind of `Refused`.** AWS's throttling codes
+(`Throttling`, `ThrottlingException`, `TooManyRequestsException`,
+`RequestLimitExceeded`, `SlowDown` and the like), from boto3 or a
+recording, raise it. Every AWS reader already leaves what is refused
+uncovered and reads on, so each now does the same when throttled past
+boto3's retries, rather than stopping. The actuator's check before it
+changes a bucket says it was throttled, not that it cannot read the
+bucket, and changes nothing.
+
+**The last-accessed jobs are paced.** Each round asks for at most 100 new
+jobs, then looks once at every job not yet done, as before. Throttled, the
+round stops where it is, the role goes to the back of the queue, and the
+next round waits twice as long (from 2 seconds, up to a minute); a round
+that is not throttled goes back to 2 seconds. A role whose job IAM would
+not start after five tries is left unread and named in `unread`, as one
+refused is. Every round starts or gives up on a role, or looks once more
+at a job, so the read ends.
+
+Unthrottled, the time is the slowest job's and a round for every hundred
+roles past the first: 250 roles whose jobs each take three looks wait four
+rounds, not two.
+
+**Tested:** four roles, one IAM never starts and one it throttles twice to
+start and once to look at: three are read, the one never started is named,
+and the waits double to the limit. A throttle once and then calm goes back
+to the shortest wait, with the throttled role behind the next. A recorded
+throttle is unread, and a throttled `ListRoles` leaves roles uncovered.
+250 unthrottled roles are read in four waits. The actuator's check, refused
+or throttled, changes nothing and says which.

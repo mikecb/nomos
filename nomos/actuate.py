@@ -187,6 +187,8 @@ def _s3_check(fetch: Fetch, params: dict) -> dict:
                     ExpectedBucketOwner=params["account"])  # fmt: skip
     except aws.Missing:
         return {"configuration": None}
+    except aws.Throttled as e:
+        raise Precondition(f"AWS throttled the check; nothing was changed: {e}") from e
     except aws.Refused as e:
         raise Precondition(f"the action's identity cannot read the bucket: {e}") from e
     conf = got.get("PublicAccessBlockConfiguration", {})

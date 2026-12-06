@@ -272,3 +272,16 @@ def test_the_commands(store, estate, issuer, monkeypatch, capsys):  # noqa: F811
     assert "verifying only" in out and "held" in out
     assert cli.main(["remediations"]) == 0
     assert f"approved   {NAME} on itm_" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "error, says",
+    [(aws.Refused("s3:GetPublicAccessBlock"), "cannot read the bucket"),
+     (aws.Throttled("s3:GetPublicAccessBlock"), "throttled the check; nothing was changed")],
+)  # fmt: skip
+def test_a_check_aws_would_not_answer_changes_nothing(error, says):
+    def fetch(service, operation, **params):
+        raise error
+
+    with pytest.raises(actuate.Precondition, match=says):
+        actuate._s3_check(fetch, {"bucket": "b", "account": "1"})

@@ -28,25 +28,36 @@ It asserts into `observed/usage`, in one scope per account,
 did not give this time has none. Each role carries its `iam_role`, by which
 the identity rule links it to the AWS reader's (schema.sql).
 
-IAM makes a summary as a job: asked for one, it answers later. Every
-role's job is asked for first, and then all are asked after together.
-`wait` is how to pass the time between rounds of asking; a job not done
-after `attempts` rounds is left unread, as one IAM refused is.
+IAM makes a summary as a job: asked for one, it answers later. Jobs are
+asked for in batches of `batch` a round, and every job asked for is asked
+after in each round, so the time taken is about the slowest job's, not the
+sum of them all. `wait` is how to pass the time between rounds; a job not
+done after `attempts` looks is left unread, as one IAM refused is.
+
+At thousands of roles IAM may throttle these calls, and boto3's own
+retries may not be enough. A round that is throttled stops asking, and the
+next waits longer (doubling, up to `MAX_WAIT`); a role whose job IAM would
+not start after `STARTS` tries is left unread, and the rest are read.
 """
 
 from __future__ import annotations
 
 import json
 import time as _time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from nomos.collect import lit
 from nomos.collect.aws import GRAPH as aws_graph
-from nomos.collect.aws import Fetch, Missing, Refused, _date, call_key
+from nomos.collect.aws import Fetch, Missing, Refused, Throttled, _date, call_key
 from nomos.store import Assertion, RunStats, Store
 
 GRAPH = "observed/usage"
+BATCH = 100  # jobs asked for in a round
+STARTS = 5  # tries at starting one role's job, throttled, before it is left unread
+WAIT = 2.0  # seconds between rounds
+MAX_WAIT = 60.0  # the longest wait after rounds throttled one after another
 
 
 @dataclass
@@ -97,21 +108,48 @@ def _pages(fetch: Fetch, job: str, got: dict) -> dict:
 
 
 def summaries(
-    fetch: Fetch, arns: list[str], wait: Callable[[float], None], attempts: int
+    fetch: Fetch,
+    arns: list[str],
+    wait: Callable[[float], None],
+    attempts: int,
+    batch: int = BATCH,
 ) -> dict[str, dict | None]:
     """IAM's summary of each role's use, every page of it, or None where
-    refused, failed or not done in time. Every job is asked for first and
-    then all are polled together, so the wait is about the slowest job's,
-    not the sum of them all."""
+    refused, failed, not done in time, or never started for throttling.
+
+    Each round asks for up to `batch` new jobs, then asks after every job
+    not yet done. Throttled, a round stops where it is and the next waits
+    twice as long; a round that is not resets the wait. Every round either
+    starts or gives up on a role, or looks once more at a job, so it ends."""
     out: dict[str, dict | None] = {}
+    queue = deque(arns)
     pending: dict[str, str] = {}
-    for arn in arns:
-        try:
-            pending[arn] = fetch("iam", "GenerateServiceLastAccessedDetails", Arn=arn)["JobId"]
-        except (Refused, Missing, KeyError):
-            out[arn] = None
-    for attempt in range(attempts):
+    looks: dict[str, int] = {}
+    starts: dict[str, int] = {}
+    pause = WAIT
+    while queue or pending:
+        throttled = False
+        for _ in range(min(batch, len(queue))):
+            arn = queue[0]
+            try:
+                pending[arn] = fetch("iam", "GenerateServiceLastAccessedDetails", Arn=arn)["JobId"]
+                looks[arn] = 0
+            except Throttled:
+                # To the back of the queue, so one role IAM keeps refusing
+                # to start does not hold up the rest.
+                throttled = True
+                starts[arn] = starts.get(arn, 0) + 1
+                queue.popleft()
+                if starts[arn] >= STARTS:
+                    out[arn] = None
+                else:
+                    queue.append(arn)
+                break
+            except (Refused, Missing, KeyError):
+                out[arn] = None
+            queue.popleft()
         for arn, job in list(pending.items()):
+            looks[arn] += 1
             try:
                 got = fetch("iam", "GetServiceLastAccessedDetails", JobId=job)
                 status = got.get("JobStatus")
@@ -119,16 +157,23 @@ def summaries(
                     out[arn] = _pages(fetch, job, got)
                 elif status == "FAILED":
                     out[arn] = None
-                else:
+                elif looks[arn] < attempts:
                     continue
+                else:
+                    out[arn] = None
+            except Throttled:
+                throttled = True
+                if looks[arn] < attempts:
+                    break
+                out[arn] = None
             except (Refused, Missing, KeyError):
                 out[arn] = None
             del pending[arn]
-        if not pending:
+        if not (queue or pending):
             break
-        if attempt + 1 < attempts:
-            wait(2.0)
-    return out | dict.fromkeys(pending)
+        pause = min(pause * 2, MAX_WAIT) if throttled else WAIT
+        wait(pause)
+    return out
 
 
 def read(
