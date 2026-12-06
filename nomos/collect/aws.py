@@ -122,6 +122,12 @@ class Unreachable(Refused):
     to that region's host. Unanswered, so left uncovered like a refusal."""
 
 
+class Throttled(Refused):
+    """AWS would not answer so many calls so fast, after boto3's own
+    retries. Unanswered, so left uncovered like a refusal, and the read
+    goes on."""
+
+
 class Missing(Exception):
     """AWS answered that the thing asked for does not exist."""
 
@@ -130,6 +136,14 @@ class Missing(Exception):
 Fetch = Callable[..., dict]
 
 _REFUSED = {"AccessDenied", "AccessDeniedException", "UnauthorizedOperation", "AuthorizationError"}
+_THROTTLED = {
+    "Throttling",
+    "ThrottlingException",
+    "ThrottledException",
+    "TooManyRequestsException",
+    "RequestLimitExceeded",
+    "SlowDown",
+}
 _MISSING = {
     "NoSuchEntity",
     "NoSuchPublicAccessBlockConfiguration",
@@ -177,6 +191,8 @@ def boto3_fetch(profile: str | None = None, clients: dict | None = None) -> Fetc
                 raise Refused(f"{service}:{operation}") from e
             if code in _MISSING:
                 raise Missing(code) from e
+            if code in _THROTTLED:
+                raise Throttled(f"{service}:{operation}") from e
             raise
         # EndpointConnectionError covers a proxy that refuses the host.
         except (EndpointConnectionError, ConnectTimeoutError) as e:
@@ -209,6 +225,8 @@ def dict_fetch(recorded: dict) -> Fetch:
         code = (got.get("Error") or {}).get("Code") if isinstance(got, dict) else None
         if code in _MISSING:
             raise Missing(code)
+        if code in _THROTTLED:
+            raise Throttled(key)
         if code:
             raise Refused(key)
         return got
