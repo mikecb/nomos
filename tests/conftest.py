@@ -42,3 +42,11 @@ def store():
     s = make_store()
     yield s
     s.close()
+
+
+@pytest.fixture(autouse=True)
+def _no_waiting(monkeypatch):
+    """Retries wait without waiting in the tests (nomos/collect/http.py)."""
+    from nomos.collect import http
+
+    monkeypatch.setattr(http, "_sleep", lambda seconds: None)

@@ -19,7 +19,7 @@ import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from nomos.collect import NotSignedIn, lit
+from nomos.collect import NotSignedIn, http, lit
 from nomos.store import Assertion, RunStats, Store
 
 GRAPH = "observed/github"
@@ -51,14 +51,28 @@ PAGE = 100  # GitHub's largest page
 _USES = re.compile(r"^\s*(?:-\s*)?uses:\s*['\"]?([^'\"\s#]+)", re.M)
 
 
-def gh_fetch(path: str) -> tuple[int, object]:
+_TRANSPORT = http.Transport()
+
+
+def _gh(path: str) -> tuple[int, dict | None, object]:
+    """One `gh api` call: (status, None, the completed process). GitHub's
+    rate limits answer 429, or 403 saying so; both are tried again later."""
     p = subprocess.run(["gh", "api", path], capture_output=True, text=True)
     if p.returncode == 0:
-        return (200, json.loads(p.stdout)) if p.stdout.strip() else (204, None)
+        return 200, None, p
     m = re.search(r"HTTP (\d{3})", p.stderr)
-    if not m:
+    status = int(m.group(1)) if m else 0
+    if status == 403 and "rate limit" in p.stderr.lower():
+        status = 429
+    return status, None, p
+
+
+def gh_fetch(path: str, transport: http.Transport | None = None) -> tuple[int, object]:
+    status, _, p = (transport or _TRANSPORT).call(lambda: _gh(path))
+    if status == 200:
+        return (200, json.loads(p.stdout)) if p.stdout.strip() else (204, None)
+    if status == 0:
         raise RuntimeError(f"gh api {path}: {p.stderr.strip()}")
-    status = int(m.group(1))
     if status == 401:
         raise NotSignedIn("GitHub", path)
     if status == 403:

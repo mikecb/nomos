@@ -67,7 +67,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from urllib.parse import quote
 
-from nomos.collect import NotSignedIn, lit
+from nomos.collect import NotSignedIn, http, lit
 from nomos.store import Assertion, RunStats, Store
 
 GRAPH = "observed/gcp"
@@ -100,7 +100,13 @@ class Missing(Exception):
 Fetch = Callable[..., dict]
 
 
-def google_fetch(session=None, scopes: list[str] | None = None) -> Fetch:
+def _answer(r) -> tuple[int, dict | None, object]:
+    return r.status_code, getattr(r, "headers", None), r
+
+
+def google_fetch(
+    session=None, scopes: list[str] | None = None, transport: http.Transport | None = None
+) -> Fetch:
     """Read with google-auth and the credentials it finds. `session` may be
     any object with `request(method, url, json=)` returning a response with
     `status_code` and `json()`, as the tests give. Not run against Google
@@ -110,7 +116,14 @@ def google_fetch(session=None, scopes: list[str] | None = None) -> Fetch:
         from google.auth.transport.requests import AuthorizedSession
 
         creds, _ = google.auth.default(scopes=scopes or READ_ONLY)
-        session = AuthorizedSession(creds)
+        authorized = AuthorizedSession(creds)
+
+        class _Timed:
+            def request(self, method, url, json=None):  # noqa: A002 - as requests names it
+                return authorized.request(method, url, json=json, timeout=http.TIMEOUT)
+
+        session = _Timed()
+    transport = transport or http.Transport()
 
     def one(path, body, token):
         api, rest = path.split("/", 1)
@@ -118,7 +131,8 @@ def google_fetch(session=None, scopes: list[str] | None = None) -> Fetch:
         url = f"https://{api}.googleapis.com/{path if api in _NAMED else rest}"
         if token:
             url += ("&" if "?" in url else "?") + f"pageToken={quote(token)}"
-        r = session.request("POST" if body is not None else "GET", url, json=body)
+        method = "POST" if body is not None else "GET"
+        _, _, r = transport.call(lambda: _answer(session.request(method, url, json=body)))
         if r.status_code == 401:
             raise NotSignedIn("Google", path)
         if r.status_code == 403:

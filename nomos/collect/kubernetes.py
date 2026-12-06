@@ -55,7 +55,7 @@ import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from nomos.collect import lit
+from nomos.collect import http, lit
 from nomos.collect.gcp import owner_of
 from nomos.store import Assertion, RunStats, Store
 
@@ -86,15 +86,35 @@ class Refused(Exception):
     """The cluster refused the call to these credentials."""
 
 
-def kubectl_fetch(context: str | None = None, kubectl: str = "kubectl") -> Fetch:
-    """Read through `kubectl get --raw`, a page of 500 at a time. Not run
+def _kubectl(cmd: list[str]):
+    """One `kubectl get --raw`: (a status for the transport to read, None,
+    the completed process). The API server's 429, and its 503 ('unable to
+    handle the request'), are tried again later; kubectl's message is the
+    only place either shows."""
+    p = subprocess.run(cmd, capture_output=True, text=True)
+    if p.returncode == 0:
+        return 200, None, p
+    err = p.stderr
+    if "TooManyRequests" in err or "(429)" in err:
+        return 429, None, p
+    if "ServiceUnavailable" in err or "unable to handle the request" in err:
+        return 503, None, p
+    return 0, None, p
+
+
+def kubectl_fetch(
+    context: str | None = None, kubectl: str = "kubectl", transport: http.Transport | None = None
+) -> Fetch:
+    """Read through `kubectl get --raw`, a page of 500 at a time, each
+    request paced and retried as every collector's is (http.py). Not run
     against a cluster from here."""
+    transport = transport or http.Transport()
 
     def one(path: str) -> dict:
         cmd = [kubectl, "get", "--raw", "/" + path]
         if context:
             cmd[1:1] = ["--context", context]
-        p = subprocess.run(cmd, capture_output=True, text=True)
+        p = transport.call(lambda: _kubectl(cmd))[2]
         if p.returncode != 0:
             if "Forbidden" in p.stderr or "Unauthorized" in p.stderr:
                 raise Refused(path)

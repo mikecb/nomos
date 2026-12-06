@@ -41,12 +41,10 @@ from __future__ import annotations
 import json
 import threading
 import time
-import urllib.error
-import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from nomos.collect import NotSignedIn, lit
+from nomos.collect import NotSignedIn, http, lit
 from nomos.collect.aws import owner_of
 from nomos.store import Assertion, RunStats, Store
 
@@ -84,13 +82,9 @@ Fetch = Callable[[str], dict]
 TOKEN_MARGIN = 120  # seconds
 
 
-def _urlopen(url: str, headers: dict) -> tuple[int, object]:
-    req = urllib.request.Request(url, headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=60) as r:  # noqa: S310 - Azure's own hosts
-            return r.status, _json(r.read())
-    except urllib.error.HTTPError as e:
-        return e.code, None
+def _urlopen(url: str, headers: dict) -> tuple[int, dict, object]:
+    status, got, raw = http.urlopen(url, headers)
+    return status, got, (_json(raw) if status == 200 else None)
 
 
 class _Session:
@@ -121,14 +115,15 @@ class _Session:
 
     def request(self, method, url, json=None):  # noqa: A002 - as requests names it
         host = next(h for h in _HOSTS.values() if url.startswith(h))
-        status, body = self.opener(url, {"Authorization": f"Bearer {self.token(host)}"})
+        status, got, body = self.opener(url, {"Authorization": f"Bearer {self.token(host)}"})
         if status == 401:
-            status, body = self.opener(
+            status, got, body = self.opener(
                 url, {"Authorization": f"Bearer {self.token(host, fresh=True)}"}
             )
 
         class Response:
             status_code = status
+            headers = got
 
             def json(self):
                 return body
@@ -136,18 +131,24 @@ class _Session:
         return Response()
 
 
+def _answer(r) -> tuple[int, dict | None, object]:
+    return r.status_code, getattr(r, "headers", None), r
+
+
 def _json(raw: bytes):
     return json.loads(raw) if raw else {}
 
 
-def azure_fetch(session=None) -> Fetch:
+def azure_fetch(session=None, transport: http.Transport | None = None) -> Fetch:
     """Read every page. `session` may be any object with `request(method,
     url, json=)` returning `status_code` and `json()`, as the tests give.
+    Each request is paced and retried as every collector's is (http.py).
     Not run against Azure itself from here."""
     session = session or _Session()
+    transport = transport or http.Transport()
 
     def one(url, path):
-        r = session.request("GET", url)
+        _, _, r = transport.call(lambda: _answer(session.request("GET", url)))
         if r.status_code == 401:
             raise NotSignedIn("Azure", path)
         if r.status_code == 403:
