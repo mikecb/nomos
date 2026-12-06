@@ -51,7 +51,7 @@ It asserts into `observed/unifi/<name>`, where the name is what the person
 reading calls the console, in three scopes per site, each read whole: the
 site, its devices, networks and WLANs (`unifi:<name>/<site>`), its clients
 (`unifi:<name>/<site>/clients`), and its firewall, zones, policies and port
-forwards (`unifi:<name>/<site>/firewall`). A call refused (401 or 403), or not
+forwards (`unifi:<name>/<site>/firewall`). A call refused (403), or not
 found (404, a console too old for zone-based firewalls), leaves the
 predicates behind it uncovered, never guessed. Policies not read leave each
 zone unable to say what points from it (`^from_zone`), so whether a network
@@ -76,7 +76,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
-from nomos.collect import lit
+from nomos.collect import NotSignedIn, lit
 from nomos.store import Assertion, RunStats, Store
 
 PREFIX = "proxy/network/"
@@ -191,7 +191,9 @@ def unifi_fetch(url: str, key: str, pin: str | None = None, opener: Opener | Non
 
     def fetch(path: str):
         status, body = opener(base + path, headers)
-        if status in (401, 403):
+        if status == 401:
+            raise NotSignedIn("The UniFi console", path)
+        if status == 403:
             raise Refused(path)
         if status == 404:
             raise Missing(path)

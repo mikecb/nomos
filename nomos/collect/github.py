@@ -19,7 +19,7 @@ import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from nomos.collect import lit
+from nomos.collect import NotSignedIn, lit
 from nomos.store import Assertion, RunStats, Store
 
 GRAPH = "observed/github"
@@ -59,7 +59,9 @@ def gh_fetch(path: str) -> tuple[int, object]:
     if not m:
         raise RuntimeError(f"gh api {path}: {p.stderr.strip()}")
     status = int(m.group(1))
-    if status in (401, 403):
+    if status == 401:
+        raise NotSignedIn("GitHub", path)
+    if status == 403:
         return 403, None
     if status == 404:
         return 404, None

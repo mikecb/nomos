@@ -26,7 +26,7 @@ norm need, and no more:
 
 It asserts into `observed/azure`, in four scopes per subscription, each
 read whole: the subscription and its grants, the principals they name, its
-roles, its storage. A call Azure refuses (401, 403) leaves the predicates
+roles, its storage. A call Azure refuses (403) leaves the predicates
 behind it uncovered (DESIGN 7.4); 404 is an answer. The principals' scope
 says it cannot see whether a person has left, nor who is in a group.
 
@@ -39,12 +39,14 @@ provider.
 from __future__ import annotations
 
 import json
+import threading
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from nomos.collect import lit
+from nomos.collect import NotSignedIn, lit
 from nomos.collect.aws import owner_of
 from nomos.store import Assertion, RunStats, Store
 
@@ -77,24 +79,53 @@ class Missing(Exception):
 Fetch = Callable[[str], dict]
 
 
+# A token this close to its end is asked for afresh, so none runs out
+# between being taken and being used.
+TOKEN_MARGIN = 120  # seconds
+
+
+def _urlopen(url: str, headers: dict) -> tuple[int, object]:
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:  # noqa: S310 - Azure's own hosts
+            return r.status, _json(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, None
+
+
 class _Session:
-    """GETs with a bearer token for each host, from azure-identity."""
+    """GETs with a bearer token for each host, from azure-identity.
 
-    def __init__(self):
-        from azure.identity import DefaultAzureCredential  # `uv sync --extra azure`
+    A token is kept, for its host's scope, until `TOKEN_MARGIN` seconds
+    before it expires (`expires_on`), then asked for again: a read longer
+    than a token lasts is not refused halfway. Asking is under a lock, so
+    calls made together ask once. A call Azure answers 401 is tried once
+    more with a token asked for afresh, in case Azure ended it early."""
 
-        self.credential, self.tokens = DefaultAzureCredential(), {}
+    def __init__(self, credential=None, opener=None, clock=time.time):
+        if credential is None:
+            from azure.identity import DefaultAzureCredential  # `uv sync --extra azure`
+
+            credential = DefaultAzureCredential()
+        self.credential, self.opener, self.clock = credential, opener or _urlopen, clock
+        self.tokens: dict[str, tuple[str, float]] = {}
+        self.lock = threading.Lock()
+
+    def token(self, host: str, fresh: bool = False) -> str:
+        with self.lock:
+            held = self.tokens.get(host)
+            if fresh or held is None or held[1] - TOKEN_MARGIN <= self.clock():
+                got = self.credential.get_token(f"{host}/.default")
+                held = self.tokens[host] = (got.token, float(got.expires_on))
+            return held[0]
 
     def request(self, method, url, json=None):  # noqa: A002 - as requests names it
         host = next(h for h in _HOSTS.values() if url.startswith(h))
-        if host not in self.tokens:
-            self.tokens[host] = self.credential.get_token(f"{host}/.default").token
-        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {self.tokens[host]}"})
-        try:
-            with urllib.request.urlopen(req, timeout=60) as r:  # noqa: S310 - Azure's own hosts
-                status, body = r.status, _json(r.read())
-        except urllib.error.HTTPError as e:
-            status, body = e.code, None
+        status, body = self.opener(url, {"Authorization": f"Bearer {self.token(host)}"})
+        if status == 401:
+            status, body = self.opener(
+                url, {"Authorization": f"Bearer {self.token(host, fresh=True)}"}
+            )
 
         class Response:
             status_code = status
@@ -117,7 +148,9 @@ def azure_fetch(session=None) -> Fetch:
 
     def one(url, path):
         r = session.request("GET", url)
-        if r.status_code in (401, 403):
+        if r.status_code == 401:
+            raise NotSignedIn("Azure", path)
+        if r.status_code == 403:
             raise Refused(path)
         if r.status_code == 404:
             raise Missing(path)

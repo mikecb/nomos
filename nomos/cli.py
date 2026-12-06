@@ -21,6 +21,7 @@ from nomos import (
     systems,
     teams,
 )
+from nomos.collect import NotSignedIn
 from nomos.store import Store
 
 
@@ -33,7 +34,7 @@ def signed_in(store: Store, token_file: str | None = None) -> auth.Principal:
 def main(argv: list[str] | None = None) -> int:
     try:
         return _main(argv)
-    except (auth.Unauthenticated, auth.Forbidden, ValueError, OSError) as e:
+    except (auth.Unauthenticated, auth.Forbidden, NotSignedIn, ValueError, OSError) as e:
         print(e, file=sys.stderr)
         return 1
 

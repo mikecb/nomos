@@ -4491,3 +4491,34 @@ more.
 **Tested:** 230 collaborators over three pages and 150 workflows over two
 are all read; a second page refused leaves the repository's grants unknown
 and names the page.
+## 74. Azure's tokens are kept until they end; credentials not accepted stop the run, 2026-12-06
+
+Issue #63. The Azure collector asked azure-identity for a token for each
+host once and kept it for the whole process, whatever its `expires_on`. A
+token lasts about an hour; a read longer than that, or a process kept
+running, went on sending a token Azure no longer accepted, and every call
+after it was answered 401 and taken as a refusal: the rest of the run read
+as everything uncovered, and said nothing was wrong.
+
+**A token is kept until 120 seconds before it ends**, then asked for again
+before it is next used; asking is under a lock, so calls made together ask
+once. A call answered 401 is tried once more with a token asked for
+afresh, in case Azure ended it early.
+
+**Credentials a source does not accept stop the run** (`NotSignedIn`), in
+every collector that reads over HTTP: Azure and Entra, Google (GCP,
+Workspace, the recommender), Okta, GitHub, SCIM and UniFi. Each mapped 401
+as it did 403, so an expired or wrong credential made a whole run of
+refusals, and a full run of refusals closes nothing but says nothing
+either. 401 is the source saying it does not know who is asking, not that
+it will not show this one thing; nothing read with it can be believed to
+be all there is. The command prints which source and stops. 403 is still a
+refusal of that call alone. Google's own session refreshes its tokens, and
+Okta's, GitHub's, SCIM's and UniFi's credentials are given, not asked for,
+so only Azure had a token to keep.
+
+**Tested:** a token is used until the margin and asked for again within
+it; one per host; a 401 is tried once with a new token, and a second 401
+stops the run; eight calls together ask once. Every HTTP source raises
+`NotSignedIn` on 401 and still refuses on 403, and the command prints it
+and fails.

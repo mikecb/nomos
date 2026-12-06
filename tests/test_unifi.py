@@ -129,7 +129,7 @@ def test_the_key_goes_to_the_console_and_errors_are_told_apart():
 
     def opener(url, headers):
         asked.append((url, headers))
-        status = {"denied": 401, "gone": 404, "broken": 500}.get(url.rsplit("/", 1)[-1], 200)
+        status = {"denied": 403, "gone": 404, "broken": 500}.get(url.rsplit("/", 1)[-1], 200)
         return status, b'{"meta": {"rc": "ok"}, "data": []}'
 
     fetch = unifi.unifi_fetch("https://192.0.2.1/", "k3y", opener=opener)
