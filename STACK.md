@@ -4395,3 +4395,41 @@ owned through the site. On the web, bob finds the site's candidate on
 `/systems` marked as having no likely owner, confirms it, owns it, and the
 WLAN's finding is then on his home page. Repositories' candidates are as
 they were; the tools' test now separates the unclaimed ones.
+
+## 71. What one item's read could not see is unknown of that item alone, 2026-12-06
+
+Issue #47, from the first run against a real account (57). Coverage was
+kept per scope: a call refused, or one the network could not reach, left
+its predicates uncovered for **every** item in the scope. One bucket in a
+region the network did not allow left every bucket's public access and
+transport norms unknown, though each of those is read bucket by bucket.
+
+**A run now also says what it could not read of single items**
+(`uncovered_items`, by key). A full run closes nothing of that item under
+those predicates, and keeps them in `item_unseen`, replaced each time the
+item's scope is read whole. `Sight` adds them to what the scope could not
+see for that record alone, so a norm on that item is unknown and the
+others are judged. "Nothing points here" along a predicate is not known
+while some item it could have been said of went unread for it.
+
+Which calls are per item, in the collectors that make any:
+
+- **AWS:** a bucket's public access block, tags and policy; a user's login
+  profile, MFA devices and tags; a role's trust policy, when it cannot be
+  read; an inline policy's document; a trail's status and event selectors.
+- **GCP:** a bucket's IAM policy, and its ACL when not shown.
+
+A call that *lists* items stays per scope: refused, Nomos cannot say
+which items it would have shown, so it cannot say any is gone. A user's
+access keys, a role's attached policies, a service account's keys and a
+group's members are lists of that kind, and are left as they were. The
+other collectors make only calls of that kind, or read one scope per item
+already (GitHub, one per repository).
+
+**Tested:** an account with `logs` out of reach judges `public`'s transport
+and public access norms, leaves `logs` unknown naming the predicate it
+lacks and the call in the run's refusals, keeps what was known of `logs`,
+and judges it again once it is in reach. A refused GCP bucket policy
+leaves only that bucket unknown. In the store, a run that cannot read one
+item's predicate keeps it while closing another item's, and a whole read
+later closes it.

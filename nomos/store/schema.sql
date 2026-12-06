@@ -67,6 +67,22 @@ CREATE TABLE IF NOT EXISTS scope_seen (
 );
 ALTER TABLE scope_seen ADD COLUMN IF NOT EXISTS uncovered text[] NOT NULL DEFAULT '{}';
 
+-- What a run could not read of one item alone (a bucket whose settings could
+-- not be fetched), keyed by the item's key: {key: [predicate, ...]}. A full
+-- run closes nothing of that item under them.
+ALTER TABLE run ADD COLUMN IF NOT EXISTS uncovered_items jsonb NOT NULL DEFAULT '{}';
+
+-- Which predicates the last complete full run of an item's scope could not
+-- read of that item alone, beyond what it could not read of the whole scope.
+-- Replaced, for every item in the scope, each time the scope is read whole.
+CREATE TABLE IF NOT EXISTS item_unseen (
+    item      bigint PRIMARY KEY,
+    g         int NOT NULL REFERENCES dict_graph,
+    scope     text NOT NULL,
+    uncovered text[] NOT NULL
+);
+CREATE INDEX IF NOT EXISTS item_unseen_scope ON item_unseen (g, scope);
+
 -- What is held as true now.
 CREATE TABLE IF NOT EXISTS fact_current (
     s           bigint NOT NULL,

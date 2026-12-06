@@ -50,7 +50,10 @@ whole: the account's own settings, its IAM users and roles, its S3
 buckets, and its trails, so
 that what is refused in one says nothing of the others. A call AWS
 refuses leaves the predicates behind it uncovered, never guessed
-(DESIGN 7.4), so a norm that needs them is unknown. A thing AWS says is not
+(DESIGN 7.4), so a norm that needs them is unknown. A call about one item
+(a bucket's policy, a user's MFA devices, a trail's status) leaves them
+uncovered of that item alone, so one bucket out of reach does not leave
+every other bucket unknown; a call that lists items leaves the whole scope. A thing AWS says is not
 there (no password policy, no public access block, no bucket policy) is an
 answer, and is recorded as one.
 
@@ -218,6 +221,9 @@ class Reading:
     scope: str
     assertions: list[Assertion] = field(default_factory=list)
     uncovered: set[str] = field(default_factory=set)
+    # What could not be read of one item alone, by its key: a bucket whose
+    # settings could not be fetched leaves only that bucket unknown.
+    uncovered_items: dict[str, set[str]] = field(default_factory=dict)
     refused: list[str] = field(default_factory=list)
     users: int = 0
     roles: int = 0
@@ -374,14 +380,15 @@ def read_account(
     def acct(pred, value):
         say(settings, key, "Account", "aws_account", pred, value)
 
-    def get(out, preds, service, operation, **params):
+    def get(out, preds, service, operation, item=None, **params):
         """A call that may be refused; a refusal leaves `preds` uncovered in
-        that reading's scope. Returns the response, None if refused, or a
+        that reading's scope, or, for a call about one `item` alone, of
+        that item only. Returns the response, None if refused, or a
         Missing if AWS says there is no such thing."""
         try:
             return fetch(service, operation, **params)
         except Refused as e:
-            out.uncovered.update(preds)
+            blind(out, preds, item)
             why = f" (unreachable: {e.__cause__})" if isinstance(e, Unreachable) else ""
             out.refused.append(call_key(service, operation, **params) + why)
             return None
@@ -435,13 +442,13 @@ def read_account(
         user("name", name)
         user("arn", u.get("Arn"))
         user("part_of", key, is_item=True)
-        login = get(iam, ["console_access"], "iam", "GetLoginProfile", UserName=name)
+        login = get(iam, ["console_access"], "iam", "GetLoginProfile", ukey, UserName=name)
         if login is not None:
             user("console_access", not isinstance(login, Missing))
-        mfa = get(iam, ["mfa_devices"], "iam", "ListMFADevices", UserName=name)
+        mfa = get(iam, ["mfa_devices"], "iam", "ListMFADevices", ukey, UserName=name)
         if isinstance(mfa, dict):
             user("mfa_devices", len(mfa.get("MFADevices", [])))
-        tags = get(iam, OWNER, "iam", "ListUserTags", UserName=name)
+        tags = get(iam, OWNER, "iam", "ListUserTags", ukey, UserName=name)
         if isinstance(tags, dict):
             own(iam, ukey, "Account", "aws_iam_user", tags.get("Tags", []))
         keys = get(iam, ["key_id", *KEY], "iam", "ListAccessKeys", UserName=name)
@@ -458,7 +465,7 @@ def read_account(
     def describe(out, pkey, typ, name, doc):
         """What a policy allows, or, unreadable, nothing (uncovered)."""
         if doc is None:
-            out.uncovered.update(POLICY)
+            blind(out, POLICY, pkey)
             out.refused.append(f"{pkey} (not a policy document)")
             return
         named, excepting = allows(doc)
@@ -495,7 +502,7 @@ def read_account(
         trust = trusts[name]
         workload = name in workload_roles
         if trust is None:
-            iam.uncovered.update(["trusted", "trusted_subject", "workload"])
+            blind(iam, ["trusted", "trusted_subject", "workload"], rkey)
         else:
             for principal in trusted(trust):
                 role("trusted", principal)
@@ -525,7 +532,7 @@ def read_account(
         for pname in inline.get("PolicyNames", []) if isinstance(inline, dict) else []:
             pkey = f"aws:inline_policy:{account}:{name}:{pname}"
             grant(f"aws:role_policy:{account}:{name}:inline:{pname}", pname, pkey)
-            got = get(iam, POLICY, "iam", "GetRolePolicy", RoleName=name, PolicyName=pname)
+            got = get(iam, POLICY, "iam", "GetRolePolicy", pkey, RoleName=name, PolicyName=pname)
             if isinstance(got, dict):
                 describe(
                     iam,
@@ -535,7 +542,7 @@ def read_account(
                     policy_document(got.get("PolicyDocument")),
                 )
             elif isinstance(got, Missing):
-                iam.uncovered.update(POLICY)
+                blind(iam, POLICY, pkey)
 
     buckets = get(s3, BLOCKS + TRANSPORT + OWNER + ["name", "part_of"], "s3", "ListBuckets")
     for b in (buckets or {}).get("Buckets", []) if isinstance(buckets, dict) else []:
@@ -548,7 +555,7 @@ def read_account(
 
         bucket("name", name)
         bucket("part_of", key, is_item=True)
-        block = get(s3, BLOCKS, "s3", "GetPublicAccessBlock", Bucket=name)
+        block = get(s3, BLOCKS, "s3", "GetPublicAccessBlock", bkey, Bucket=name)
         if block is not None:
             conf = (
                 {}
@@ -557,10 +564,10 @@ def read_account(
             )
             for pred, field_ in _BLOCK_FIELDS.items():
                 bucket(pred, bool(conf.get(field_, False)))
-        tags = get(s3, OWNER, "s3", "GetBucketTagging", Bucket=name)
+        tags = get(s3, OWNER, "s3", "GetBucketTagging", bkey, Bucket=name)
         if isinstance(tags, dict):
             own(s3, bkey, "Datastore", "aws_s3_bucket", tags.get("TagSet", []))
-        policy = get(s3, TRANSPORT, "s3", "GetBucketPolicy", Bucket=name)
+        policy = get(s3, TRANSPORT, "s3", "GetBucketPolicy", bkey, Bucket=name)
         if isinstance(policy, Missing):
             bucket("has_policy", False)
             bucket("denies_insecure_transport", False)
@@ -568,7 +575,7 @@ def read_account(
             try:
                 doc = json.loads(policy.get("Policy") or "{}")
             except ValueError:
-                s3.uncovered.update(TRANSPORT)  # unreadable is not known either way
+                blind(s3, TRANSPORT, bkey)  # unreadable is not known either way
                 s3.refused.append(f"s3:GetBucketPolicy Bucket={name} (not JSON)")
                 continue
             bucket("has_policy", True)
@@ -664,7 +671,7 @@ def read_trails(fetch: Fetch, account: str, say) -> Reading:
         trail("multi_region", bool(t.get("IsMultiRegionTrail")))
         trail("organization_trail", bool(t.get("IsOrganizationTrail")))
         status = fetch_or(out, ["logging", "delivering", "delivery_error"], fetch, "cloudtrail",
-                          "GetTrailStatus", Name=arn)  # fmt: skip
+                          "GetTrailStatus", tkey, Name=arn)  # fmt: skip
         if isinstance(status, dict):
             trail("logging", bool(status.get("IsLogging")))
             # A trail can log and still not deliver: its bucket gone, or its
@@ -675,7 +682,7 @@ def read_trails(fetch: Fetch, account: str, say) -> Reading:
                 trail("delivery_error", error)
         selectors = fetch_or(
             out, ["records_management", "records_data"], fetch, "cloudtrail",
-            "GetEventSelectors", TrailName=arn,
+            "GetEventSelectors", tkey, TrailName=arn,
         )  # fmt: skip
         if isinstance(selectors, dict):
             management, services = data_recorded(selectors)
@@ -685,13 +692,25 @@ def read_trails(fetch: Fetch, account: str, say) -> Reading:
     return out
 
 
-def fetch_or(out: Reading, preds: list[str], fetch: Fetch, service: str, operation: str, **params):
+def blind(out: Reading, preds: Iterable[str], item: str | None = None) -> None:
+    """`preds` could not be read: of `item` alone, or of the whole scope."""
+    if item is None:
+        out.uncovered.update(preds)
+    else:
+        out.uncovered_items.setdefault(item, set()).update(preds)
+
+
+def fetch_or(
+    out: Reading, preds: list[str], fetch: Fetch, service: str, operation: str,
+    item: str | None = None, **params,
+):  # fmt: skip
     """A call that may be refused or answer that there is no such thing;
-    either leaves `preds` uncovered in `out`."""
+    either leaves `preds` uncovered in `out`, of `item` alone if it is about
+    one item."""
     try:
         return fetch(service, operation, **params)
     except (Refused, Missing):
-        out.uncovered.update(preds)
+        blind(out, preds, item)
         out.refused.append(call_key(service, operation, **params))
         return None
 
@@ -723,6 +742,7 @@ def collect(
             reading.assertions,
             observed_at=observed_at,
             uncovered=reading.uncovered,
+            uncovered_items=reading.uncovered_items,
         )
         out.append((stats, reading))
     return out

@@ -171,6 +171,9 @@ class Reading:
     scope: str
     assertions: list[Assertion] = field(default_factory=list)
     uncovered: set[str] = field(default_factory=set)
+    # What could not be read of one item alone, by its key (a bucket whose
+    # policy was refused), so that only that item is unknown.
+    uncovered_items: dict[str, set[str]] = field(default_factory=dict)
     refused: list[str] = field(default_factory=list)
     grants: int = 0
     accounts: int = 0
@@ -215,11 +218,16 @@ def read_project(
         o = value if is_item else lit(value)
         out.assertions.append(Assertion("+", subject, cls, typ, out.scope, pred, is_item, o))
 
-    def get(out, preds, path, body=None):
+    def get(out, preds, path, body=None, item=None):
+        """A call that may be refused; refused, `preds` are uncovered in the
+        reading's scope, or of `item` alone if the call is about one item."""
         try:
             return fetch(path, body)
         except Refused:
-            out.uncovered.update(preds)
+            if item is None:
+                out.uncovered.update(preds)
+            else:
+                out.uncovered_items.setdefault(item, set()).update(preds)
             out.refused.append(path)
             return None
         except Missing as e:
@@ -387,12 +395,12 @@ def read_project(
         public = set()
         if not uniform:
             if "acl" not in b:  # not shown to these credentials
-                gcs.uncovered.add("public_to")
+                gcs.uncovered_items.setdefault(bkey, set()).add("public_to")
                 gcs.refused.append(f"storage/v1/b/{name} (acl)")
             for entry in b.get("acl", []):
                 if entry.get("entity") in ("allUsers", "allAuthenticatedUsers"):
                     public.add(f"{entry['entity']} {entry.get('role')} (ACL)")
-        bpolicy = get(gcs, ["public_to"], f"storage/v1/b/{name}/iam")
+        bpolicy = get(gcs, ["public_to"], f"storage/v1/b/{name}/iam", item=bkey)
         if isinstance(bpolicy, dict):
             for bb in bpolicy.get("bindings", []):
                 for m in bb.get("members", []):
@@ -428,7 +436,8 @@ def collect(
     out = []
     for reading in read_project(fetch, project, owner_label, owner_domain):
         stats = store.collect(
-            GRAPH, [reading.scope], reading.assertions, uncovered=reading.uncovered
-        )
+            GRAPH, [reading.scope], reading.assertions, uncovered=reading.uncovered,
+            uncovered_items=reading.uncovered_items,
+        )  # fmt: skip
         out.append((stats, reading))
     return out
