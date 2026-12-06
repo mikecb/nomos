@@ -151,13 +151,16 @@ def test_what_is_refused_is_uncovered_in_its_own_scope_only():
     })  # fmt: skip
     assert {"email", "disabled", "created"} <= iam.uncovered and not iam.assertions
     assert iam.refused == [f"iam/v1/projects/{P}/serviceAccounts"]
-    assert gcs.uncovered == {"public_to", "active"} and proj.uncovered == {"active"}
+    # A bucket's policy refused leaves that bucket alone unknown.
+    assert gcs.uncovered == {"active"} and proj.uncovered == {"active"}
+    assert gcs.uncovered_items == {"gcp:bucket:site": {"public_to"}}
 
 
 def test_an_acl_not_shown_leaves_public_unknown():
     _, _, gcs, *_ = readings(**{f"storage/v1/b?project={P}&projection=full": {"items": [
         {"name": "site", "iamConfiguration": {}}]}, "storage/v1/b/site/iam": {"bindings": []}})  # fmt: skip
-    assert "public_to" in gcs.uncovered and gcs.refused == ["storage/v1/b/site (acl)"]
+    assert gcs.uncovered_items == {"gcp:bucket:site": {"public_to"}}
+    assert gcs.refused == ["storage/v1/b/site (acl)"]
 
 
 @pytest.mark.parametrize(
@@ -200,6 +203,14 @@ def test_the_norms_on_one_project(store, opa):  # noqa: F811
     assert got["bucket_public"] == {"gcp:bucket:site": "deviates", "gcp:bucket:data": "conforms"}
     assert got["bucket_uniform_access"] == {"gcp:bucket:site": "deviates",
                                             "gcp:bucket:data": "conforms"}  # fmt: skip
+
+
+def test_one_bucket_refused_leaves_the_others_judged(store, opa):  # noqa: F811
+    rules.adopt(store, rules.load_norms(NORMS / "gcp", opa), "ana")
+    gcp.collect(store, gcp.dict_fetch(recorded(**{"storage/v1/b/data/iam": REFUSED})), P)
+    rules.evaluate(store, opa)
+    assert by_norm(store)["bucket_public"] == {"gcp:bucket:site": "deviates",
+                                               "gcp:bucket:data": "unknown"}  # fmt: skip
 
 
 def test_every_gcp_norm_names_its_reference(opa):  # noqa: F811

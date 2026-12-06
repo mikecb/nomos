@@ -9,13 +9,14 @@ complete adds what it saw and closes nothing.
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib import resources
 from typing import NamedTuple
 
 import psycopg
+from psycopg.types.json import Jsonb
 
 
 class Assertion(NamedTuple):
@@ -96,7 +97,7 @@ class Store:
             "identity_link, identity_key, identity_rule, precedence, source, dirty_item, "
             "finding_event, finding_cite, finding, evaluation, norm, "
             "thinning_log, stage, profile_member, profile, fact_history, "
-            "fact_current, scope_seen, run, item, dict_value, dict_predicate, "
+            "fact_current, item_unseen, scope_seen, run, item, dict_value, dict_predicate, "
             "dict_graph CASCADE"
         )
         self.conn.execute("DROP SEQUENCE IF EXISTS feed_event_seq")
@@ -140,14 +141,26 @@ class Store:
         kind: str = "full",
         observed_at: datetime | None = None,
         uncovered: Iterable[str] = (),
+        uncovered_items: Mapping[str, Iterable[str]] | None = None,
     ) -> int:
         """Start a run. `uncovered` names predicates the source would not
-        show this time: a full run leaves facts under them as they were."""
+        show this time: a full run leaves facts under them as they were.
+        `uncovered_items` does the same for single items, by key: what the
+        source could not read of that item alone."""
         now = self.clock()
+        per_item = {k: sorted(set(v)) for k, v in (uncovered_items or {}).items() if v}
         row = self.conn.execute(
-            "INSERT INTO run (g, kind, scopes, observed_at, started_at, uncovered) "
-            "VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
-            (self.graph(graph), kind, scopes, observed_at or now, now, sorted(set(uncovered))),
+            "INSERT INTO run (g, kind, scopes, observed_at, started_at, uncovered, "
+            "uncovered_items) VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id",
+            (
+                self.graph(graph),
+                kind,
+                scopes,
+                observed_at or now,
+                now,
+                sorted(set(uncovered)),
+                Jsonb(per_item),
+            ),
         ).fetchone()
         # Each run stages into a table of its own, dropped when it finishes:
         # staging never bloats, runs do not contend, and the planner sees the
@@ -189,8 +202,10 @@ class Store:
             # resolved by scalar lookups on unique indexes, and the closing
             # deletes are forced onto index paths.
             cur.execute("SET LOCAL jit = off")
-            g, kind, scopes, observed_at, uncovered = cur.execute(
-                "SELECT g, kind, scopes, observed_at, uncovered FROM run WHERE id = %s", (run,)
+            g, kind, scopes, observed_at, uncovered, per_item = cur.execute(
+                "SELECT g, kind, scopes, observed_at, uncovered, uncovered_items FROM run "
+                "WHERE id = %s",
+                (run,),
             ).fetchone()
 
             # The rest of this method reads the run's own staging table.
@@ -297,10 +312,24 @@ class Store:
                 )
                 cur.execute("CREATE INDEX ON scope_items (id)")
                 cur.execute("ANALYZE scope_items")
+                # What it could not read of single items, it cannot say is
+                # gone of those items either.
+                cur.execute("DROP TABLE IF EXISTS item_blind")
+                cur.execute(
+                    "CREATE TEMP TABLE item_blind ON COMMIT DROP AS "
+                    "SELECT i.id AS s, i.scope, dp.id AS p, e.p AS name "
+                    "FROM jsonb_each(%s::jsonb) AS j(key, preds) "
+                    "CROSS JOIN LATERAL jsonb_array_elements_text(j.preds) AS e(p) "
+                    "JOIN item i ON i.g = %s AND i.key = j.key AND i.scope = ANY(%s) "
+                    "LEFT JOIN dict_predicate dp ON dp.name = e.p",
+                    (Jsonb(per_item), g, scopes),
+                )
+                cur.execute("CREATE INDEX ON item_blind (s, p)")
                 cur.execute(
                     "WITH gone AS ("
                     "  DELETE FROM fact_current f USING scope_items i "
                     "  WHERE f.g = %(g)s AND f.s = i.id AND f.p <> ALL(%(blind)s) "
+                    "    AND NOT EXISTS (SELECT 1 FROM item_blind b WHERE b.s = f.s AND b.p = f.p) "
                     "    AND NOT EXISTS (SELECT 1 FROM resolved r WHERE r.s = f.s AND r.p = f.p "
                     "                    AND r.o_is_item = f.o_is_item AND r.o = f.o) "
                     "  RETURNING f.*, i.scope), "
@@ -327,6 +356,13 @@ class Store:
                     "run = EXCLUDED.run, uncovered = EXCLUDED.uncovered",
                     (g, scopes, observed_at, run, uncovered),
                 )
+                cur.execute("DELETE FROM item_unseen WHERE g = %s AND scope = ANY(%s)", (g, scopes))
+                cur.execute(
+                    "INSERT INTO item_unseen (item, g, scope, uncovered) "
+                    "SELECT s, %s, min(scope), array_agg(DISTINCT name ORDER BY name) "
+                    "FROM item_blind GROUP BY s",
+                    (g,),
+                )
 
             cur.execute("DROP VIEW stage_now")
             cur.execute(f"DROP TABLE stage_{run}")
@@ -345,8 +381,9 @@ class Store:
         complete: bool = True,
         observed_at: datetime | None = None,
         uncovered: Iterable[str] = (),
+        uncovered_items: Mapping[str, Iterable[str]] | None = None,
     ) -> RunStats:
-        run = self.begin_run(graph, scopes, kind, observed_at, uncovered)
+        run = self.begin_run(graph, scopes, kind, observed_at, uncovered, uncovered_items)
         self.stage(run, assertions)
         return self.finish_run(run, complete)
 
@@ -532,6 +569,16 @@ class Store:
             for s, p, *rest in rows:
                 out.setdefault(s, {}).setdefault(p, []).append(tuple(rest))
         return out
+
+    def item_coverage(self, items: Iterable[int]) -> dict[int, set[str]]:
+        """For each of these source records that the last read of its scope
+        could read only in part: the predicates it could not read of it."""
+        return {
+            item: set(unc)
+            for item, unc in self.conn.execute(
+                "SELECT item, uncovered FROM item_unseen WHERE item = ANY(%s)", (list(items),)
+            )
+        }
 
     def coverage(self) -> dict[tuple[int, str], tuple[datetime, list[str]]]:
         """For each (graph id, scope) ever read whole: when it was last read

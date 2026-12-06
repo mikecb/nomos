@@ -172,8 +172,10 @@ def test_what_is_refused_is_uncovered_in_its_own_scope_only():
                                     "iam:ListMFADevices UserName=cy": None})  # fmt: skip
     assert "name" in s3.uncovered and "block_public_acls" in s3.uncovered
     assert s3.refused == ["s3:ListBuckets"] and not settings.uncovered
-    # Not recorded is refused too; it leaves only what that call would show.
-    assert iam.uncovered == {"mfa_devices", "active"}
+    # Not recorded is refused too; it leaves only what that call would show,
+    # and only of the user it was about.
+    assert iam.uncovered == {"active"}
+    assert iam.uncovered_items == {f"aws:iam_user:{ACCT}:cy": {"mfa_devices"}}
     assert "mfa_devices" not in said(iam, f"aws:iam_user:{ACCT}:cy")
 
 
@@ -263,6 +265,42 @@ def test_a_refused_read_is_unknown_and_keeps_what_was_known(store, opa):  # noqa
     assert [json.loads(v) for v, *_ in facts["password_minimum_length"]] == [8]
     # A finding already open stays open while unknown.
     assert any(f["norm"] == "nomos.norms.aws.password_policy" for f in rules.findings(store))
+
+
+def test_one_bucket_out_of_reach_leaves_only_that_bucket_unknown(store, opa):  # noqa: F811
+    rules.adopt(store, rules.load_norms(NORMS, opa), "ana")
+    aws.collect(store, aws.dict_fetch(recorded()))
+    rules.evaluate(store, opa)
+    out_of_reach = aws.dict_fetch(recorded())
+
+    def fetch(service, operation, **params):
+        if params.get("Bucket") == "logs":
+            raise aws.Unreachable(f"{service}:{operation}")
+        return out_of_reach(service, operation, **params)
+
+    s3 = [r for _, r in aws.collect(store, fetch)][2]
+    assert any(r.startswith("s3:GetBucketPolicy Bucket=logs") for r in s3.refused)
+    rules.evaluate(store, opa)
+    got = by_norm(store)
+    # `public` is still judged; `logs` alone is unknown, naming what was not read.
+    assert got["bucket_transport"] == {"aws:s3_bucket:logs": "unknown",
+                                       "aws:s3_bucket:public": "deviates"}  # fmt: skip
+    assert got["bucket_public_access"] == {"aws:s3_bucket:logs": "unknown",
+                                           "aws:s3_bucket:public": "conforms"}  # fmt: skip
+    unknown = {k: u for n, k, r, u in rules.results(store)
+               if n == "nomos.norms.aws.bucket_transport" and r == "unknown"}  # fmt: skip
+    assert any("denies_insecure_transport" in u for u in unknown["aws:s3_bucket:logs"])
+    # What was known of `logs` is kept, not closed.
+    from nomos import reconcile
+
+    view = reconcile.view_item(store, aws.GRAPH, "aws:s3_bucket:logs")
+    facts = store.attributes([view], ["denies_insecure_transport", "owned_by"])[view]
+    assert facts["denies_insecure_transport"] and facts["owned_by"]
+
+    # Read again in reach: known again.
+    aws.collect(store, aws.dict_fetch(recorded()))
+    rules.evaluate(store, opa)
+    assert by_norm(store)["bucket_transport"]["aws:s3_bucket:logs"] == "conforms"
 
 
 def test_responses_recorded_to_a_file(tmp_path):
@@ -365,7 +403,9 @@ def test_a_bucket_in_a_region_the_network_does_not_allow_is_uncovered():
         return recorded_(service, operation, **params)
 
     settings, iam, s3_reading, *_ = aws.read_account(far_away)
-    assert s3_reading.buckets == 2 and "block_public_acls" in s3_reading.uncovered
+    assert s3_reading.buckets == 2 and s3_reading.uncovered == {"active"}
+    assert s3_reading.uncovered_items == {
+        "aws:s3_bucket:public": {*aws.BLOCKS, *aws.TRANSPORT, *aws.OWNER}}  # fmt: skip
     assert any("public" in r and "unreachable" in r for r in s3_reading.refused)
     assert not iam.refused and said(s3_reading, "aws:s3_bucket:logs")["name"] == ["logs"]
 
@@ -403,7 +443,8 @@ def test_an_owner_tag_with_an_email_names_a_person():
 def test_a_refused_tag_read_leaves_the_owner_unknown():
     _, iam, s3 = readings(**{"s3:GetBucketTagging Bucket=logs": {"Error": {"Code": "AccessDenied"}},
                              "iam:ListUserTags UserName=ana": None})  # fmt: skip
-    assert {"owned_by", "owner_tag"} <= s3.uncovered and {"owned_by", "owner_tag"} <= iam.uncovered
+    assert s3.uncovered_items == {"aws:s3_bucket:logs": {"owned_by", "owner_tag"}}
+    assert iam.uncovered_items == {f"aws:iam_user:{ACCT}:ana": {"owned_by", "owner_tag"}}
     assert "owned_by" not in said(s3, "aws:s3_bucket:logs")
 
 

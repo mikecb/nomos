@@ -33,15 +33,19 @@ class Sight:
         if not missing:
             return
         behind = reconcile.records(self.store, missing)
+        # What the last read could not see of a record alone (one bucket of
+        # an account) is unseen of that record, beside what it could not
+        # see of the whole scope.
+        alone = self.store.item_coverage(r[0] for recs in behind.values() for r in recs)
         for item in missing:
             sighted, graphs = [], []
-            for _rid, graph, _key, scope, g in behind.get(item, []):
+            for rid, graph, _key, scope, g in behind.get(item, []):
                 seen = self.coverage.get((g, scope))
                 if seen is None:
                     continue
                 # What is declared to Nomos does not go stale by not being re-read.
                 if graph.startswith("declared/") or self.now - seen[0] <= STALE_AFTER:
-                    sighted.append(set(seen[1]))
+                    sighted.append(set(seen[1]) | alone.get(rid, set()))
                     graphs.append(g)
             self._blind[item], self._graphs[item] = sighted, graphs
 
@@ -95,6 +99,12 @@ class Sight:
                         continue
                     fresh = name.startswith("declared/") or self.now - seen <= STALE_AFTER
                     ok = ok and fresh and predicate not in blind
+            # Nor if some item one of them stated it of could not be read for it.
+            if ok and rows:
+                ok = not self.store.conn.execute(
+                    "SELECT 1 FROM item_unseen WHERE g = ANY(%s) AND %s = ANY(uncovered) LIMIT 1",
+                    ([g for g, _ in rows], predicate),
+                ).fetchone()
             self._inbound[predicate] = ok
         return self._inbound[predicate]
 

@@ -44,6 +44,22 @@ def test_incomplete_run_closes_nothing(store):
     assert view(store, "db2") == {("region", "us")}
 
 
+def test_what_a_run_could_not_read_of_one_item_stays_as_it_was(store):
+    store.collect(G, ["s1"], [a("db1", "region", "eu"), a("db2", "region", "us")])
+    # db1's region could not be read this time; db2's could, and is gone.
+    stats = store.collect(G, ["s1"], [a("db1", "name", "one"), a("db2", "name", "two")],
+                          uncovered_items={"db1": ["region"]})  # fmt: skip
+    assert stats.closed == 1
+    assert view(store, "db1") == {("region", "eu"), ("name", "one")}
+    assert view(store, "db2") == {("name", "two")}
+    db1, db2 = store.item_id(G, "db1"), store.item_id(G, "db2")
+    assert store.item_coverage([db1, db2]) == {db1: {"region"}}
+    # Read whole again, db1 is seen again and what it lacks is gone.
+    store.collect(G, ["s1"], [a("db1", "name", "one"), a("db2", "name", "two")])
+    assert view(store, "db1") == {("name", "one")}
+    assert store.item_coverage([db1, db2]) == {}
+
+
 def test_a_run_closes_only_its_own_scopes(store):
     store.collect(G, ["s1"], [a("db1", "region", "eu", scope="s1")])
     store.collect(G, ["s2"], [a("db9", "region", "us", scope="s2")])
