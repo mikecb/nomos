@@ -75,6 +75,7 @@ from fnmatch import fnmatchcase
 from urllib.parse import unquote
 
 from nomos.collect import lit
+from nomos.collect.http import TIMEOUT
 from nomos.store import Assertion, RunStats, Store
 
 GRAPH = "observed/aws"
@@ -159,9 +160,16 @@ def s3_ready_client(session, service: str):
     cover."""
     from botocore.config import Config
 
+    # botocore's adaptive mode retries throttling and 5xx with backoff, and
+    # paces the client itself once it is throttled (http.py says why).
+    config = Config(
+        retries={"mode": "adaptive", "total_max_attempts": 10},
+        connect_timeout=TIMEOUT,
+        read_timeout=TIMEOUT,
+    )
     if service == "s3":
-        return session.client(service, config=Config(s3={"addressing_style": "path"}))
-    return session.client(service)
+        config = config.merge(Config(s3={"addressing_style": "path"}))
+    return session.client(service, config=config)
 
 
 def boto3_fetch(profile: str | None = None, clients: dict | None = None) -> Fetch:

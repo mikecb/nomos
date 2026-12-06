@@ -42,13 +42,11 @@ from __future__ import annotations
 
 import json
 import re
-import urllib.error
-import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from urllib.parse import quote
 
-from nomos.collect import NotSignedIn, close_gone, lit
+from nomos.collect import NotSignedIn, close_gone, http, lit
 from nomos.store import Assertion, RunStats, Store
 
 __all__ = ["collect", "dict_fetch", "file_fetch", "okta_fetch", "read"]
@@ -80,13 +78,7 @@ Fetch = Callable[[str], object]
 Opener = Callable[[str, dict], tuple[int, dict, bytes]]
 
 
-def _urlopen(url: str, headers: dict) -> tuple[int, dict, bytes]:
-    req = urllib.request.Request(url, headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=60) as r:  # noqa: S310 - the org's own host
-            return r.status, dict(r.headers), r.read()
-    except urllib.error.HTTPError as e:
-        return e.code, dict(e.headers or {}), b""
+_urlopen = http.urlopen
 
 
 def _next(headers: dict) -> str | None:
@@ -99,15 +91,19 @@ def _next(headers: dict) -> str | None:
     return None
 
 
-def okta_fetch(domain: str, token: str, oauth: bool = False, opener: Opener | None = None) -> Fetch:
+def okta_fetch(
+    domain: str, token: str, oauth: bool = False, opener: Opener | None = None,
+    transport: http.Transport | None = None,
+) -> Fetch:  # fmt: skip
     """Read every page from `https://<domain>/`. `opener` stands in for
     the network in the tests. Not run against Okta itself from here."""
     opener = opener or _urlopen
+    transport = transport or http.Transport()
     auth = f"Bearer {token}" if oauth else f"SSWS {token}"
     headers = {"Authorization": auth, "Accept": "application/json"}
 
     def one(url, path):
-        status, got, body = opener(url, headers)
+        status, got, body = transport.call(lambda: opener(url, headers))
         if status == 401:
             raise NotSignedIn("Okta", path)
         if status == 403:

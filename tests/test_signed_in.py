@@ -30,7 +30,7 @@ def session(answers=None):
 
     def opener(url, headers):
         seen.append(headers["Authorization"])
-        return (answers or {}).get(headers["Authorization"], (200, {"value": []}))
+        return (answers or {}).get(headers["Authorization"], (200, {}, {"value": []}))
 
     cred = Credential(clock)
     return azure._Session(cred, opener, clock=lambda: clock[0]), cred, clock, seen
@@ -57,11 +57,11 @@ def test_a_token_is_kept_for_its_host_until_shortly_before_it_ends():
 
 
 def test_a_token_azure_ended_early_is_asked_for_again_once():
-    s, cred, _, seen = session({"Bearer t1": (401, None)})
+    s, cred, _, seen = session({"Bearer t1": (401, {}, None)})
     assert s.request("GET", ARM).status_code == 200
     assert seen == ["Bearer t1", "Bearer t2"]
     # Still not accepted after that: the credentials are not signed in.
-    s2, _, _, _ = session({"Bearer t1": (401, None), "Bearer t2": (401, None)})
+    s2, _, _, _ = session({"Bearer t1": (401, {}, None), "Bearer t2": (401, {}, None)})
     with pytest.raises(NotSignedIn, match="Azure did not accept the credentials"):
         azure.azure_fetch(s2)("management/subscriptions/s/x")
 

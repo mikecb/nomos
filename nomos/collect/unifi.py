@@ -77,6 +77,7 @@ from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
 from nomos.collect import NotSignedIn, lit
+from nomos.collect.http import TIMEOUT, Transport
 from nomos.store import Assertion, RunStats, Store
 
 PREFIX = "proxy/network/"
@@ -145,7 +146,7 @@ def fingerprint(pin: str) -> str:
     return hexed
 
 
-def https_opener(pin: str | None = None, timeout: float = 60) -> Opener:
+def https_opener(pin: str | None = None, timeout: float = TIMEOUT) -> Opener:
     """GET over HTTPS. Without a pin, the system's trust store and the
     host's name decide, as anywhere. With one, the certificate the console
     presents must have that SHA-256 fingerprint, whatever signed it and
@@ -179,18 +180,26 @@ def https_opener(pin: str | None = None, timeout: float = 60) -> Opener:
     return opener
 
 
-def unifi_fetch(url: str, key: str, pin: str | None = None, opener: Opener | None = None) -> Fetch:
+def unifi_fetch(
+    url: str, key: str, pin: str | None = None, opener: Opener | None = None,
+    transport: Transport | None = None,
+) -> Fetch:  # fmt: skip
     """Read the Network application of the UniFi OS console at `url`
     (`https://192.168.1.1`), with an API key. `opener` stands in for the
     network in the tests."""
     opener = opener or https_opener(pin)
+    transport = transport or Transport()
     if not url.startswith("https://"):
         raise ValueError("the console is read over https only")
     base = url.rstrip("/") + "/" + PREFIX
     headers = {"X-API-KEY": key, "Accept": "application/json"}
 
     def fetch(path: str):
-        status, body = opener(base + path, headers)
+        def send():
+            status, body = opener(base + path, headers)
+            return status, None, body
+
+        status, _, body = transport.call(send)
         if status == 401:
             raise NotSignedIn("The UniFi console", path)
         if status == 403:

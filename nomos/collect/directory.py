@@ -33,7 +33,7 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from nomos.collect import NotSignedIn, lit
+from nomos.collect import NotSignedIn, http, lit
 from nomos.store import Assertion, RunStats, Store
 
 ENTERPRISE = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"
@@ -47,23 +47,21 @@ def graph_of(name: str) -> str:
     return f"observed/directory/{name}"
 
 
-def scim_fetch(base: str, token: str | None = None) -> Fetch:
+def scim_fetch(
+    base: str, token: str | None = None, transport: http.Transport | None = None
+) -> Fetch:
     """Read a SCIM service over HTTPS with a bearer token
     (NOMOS_SCIM_TOKEN if none is given)."""
     token = token or os.environ.get("NOMOS_SCIM_TOKEN")
+    transport = transport or http.Transport()
+    headers = {"Accept": "application/scim+json", "Authorization": f"Bearer {token}"}
 
     def fetch(path: str) -> tuple[int, object]:
-        req = urllib.request.Request(
-            base.rstrip("/") + "/" + path,
-            headers={"Accept": "application/scim+json", "Authorization": f"Bearer {token}"},
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=30) as r:  # noqa: S310 - a configured URL
-                return r.status, json.load(r)
-        except urllib.error.HTTPError as e:
-            if e.code == 401:
-                raise NotSignedIn("The SCIM service", path) from e
-            return e.code, None
+        url = base.rstrip("/") + "/" + path
+        status, _, raw = transport.call(lambda: http.urlopen(url, headers))
+        if status == 401:
+            raise NotSignedIn("The SCIM service", path)
+        return (status, json.loads(raw)) if status == 200 else (status, None)
 
     return fetch
 

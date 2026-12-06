@@ -4558,3 +4558,62 @@ statements as accounts write them: a website bucket with a CloudFront
 allow, a VPC-only deny and a TLS deny, which refuses plain HTTP only once
 the last is there; and a deploy role GitHub Actions on main may assume
 and admins may only tag, which is a workload's.
+
+
+## 76. One way of sending a request, retried and paced, 2026-12-06
+
+Issue #64. Each collector that reads over HTTP sent its requests its own
+way: urllib in four places with timeouts of 30 or 60 seconds, a Google
+session with none, `gh` and `kubectl` as commands. None tried a request
+again. A 429 or a passing 503 from any of them was an error, and stopped
+the whole run, as throttling did for AWS's last-accessed jobs (§72).
+
+**`nomos/collect/http.py` sends one request for every one of them.**
+
+- **Retries:** a 408, 429, 500, 502, 503 or 504 is tried again, as is a
+  request that timed out or whose connection was reset. There are five
+  tries in all.
+- **Waits:** before each retry it waits what the source asked for
+  (`Retry-After`, seconds or a date, up to a minute), or else full
+  jitter: a random part of 1, 2, 4... seconds, up to a minute.
+- **Giving up:** after the last try, the answer is the collector's to
+  read as before, so a 5xx is still an error, only later.
+- **Not retried:** a refused connection, an unknown name, a proxy that
+  will not tunnel or a bad certificate fails at once, since waiting will
+  not change it.
+- **Pacing:** with `NOMOS_HTTP_RATE` set, one fetch sends at most that many
+  requests a second. By default there is no limit.
+- **Timeouts:** one timeout, 60 seconds, for every request.
+
+Each collector keeps its own paging and its own meaning of a 403 (§73) and
+a 401 (§74): those differ by provider and were already right.
+
+- **Azure, Entra:** the Azure session.
+- **GCP, Workspace, the recommender:** the Google session, now with a
+  timeout.
+- **Sign-ins:** through Okta, Azure and Google.
+- **Okta:** its own pager, by `Link`.
+- **UniFi:** its pinned opener.
+- **SCIM and Pallas:** urllib.
+- **GitHub:** `gh`. A 403 that says it is a rate limit is a 429.
+- **Kubernetes:** `kubectl`. Its `TooManyRequests` and "unable to handle
+  the request" are a 429 and a 503.
+
+The AWS readers (the account, Identity Center, last accessed, usage) and
+the actuator use boto3, whose clients now retry in botocore's adaptive
+mode, ten tries in all, which also paces a client once it is throttled,
+with the same 60-second timeouts. Sixteen collectors in all.
+
+**Tested:**
+
+- `Retry-After` in seconds and as a date, capped.
+- Backoff doubling to its cap, with full jitter.
+- The last answer returned when the tries are spent.
+- No retry for 400, 401, 403, 404 or 409.
+- Timeouts and resets retried; refusals and tunnel failures raised at
+  once.
+- Pacing to a rate, set by environment.
+- Each collector's fetch retrying a 429 or 5xx through it.
+- AWS clients in adaptive mode with the timeouts.
+
+The tests never wait.

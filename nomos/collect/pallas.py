@@ -30,11 +30,10 @@ from __future__ import annotations
 
 import json
 import os
-import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from nomos.collect import lit
+from nomos.collect import NotSignedIn, http, lit
 from nomos.store import Assertion, RunStats, Store
 
 GRAPH = "observed/pallas"
@@ -62,18 +61,23 @@ def ack_key(email: str, document: str) -> str:
     return f"pallas:ack:{email}:{document}"
 
 
-def url_fetch(base: str, token: str | None = None) -> Fetch:
+def url_fetch(
+    base: str, token: str | None = None, transport: http.Transport | None = None
+) -> Fetch:
     """Read snapshots from Pallas over HTTPS, with a bearer token
     (NOMOS_PALLAS_TOKEN if none is given)."""
     token = token or os.environ.get("NOMOS_PALLAS_TOKEN")
+    transport = transport or http.Transport()
+    headers = {"Accept": "application/x-ndjson", "Authorization": f"Bearer {token}"}
 
     def fetch(feed: str) -> list[dict]:
-        req = urllib.request.Request(
-            f"{base.rstrip('/')}/feeds/{feed}/snapshot?schema={SCHEMA}",
-            headers={"Accept": "application/x-ndjson", "Authorization": f"Bearer {token}"},
-        )
-        with urllib.request.urlopen(req, timeout=60) as r:  # noqa: S310 - a configured URL
-            return [json.loads(line) for line in r.read().decode().splitlines() if line.strip()]
+        url = f"{base.rstrip('/')}/feeds/{feed}/snapshot?schema={SCHEMA}"
+        status, _, raw = transport.call(lambda: http.urlopen(url, headers))
+        if status == 401:
+            raise NotSignedIn("Pallas", f"feeds/{feed}")
+        if status != 200:
+            raise OSError(f"Pallas answered HTTP {status} for the {feed} snapshot")
+        return [json.loads(line) for line in raw.decode().splitlines() if line.strip()]
 
     return fetch
 
