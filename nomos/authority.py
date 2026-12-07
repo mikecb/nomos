@@ -38,6 +38,7 @@ size of a team and has not been measured at the size of a company.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 
 from nomos import answers, auth, decide, graph, reconcile
@@ -195,7 +196,9 @@ def job_scope(store: Store, job: int) -> Scope:
     """What a platform agent may read for one job: the job's findings, their
     items, what those are part of and what they depend on, and for the
     remediation role what a change to them could affect, and for the
-    interpretation role the people it may propose as owners, and for the
+    interpretation and norm roles the people it may propose as owners, for the
+    norm role the items a disputed norm selects and those of a class an
+    expectation is relevant to, and for the
     discovery and coverage roles what named each lead and what that is part
     of. Nothing else, and
     never a person's use. It answers for nothing."""
@@ -212,14 +215,50 @@ def job_scope(store: Store, job: int) -> Scope:
     for xs in graph.edges(store, items, [DEPENDS], "out").values():
         context.update(xs)
     (role,) = store.conn.execute("SELECT role FROM agent_job WHERE id = %s", (job,)).fetchone()
-    if role == "interpretation":
-        # To propose an owner it must be able to name one: the people Nomos
-        # knows, as anyone signed in can find them.
+    if role in ("interpretation", "norm"):
+        # To propose an owner, of an item or a new norm, it must be able to
+        # name one: the people Nomos knows, as anyone signed in can find them.
         context.update(
             r[0]
             for r in store.conn.execute(
                 "SELECT id FROM item WHERE g = %s AND class = 'Person'",
                 (store.graph(reconcile.VIEW),),
+            )
+        )
+    if role == "norm":
+        # Whether a norm misfires, or what a binding would cover, is seen
+        # across the items it is about: those a disputed norm selects, and
+        # those of a class an expectation is relevant to.
+        norms = [
+            r[0]
+            for r in store.conn.execute(
+                "SELECT DISTINCT f.norm FROM agent_job_finding j JOIN finding f "
+                "ON f.id = j.finding WHERE j.job = %s",
+                (job,),
+            )
+        ]
+        context.update(
+            r[0]
+            for r in store.conn.execute(
+                "SELECT item FROM evaluation WHERE norm = ANY(%s)", (norms,)
+            )
+        )
+        classes = [
+            r[0]
+            for r in store.conn.execute(
+                "SELECT DISTINCT dv.v FROM agent_job_item ji JOIN item v ON v.id = ji.item "
+                "JOIN fact_current f ON f.s = v.id AND f.g = v.g AND NOT f.o_is_item "
+                "JOIN dict_predicate dp ON dp.id = f.p AND dp.name = 'relevant_to' "
+                "JOIN dict_value dv ON dv.id = f.o "
+                "WHERE ji.job = %s AND v.class = 'ExpectedControl'",
+                (job,),
+            )
+        ]
+        context.update(
+            r[0]
+            for r in store.conn.execute(
+                "SELECT id FROM item WHERE g = %s AND class = ANY(%s)",
+                (store.graph(reconcile.VIEW), [json.loads(c) for c in classes]),
             )
         )
     if role in ("discovery", "coverage"):

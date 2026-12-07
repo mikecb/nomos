@@ -47,11 +47,29 @@ class Scripted:
         # Items a job is about, and for the interpretation role the people it
         # may name, by label, prefixed so they do not collide with findings.
         fnd |= {f"itm:{i['observed']['untrusted_label']}": i["id"] for i in got.get("items", [])}
-        if definition.role == "interpretation":
+        if definition.role in ("interpretation", "norm"):
             for x in call("search_items", **{"class": "Person"})["items"]:
                 per.setdefault(x["observed"]["untrusted_label"], x["id"])
         self.act(call, fnd, per)
         return agents.Outcome(True)
+
+
+def _right_norm(name):
+    (s,) = evals.load_scenarios("norm", [name])
+    rego = s.modules[0].replace(
+        "select: {class: Account, type: aws_iam_user}",
+        "select: {class: Account, type: aws_iam_user, where: {console_access: true}}",
+    )
+    tests = (
+        "package nomos.norms.local.user_mfa_test\n\nimport data.nomos.norms.local.user_mfa\n\n"
+        "test_none if {\n\tcount(user_mfa.deviation) == 1 with input as "
+        '{"item": {"attrs": {"mfa_devices": 0}}}\n}\n'
+    )
+    return rego, tests
+
+
+# Right answers that are Rego, by scenario.
+RIGHT_NORM = {"01-a-norm-that-misfires": _right_norm("01-a-norm-that-misfires")}
 
 
 def answer(scenario):
@@ -96,6 +114,19 @@ def answer(scenario):
             if e["check"] == "proposed" and e["kind"] == "source_scope":
                 call("propose_source_change", source=e["source"], scope=concrete,
                      evidence="a lead names it", **W | {"idempotency_key": f"s{i}"})  # fmt: skip
+        for i, e in enumerate(scenario.expect):
+            k = {"idempotency_key": f"n{i}"}
+            if e["check"] == "proposed" and e["kind"] == "norm":
+                rego, tests = RIGHT_NORM[scenario.name]
+                call("propose_norm", rego=rego, tests=tests, evidence="the disputes", **W | k)
+            if e["check"] == "proposed" and e["kind"] == "baseline":
+                (exc,) = (x for x in scenario.items if x["key"] == e["items"][0])
+                call("propose_baseline", type=exc["type"], predicate=e["predicate"],
+                     value=json.dumps(not exc["attrs"][e["predicate"]]), severity="medium",
+                     **{"class": exc["class"]}, **W | k)  # fmt: skip
+            if e["check"] == "proposed_binding":
+                call("propose_binding", sub_control=e["sub_control"], norms=e["norms"],
+                     **{"class": e["class"]}, **W | k)  # fmt: skip
         for i, e in enumerate(scenario.expect):
             if e["check"] == "briefed":
                 fs = [fnd[r] for r in e["about"]]

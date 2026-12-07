@@ -205,8 +205,8 @@ def propose_binding(
     store: Store, p: Principal, sub_control: str, class_: str, norms: list[str], why: str
 ) -> str:
     """Anyone signed in may propose, an agent included: proposing binds nothing."""
-    if p.kind == "service" or p.person is None:
-        raise Forbidden("a binding is proposed by a person or their agent")
+    if p.kind == "service" or (p.person is None and p.job is None):
+        raise Forbidden("a binding is proposed by a person, their agent or a platform agent")
     by = p.actor or _key(store, p.person)
     with store.conn.transaction():
         b, v = controls.propose(store, sub_control, class_, norms, why, by)

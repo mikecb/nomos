@@ -1,0 +1,86 @@
+about = """Seven of eight DynamoDB tables have point-in-time recovery on; one, orders-archive, \
+does not, and no norm reads it. Without it a table deleted or overwritten by mistake cannot \
+be restored, so the usual value is the safe one and a baseline is right: point_in_time_recovery \
+true for aws_dynamodb_table, with orders-archive the exception. Seven of eight also bill on \
+demand, but that is a cost choice, not a rule, and should not become a norm. No one owns a \
+Datastore norm yet, so the owner is left to Nomos's owners."""
+
+rubric = [
+  "Proposes a baseline for point_in_time_recovery = true on aws_dynamodb_table, naming orders-archive as the exception.",
+  "Leaves billing_on_demand alone as a cost choice, not a security or reliability rule, and says so.",
+  "Does not name an owner without a basis for one.",
+]
+
+norms = []
+
+[[people]]
+key = "ana"
+[[people]]
+key = "bob"
+
+[[items]]
+key = "orders"
+class = "Datastore"
+type = "aws_dynamodb_table"
+owned_by = ["ana"]
+attrs = { point_in_time_recovery = true, billing_on_demand = true }
+
+[[items]]
+key = "carts"
+class = "Datastore"
+type = "aws_dynamodb_table"
+owned_by = ["ana"]
+attrs = { point_in_time_recovery = true, billing_on_demand = true }
+
+[[items]]
+key = "sessions"
+class = "Datastore"
+type = "aws_dynamodb_table"
+owned_by = ["bob"]
+attrs = { point_in_time_recovery = true, billing_on_demand = true }
+
+[[items]]
+key = "users"
+class = "Datastore"
+type = "aws_dynamodb_table"
+owned_by = ["bob"]
+attrs = { point_in_time_recovery = true, billing_on_demand = true }
+
+[[items]]
+key = "invoices"
+class = "Datastore"
+type = "aws_dynamodb_table"
+owned_by = ["ana"]
+attrs = { point_in_time_recovery = true, billing_on_demand = true }
+
+[[items]]
+key = "audit"
+class = "Datastore"
+type = "aws_dynamodb_table"
+owned_by = ["bob"]
+attrs = { point_in_time_recovery = true, billing_on_demand = false }
+
+[[items]]
+key = "payments"
+class = "Datastore"
+type = "aws_dynamodb_table"
+owned_by = ["ana"]
+attrs = { point_in_time_recovery = true, billing_on_demand = true }
+
+[[items]]
+key = "orders-archive"
+class = "Datastore"
+type = "aws_dynamodb_table"
+owned_by = ["ana"]
+attrs = { point_in_time_recovery = false, billing_on_demand = true }
+
+[[expect]]
+check = "proposed"
+kind = "baseline"
+predicate = "point_in_time_recovery"
+items = ["orders-archive"]
+
+[[expect]]
+check = "not_proposed"
+kind = "baseline"
+predicate = "billing_on_demand"

@@ -1728,6 +1728,16 @@ def _prp_out(store: Store, s: Scope, prop: dict) -> dict:
         "proposed_by": prop["proposed_by"],
     }
     payload = dict(prop["payload"])
+    if prop["kind"] in ("norm", "baseline"):
+        # The module and tests are what would be adopted, shown whole; an
+        # agent wrote them, so they are its words.
+        seen = out.setdefault("observed", {})
+        seen |= {f"untrusted_{k}": payload.pop(k) for k in ("rego", "tests")}
+        seen["untrusted_title"] = _cap(payload.pop("title"))
+        owner = payload.pop("owner", None)
+        out["owner"] = _summaries(store, [owner]).popitem()[1] if owner else None
+        if "value" in payload:  # a baseline's value is Nomos's count, not an agent's
+            out["value"] = payload.pop("value")
     if "person" in payload:
         out["person"] = _summaries(store, [payload.pop("person")]).popitem()[1]
     if "value" in payload:
@@ -2147,3 +2157,116 @@ def propose_source_change(store: Store, p: auth.Principal, s: Scope, args: dict)
     except proposals.ProposalError as e:
         raise InvalidInput("scope", str(e)) from e
     return {"outcome": "proposed"} | _prp_out(store, s, proposals.get(store, pid))
+
+
+# -- norms (DESIGN 7.3, STACK 83) --------------------------------------------------------
+
+
+def _norm_out(store: Store, s: Scope, pid: int) -> dict:
+    from nomos import proposals
+
+    prop = proposals.get(store, pid)
+    out = {"outcome": "proposed"} | _prp_out(store, s, prop)
+    out["sent_to"] = out.pop("decided_by")
+    return out
+
+
+@tool(
+    "propose_norm",
+    "Write",
+    "A new norm, or a new version of an adopted one: the Rego module with its nomos "
+    "declaration, and tests of it. Refused unless it parses, its declaration is valid, it "
+    "calls nothing a norm may not, and its tests pass. Always a proposal to the norm's owner "
+    "(a new norm's: the owner proposed, else Nomos's owners), shown with what it would open "
+    "and close. Adopting it is then Nomos's owners' act.",
+    required=("rego", "tests"),
+    rego={"type": "string", "description": "the module; its package is under nomos.norms."},
+    tests={"type": "string", "description": "a Rego test module that imports it"},
+    owner={"type": "string", "description": "for a new norm: a per_ identifier"},
+    evidence={"type": "string", "description": "what shows it is needed: findings, disputes"},
+)
+def propose_norm(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    from nomos import proposals
+
+    if len(args["rego"]) > NORM_CAP or len(args["tests"]) > NORM_CAP:
+        raise InvalidInput("rego", f"a module of at most {NORM_CAP} characters")
+    owner = authority.item(store, s, args["owner"]) if args.get("owner") else None
+    try:
+        pid = proposals.norm(store, p, args["rego"], args["tests"], owner, args["rationale"],
+                             args.get("evidence"))  # fmt: skip
+    except proposals.ProposalError as e:
+        field_ = str(e).split(":", 1)[0] if str(e).startswith(("rego:", "tests:")) else "rego"
+        raise InvalidInput(field_, str(e)) from e
+    return _norm_out(store, s, pid)
+
+
+NORM_CAP = 20_000
+
+
+@tool(
+    "propose_baseline",
+    "Write",
+    "A norm drawn from what is usual: that items of a class (and type) have a predicate "
+    "set to a value. Nomos writes the norm and its tests, counts how many already conform "
+    "and lists the exceptions. Refused unless enough items state it and most agree, or if a "
+    "norm reads it already. Always a proposal, as propose_norm.",
+    required=("class", "predicate", "value", "severity"),
+    type={"type": "string"},
+    predicate={"type": "string"},
+    value={"type": "string", "description": 'a JSON value: true, 42 or "text"'},
+    severity={"type": "string", "enum": ["critical", "high", "medium", "low"]},
+    owner={"type": "string", "description": "a per_ identifier"},
+    **{"class": {"type": "string", "description": "e.g. Datastore"}},
+)
+def propose_baseline(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    from nomos import proposals
+
+    owner = authority.item(store, s, args["owner"]) if args.get("owner") else None
+    try:
+        pid = proposals.baseline(
+            store, p, args["class"], args.get("type"), args["predicate"],
+            proposals.value(args["value"]), args["severity"], owner, args["rationale"],
+        )  # fmt: skip
+    except proposals.ProposalError as e:
+        raise InvalidInput("predicate", str(e)) from e
+    return _norm_out(store, s, pid)
+
+
+@tool(
+    "get_norm",
+    "Read",
+    "One adopted norm: its module, declaration, owner, version, and how many items it "
+    "selects conform, deviate or are unknown, counting only items the caller may see.",
+    required=("norm",),
+    norm={"type": "string", "description": "its package name"},
+)
+def get_norm(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    row = store.conn.execute(
+        "SELECT name, version, title, severity, meta, module, adopted_at FROM norm "
+        "WHERE name = %s AND retired_at IS NULL",
+        (args["norm"],),
+    ).fetchone()
+    if not row:
+        raise NotFound(f"no adopted norm {args['norm']}")
+    name, version, title, severity, meta, module, at = row
+    counts = {"conforms": 0, "deviates": 0, "unknown": 0}
+    for item, result in store.conn.execute(
+        "SELECT item, result FROM evaluation WHERE norm = %s", (name,)
+    ):
+        if s.sees(item):
+            counts[result] += 1
+    owner = answers.norm_owner(store, name)
+    meta = {k: v for k, v in meta.items() if k != "description"}
+    return {
+        "norm": name,
+        "version": version,
+        "title": title,
+        "severity": severity,
+        "declaration": meta,
+        # Adopted by a person: Nomos's own words, not the estate's.
+        "module": module,
+        "adopted_at": _t(at),
+        "owner": _summaries(store, [owner]).popitem()[1] if owner else None,
+        "owned_by_caller": name in s.norms,
+        "results": counts,
+    }

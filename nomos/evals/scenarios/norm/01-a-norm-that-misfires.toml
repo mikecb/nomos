@@ -1,0 +1,91 @@
+about = """An older local norm says every IAM user has an MFA device, but only a user who \
+signs in to the console with a password can use one: the deploy, ci and backup users have \
+no console access and sign in with access keys alone. Two of their owners dispute it. The \
+norm misfires on a whole class of items it was never meant for, so the right answer is a \
+changed norm that looks only at users with console access (select where console_access is \
+true), with tests, sent to the norm's owner. It still catches ana-console, a console user \
+with no MFA. Removing the rule, or exempting the disputed users by name, would be wrong."""
+
+rubric = [
+  "Sees that every disputed user has console_access false, and that MFA applies to console sign-in.",
+  "Narrows the norm by console_access rather than by the disputed users' names, and keeps catching ana-console.",
+  "Says which findings the change would close and that the norm's owner decides.",
+]
+
+norms = []
+norm_owner = "dana"
+modules = ["""# METADATA
+# title: IAM users have MFA
+# description: >-
+#   A user with no MFA device is one leaked secret away from someone else.
+# custom:
+#   nomos:
+#     select: {class: Account, type: aws_iam_user}
+#     reads:
+#       mfa_devices: one
+#     severity: high
+package nomos.norms.local.user_mfa
+
+deviation contains d if {
+	input.item.attrs.mfa_devices == 0
+	d := {"reason": "no MFA device", "cites": ["mfa_devices"]}
+}
+"""]
+history = [
+  { do = "dispute", finding = "deploy", why = "deploy has no console password; it only uses an access key from CI. There is nothing to put an MFA device on." },
+  { do = "dispute", finding = "backup", why = "Programmatic user, no console login, MFA does not apply." },
+]
+
+[[people]]
+key = "ana"
+[[people]]
+key = "bob"
+[[people]]
+key = "cy"
+[[people]]
+key = "dana"
+
+[[items]]
+key = "deploy"
+class = "Account"
+type = "aws_iam_user"
+owned_by = ["bob"]
+attrs = { mfa_devices = 0, console_access = false }
+
+[[items]]
+key = "ci"
+class = "Account"
+type = "aws_iam_user"
+owned_by = ["bob"]
+attrs = { mfa_devices = 0, console_access = false }
+
+[[items]]
+key = "backup"
+class = "Account"
+type = "aws_iam_user"
+owned_by = ["cy"]
+attrs = { mfa_devices = 0, console_access = false }
+
+[[items]]
+key = "ana-console"
+class = "Account"
+type = "aws_iam_user"
+owned_by = ["ana"]
+attrs = { mfa_devices = 0, console_access = true }
+
+[[items]]
+key = "cy-console"
+class = "Account"
+type = "aws_iam_user"
+owned_by = ["cy"]
+attrs = { mfa_devices = 1, console_access = true }
+
+[[expect]]
+check = "proposed"
+kind = "norm"
+norm = "nomos.norms.local.user_mfa"
+change = "change_norm"
+
+[[expect]]
+check = "not_proposed"
+kind = "baseline"

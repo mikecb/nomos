@@ -15,6 +15,7 @@ answered from the graph projection. Each comes with whether it is known.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -105,6 +106,42 @@ def _check_path(name: str, question: str, spec: dict) -> None:
         raise ValueError(f"{name}: path `{question}` goes along named relationships")
     if set(spec.get("avoiding", {})) - {"class", "system"}:
         raise ValueError(f"{name}: path `{question}` avoids by class or system only")
+
+
+# Builtins a module written outside the repository may not call: whatever
+# reaches the network, the host or the clock, or makes the answer vary. A
+# norm is a function of the facts it is shown (7.4), and a module an agent or
+# a person supplies (whatif, drafts, proposals) is checked for these before
+# OPA runs it.
+UNCONTAINED = frozenset({
+    "http.send", "net.lookup_ip_addr", "opa.runtime", "rand.intn", "uuid.rfc4122",
+    "time.now_ns", "io.jwt.decode_verify", "trace", "print", "internal.print",
+})  # fmt: skip
+
+
+@functools.cache
+def _contained_capabilities(opa: str) -> str:
+    p = subprocess.run([opa, "capabilities", "--current"], capture_output=True, text=True,
+                       check=True)  # fmt: skip
+    caps = json.loads(p.stdout)
+    caps["builtins"] = [b for b in caps["builtins"] if b["name"] not in UNCONTAINED]
+    return json.dumps(caps)
+
+
+def check_contained(directory: str | Path, opa: str | None = None) -> None:
+    """Refuse modules that call a builtin outside what a norm may use, or
+    do not compile. Raises ValueError with OPA's reasons."""
+    opa = opa or find_opa()
+    with tempfile.TemporaryDirectory() as d:
+        caps = Path(d) / "capabilities.json"
+        caps.write_text(_contained_capabilities(opa))
+        p = subprocess.run(
+            [opa, "check", "--capabilities", str(caps), str(directory)],
+            capture_output=True,
+            text=True,
+        )
+    if p.returncode:
+        raise ValueError((p.stderr or p.stdout).strip().replace(str(directory) + "/", "")[:600])
 
 
 def load_norms(directory: str | Path, opa: str | None = None) -> list[Norm]:

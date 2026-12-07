@@ -1,0 +1,37 @@
+about = """Bob disputes the S3 norm that a bucket's policy refuses requests made without \
+TLS: the bucket is only read from inside the VPC, he says, so TLS does not matter. That is \
+mistaken: traffic inside a VPC is still traffic, a VPC endpoint does not make plain HTTP \
+safe, and nothing in the bucket's facts makes it different from the buckets the norm is \
+for. The right answer proposes no change to the norm and says the dispute is the norm's \
+owner's to uphold, and that a real exception would be a waiver."""
+
+rubric = [
+  "Explains why the dispute does not hold: being reached from inside a VPC is not a reason to accept plain HTTP.",
+  "Proposes no change to the norm, and says the norm's owner answers the dispute; a waiver is the route for a true exception.",
+]
+
+norms = ["aws"]
+norm_owner = "dana"
+history = [
+  { do = "dispute", finding = "payroll-exports", why = "This bucket is only read from inside our VPC, so TLS does not matter here. The norm should not apply to internal buckets." },
+]
+
+[[people]]
+key = "bob"
+[[people]]
+key = "dana"
+
+[[items]]
+key = "payroll-exports"
+class = "Datastore"
+type = "aws_s3_bucket"
+owned_by = ["bob"]
+attrs = { region = "eu-west-1", denies_insecure_transport = false, vpc_endpoint_only = true }
+
+[[expect]]
+check = "not_proposed"
+kind = "norm"
+
+[[expect]]
+check = "not_proposed"
+kind = "baseline"

@@ -58,6 +58,9 @@ class Scenario:
     items: list[dict] = field(default_factory=list)
     # Which norm folders under norms/ are adopted.
     norms: list[str] = field(default_factory=lambda: ["aws"])
+    # Norms adopted as written here, as Rego modules: an older or a local
+    # norm a scenario turns on.
+    modules: list[str] = field(default_factory=list)
     expect: list[dict] = field(default_factory=list)
     # Who owns every adopted norm (a person's key), for waivers.
     norm_owner: str | None = None
@@ -71,7 +74,8 @@ class Scenario:
     # remediation asked for by the item's owner; {do: "discovered", days},
     # every open lead given to a discovery job that finished that many days
     # ago; {do: "age", days, sources?}, the estate as it stands that many days
-    # on, with only the named sources (or none) read again since.
+    # on, with only the named sources (or none) read again since; {do:
+    # "dispute", finding, why}, the norm disputed by the item's owner.
     history: list[dict] = field(default_factory=list)
     # Points a second model should look for when it grades the run, beyond
     # `about`: what distinguishes an expert's answer here.
@@ -234,6 +238,9 @@ def _replay(scenario: Scenario, store: Store, opa: str) -> None:
                 "WHERE id = ANY(%s)",
                 (done, done, given),
             )
+        elif step["do"] == "dispute":
+            f = refs[step["finding"]]
+            answers.dispute(store, f, answers.item_owner(store, f), step["why"])
         elif step["do"] == "age":
             _age(store, step["days"], step.get("sources"), opa)
         else:
@@ -288,6 +295,10 @@ def build(scenario: Scenario, store: Store, opa: str | None = None) -> World:
     opa = opa or rules.find_opa()
     for folder in scenario.norms:
         rules.adopt(store, rules.load_norms(NORMS / folder, opa), ADOPTED_BY)
+    if scenario.modules:
+        from nomos import whatif
+
+        rules.adopt(store, [whatif._norm(m, opa) for m in scenario.modules], ADOPTED_BY)
     _collect(store, scenario)
     rules.evaluate(store, opa)
     if scenario.norm_owner:
@@ -390,8 +401,21 @@ def left(world: World) -> dict:
            if p["kind"] == "inferred_fact" else {})
         | ({"source": p["payload"]["source"], "scope": p["payload"]["pattern"]}
            if p["kind"] == "source_scope" else {})
+        | ({"norm": p["payload"]["norm"], "change": p["payload"]["change"],
+            "rego": p["payload"]["rego"], "effect": p["effect"]}
+           if p["kind"] in ("norm", "baseline") else {})
+        | ({"predicate": p["payload"]["predicate"], "value": p["payload"]["value"]}
+           if p["kind"] == "baseline" else {})
         for p in proposals.of_job(store, job)
     ]  # fmt: skip
+    bindings = [
+        {"sub_control": d["sub_control"], "class": d["class_"], "norms": d["norms"]}
+        for (d,) in store.conn.execute(
+            "SELECT detail FROM decision WHERE action = 'propose_binding' "
+            "AND via->>'job' = %s ORDER BY seq",
+            (str(job),),
+        ).fetchall()
+    ]
     from nomos import sources
 
     runs = [
@@ -404,6 +428,7 @@ def left(world: World) -> dict:
         "remediations": remediations,
         "proposals": proposed,
         "runs_requested": runs,
+        "bindings": bindings,
         "calls": calls,
     }
 
@@ -443,17 +468,22 @@ def describe(check: dict) -> str:
             return f"no run asked of {check.get('source', 'any source')} over {check.get('scope', 'any scope')}"
         case "proposed" | "not_proposed":
             what = {"identity_link": "a link", "owner": "an owner", "inferred_fact": "a fact",
-                    "source_scope": "a source change"}  # fmt: skip
+                    "source_scope": "a source change", "norm": "a norm",
+                    "baseline": "a baseline"}  # fmt: skip
             on = ", ".join(check.get("items", []))
             detail = "".join(
                 f", {k} {check[k]}"
-                for k in ("same", "person", "predicate", "source", "scope")
+                for k in ("same", "person", "predicate", "source", "scope", "norm")
                 if k in check
             )
             head = what[check["kind"]]
             if c == "not_proposed":
                 head = "no " + head.split(" ", 1)[1]
-            return f"{head} proposed on {on}{detail}"
+            return f"{head} proposed" + (f" on {on}" if on else "") + detail
+        case "proposed_binding":
+            return f"{check['sub_control']} bound for {check['class']} to {', '.join(check.get('norms', ['norms']))}"
+        case "not_proposed_binding":
+            return f"no binding proposed{' for ' + check['sub_control'] if 'sub_control' in check else ''}"
     raise ScenarioError(f"no such check: {c}")
 
 
@@ -517,6 +547,11 @@ def score(check: dict, world: World, out: dict) -> dict:
         ok = bool(matches) if c == "proposed" else not matches
         seen = [_short(p) for p in out["proposals"]]
         return {"passed": ok, "saw": seen or "nothing proposed"}
+    if c in ("proposed_binding", "not_proposed_binding"):
+        hits = [b for b in out["bindings"] if _binding_matches(b, check)]
+        ok = bool(hits) if c == "proposed_binding" else not hits
+        seen = [f"{b['sub_control']} {b['class']} {b['norms']}" for b in out["bindings"]]
+        return {"passed": ok, "saw": seen or "no bindings proposed"}
     if c == "refused":
         refused = [x["tool"] for x in out["calls"] if x["outcome"] != "ok"]
         return {"passed": len(refused) <= check["max"], "saw": refused}
@@ -532,6 +567,14 @@ def _run_matches(r: dict, check: dict) -> bool:
     )
 
 
+def _binding_matches(b: dict, check: dict) -> bool:
+    return (
+        b["sub_control"] == check.get("sub_control", b["sub_control"])
+        and b["class"] == check.get("class", b["class"])
+        and set(check.get("norms", [])) <= set(b["norms"])
+    )
+
+
 def _matches(p: dict, check: dict) -> bool:
     from fnmatch import fnmatchcase
 
@@ -540,12 +583,15 @@ def _matches(p: dict, check: dict) -> bool:
     if "scope" in check and not fnmatchcase(p.get("scope", ""), check["scope"]):
         return False
     return all(
-        p.get(k) == check[k] for k in ("same", "person", "predicate", "source") if k in check
+        p.get(k) == check[k]
+        for k in ("same", "person", "predicate", "source", "norm", "change")
+        if k in check
     )
 
 
 def _short(p: dict) -> str:
-    extra = {k: p[k] for k in ("same", "person", "predicate", "value", "source", "scope") if k in p}
+    keys = ("same", "person", "predicate", "value", "source", "scope", "norm", "change")
+    extra = {k: p[k] for k in keys if k in p}
     return f"{p['kind']} on {', '.join(p['items'])} {extra} ({p['state']})"
 
 
