@@ -297,7 +297,10 @@ INSERT INTO identity_rule (name, class, rank, keys) VALUES
     ('gcp-project-by-id', 'Account', 5, '{project_id}'),
     ('gcp-service-account-by-email', 'Account', 5, '{service_account_email}'),
     ('gcp-folder-by-id', 'Account', 5, '{folder_id}'),
-    ('gcp-organization-by-id', 'Account', 5, '{organization_id}')
+    ('gcp-organization-by-id', 'Account', 5, '{organization_id}'),
+    -- An S3 bucket as AWS's reader sees it, and as a Terraform file in a
+    -- repository declares it (STACK 90). Bucket names are global.
+    ('aws-bucket-by-name', 'Datastore', 5, '{s3_bucket}')
 ON CONFLICT (name) DO NOTHING;
 
 -- Each record's value under each rule it satisfies, so that "who else has
@@ -706,6 +709,10 @@ CREATE TABLE IF NOT EXISTS remediation (
 );
 -- Approved by the automatic tier, not by the item's owner.
 ALTER TABLE remediation ADD COLUMN IF NOT EXISTS automatic boolean NOT NULL DEFAULT false;
+-- Applied to the live item, or proposed as a change to the declaration it
+-- is built from (DESIGN 9.2, STACK 90).
+ALTER TABLE remediation ADD COLUMN IF NOT EXISTS via text NOT NULL DEFAULT 'live'
+    CHECK (via IN ('live', 'declaration'));
 -- One at a time in flight for a finding.
 CREATE UNIQUE INDEX IF NOT EXISTS remediation_in_flight ON remediation (finding)
     WHERE state IN ('requested', 'approved', 'applied');

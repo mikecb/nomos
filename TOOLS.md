@@ -6,7 +6,7 @@ Status: draft v0.3 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md),
 The tool interface is how every agent, a person's or the platform's, works
 with Nomos. It is served over the Model Context Protocol. There are 62
 tools, each named for a task someone actually has. All 62 are built
-(STACK 25, 27, 32, 52, 54, 64, 66, 68, 77, 80, 82, 83, 84, 85, 86, 87, 88, 89): `whoami`, `list_my_actions`, `search_items`, `get_item`,
+(STACK 25, 27, 32, 52, 54, 64, 66, 68, 77, 80, 82, 83, 84, 85, 86, 87, 88, 89, 90): `whoami`, `list_my_actions`, `search_items`, `get_item`,
 `explain_view`, `get_history`, `diff`, `find_path`, `evaluate`, `get_system`
 and `assert_not_same` (STACK 85), `propose_system` and `assert_attribute`
 (STACK 86), `get_document`, `get_instances` and `propose_mapping` (STACK 87),
@@ -186,7 +186,7 @@ effective severity, then age.
 |---|---|---|
 | `list_actions` | Read | The actions that exist, what each applies to, whether each is enabled and whether automatic, with its record of runs. |
 | `plan_remediation` | Read | For a finding: the action that applies, the parameters it would take from the facts, its preconditions as they stand, its blast radius from the graph, whether it can be undone, and the dry-run result where the target supports one. Records nothing. |
-| `request_remediation` | Write | Ask for an enabled action to be applied to a finding. Applied if the action is automatic and every condition of DESIGN 9.3 holds; otherwise it waits for the item's owner. See 3.4. Built; the automatic tier is STACK 88. |
+| `request_remediation` | Write | Ask for an enabled action to be applied to a finding. Applied if the action is automatic and every condition of DESIGN 9.3 holds; otherwise it waits for the item's owner. See 3.4. Built; the automatic tier is STACK 88, and the pull request against a declaration STACK 90. |
 | `approve_remediation` | Decide | The item's owner approves or refuses one prepared remediation, having been shown the exact change. |
 | `get_remediation` | Read | One remediation: its change record, what was done, the verifying observation, and whether it held. |
 | `set_auto_exclusion` | Decide | An owner excludes their items from automatic remediation, or lifts the exclusion. Built (STACK 88): one item or all they own; their agent may exclude, only they may lift. |

@@ -621,7 +621,9 @@ def read_account(
             elif isinstance(got, Missing):
                 blind(iam, POLICY, pkey)
 
-    buckets = get(s3, BLOCKS + TRANSPORT + OWNER + ["name", "part_of"], "s3", "ListBuckets")
+    buckets = get(
+        s3, BLOCKS + TRANSPORT + OWNER + ["name", "s3_bucket", "part_of"], "s3", "ListBuckets"
+    )
     for b in (buckets or {}).get("Buckets", []) if isinstance(buckets, dict) else []:
         name = b["Name"]
         bkey = f"aws:s3_bucket:{name}"
@@ -631,6 +633,7 @@ def read_account(
             say(s3, bkey, "Datastore", "aws_s3_bucket", pred, value, is_item)
 
         bucket("name", name)
+        bucket("s3_bucket", name)  # as a declaration names it (aws-bucket-by-name)
         bucket("part_of", key, is_item=True)
         block = get(s3, BLOCKS, "s3", "GetPublicAccessBlock", bkey, Bucket=name)
         if block is not None:

@@ -469,11 +469,11 @@ class Printed:
 
 
 def gh_call(method: str, path: str, body: dict | None = None) -> dict:
+    args = ["gh", "api", "-X", method, path]
+    if body is not None:
+        args += ["--input", "-"]
     p = subprocess.run(
-        ["gh", "api", "-X", method, path, "--input", "-"],
-        input=json.dumps(body or {}),
-        capture_output=True,
-        text=True,
+        args, input=json.dumps(body) if body is not None else None, capture_output=True, text=True
     )
     if p.returncode != 0:
         raise RuntimeError(f"gh api {method} {path}: {p.stderr.strip()[:300]}")

@@ -19,6 +19,7 @@ import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from nomos import declarations
 from nomos.collect import NotSignedIn, http, lit
 from nomos.store import Assertion, RunStats, Store
 
@@ -47,6 +48,11 @@ WORKFLOW = ["name", "path", "state", "part_of"]
 WORKFLOW_TEXT = ["uses", "declares_permissions", "on_pull_request_target"]
 
 PAGE = 100  # GitHub's largest page
+# What a repository declares (declarations.py): its Terraform files, and the
+# resources in them. A repository with more files than this is read in part
+# and its declarations are uncovered.
+DECLARES = ["declares"]
+TERRAFORM_FILES = 200
 
 _USES = re.compile(r"^\s*(?:-\s*)?uses:\s*['\"]?([^'\"\s#]+)", re.M)
 
@@ -259,6 +265,39 @@ def read_repository(fetch: Fetch, owner: str, name: str) -> Reading:
                     flow("uses", used)
                 flow("declares_permissions", bool(re.search(r"^permissions:", text, re.M)))
                 flow("on_pull_request_target", "pull_request_target" in text)
+
+    # Terraform files on the default branch, and what each declares. A
+    # resource is said as the source it describes names it (an S3 bucket
+    # by `s3_bucket`), so identity rules join it to that source's record.
+    status, tree = get(f"{base}/git/trees/{branch}?recursive=1", DECLARES)
+    if status == 200:
+        files = sorted(
+            e["path"]
+            for e in tree.get("tree", [])
+            if e.get("type") == "blob" and e.get("path", "").endswith(".tf")
+        )
+        if tree.get("truncated") or len(files) > TERRAFORM_FILES:
+            out.uncovered.update(DECLARES)
+            out.refused.append(f"{base}/git/trees/{branch} (too many files to read whole)")
+            files = files[:TERRAFORM_FILES]
+        for path in files:
+            status, body = get(f"{base}/contents/{path}?ref={branch}", DECLARES)
+            if status != 200:
+                continue
+            text = base64.b64decode(body.get("content", "")).decode("utf-8", "replace")
+            dkey = f"github:declaration:{full}:{path}"
+
+            def decl(pred, value, is_item=False, dkey=dkey):
+                say(dkey, "Artifact", "terraform_file", pred, value, is_item)
+
+            decl("path", path)
+            decl("repository", full)
+            decl("part_of", key, is_item=True)
+            for typ, name in declarations.declared(text):
+                if typ == "aws_s3_bucket":
+                    rkey = f"aws:s3_bucket:{name}"
+                    say(rkey, "Datastore", "aws_s3_bucket", "s3_bucket", name)
+                    decl("declares", rkey, is_item=True)
     return out
 
 

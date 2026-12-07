@@ -3710,7 +3710,7 @@ Short of the design, and known to be:
   person commits in the web view, which does not exist yet.
 - **Only the live item is changed.** Where the graph says the bucket is
   declared, the plan says so, but no pull request is opened against the
-  declaration (9.2).
+  declaration (9.2). Built in §90.
 - **No dry run.** S3 offers none for this call; the fresh read is the
   nearest thing.
 - **Limits are a ceiling per run only.** There is no rate over time, and
@@ -5672,3 +5672,76 @@ Short of the design, and known to be:
 - **Answers still come back only through Nomos** (tools, web view, command
   line), not from the channel.
 - **Nothing runs it on a schedule**, as for routing.
+
+## 90. Fixing at the source: pull requests against declarations, 2026-12-07
+
+DESIGN 9.2's first preference: where an item is built from a declaration,
+change the declaration and let delivery apply it, since a live change is
+undone by the next delivery. Until now nothing read a declaration, so the
+graph never said `declares`, and the actuator changed only the live item.
+
+**Reading declarations** (`nomos/declarations.py`). Terraform first. The
+GitHub collector now lists the default branch's tree and reads each `.tf`
+file (up to 200; past that, or with a truncated tree, `declares` is
+uncovered for the repository). For each file it states an `Artifact` of
+type `terraform_file` with its `path` and `repository`, `part_of` the
+repository, and `declares` each resource it can name. It is not a
+Terraform parser: it finds top-level `resource` blocks by matching braces
+outside strings and comments, and reads an attribute only where it is a
+plain string. A bucket named through a variable or an interpolation is
+not claimed. So far it reads `aws_s3_bucket`.
+
+**Joining the two.** A declared resource is said as the source it
+describes names it: an S3 bucket by `s3_bucket`, which the AWS collector
+now states too, and a new identity rule (`aws-bucket-by-name`) joins the
+two records. Bucket names are global, so the name is enough. In the view,
+the file `declares` the bucket that AWS reads.
+
+**The change, made to the text.** An action may carry `declared_fix`: a
+pure function from the file's text and the action's parameters to the new
+text. It is given the text read fresh from the repository, never a copy in
+Nomos, and its parameters come from facts, as for the live change.
+`aws.s3.block_public_access`'s sets the four flags in the bucket's
+`aws_s3_bucket_public_access_block`, or adds one after the bucket. It
+returns the text unchanged where the declaration already says so, and
+nothing where the file does not declare the bucket.
+
+**Asking for it.** `plan_remediation` shows `source_first`: the files that
+declare the item, and whether a pull request would be opened.
+`request_remediation` makes the remediation of a declared item a change to
+the declaration (`via: declaration`). `live: true` changes the live item
+instead, and must say why, as TOOLS 3.4 has it. The item's owner approves
+it as any other. A declared item is never automatic (§88).
+
+**Applying it.** The actuator acts as a GitHub identity (`--github`, as the
+signed-in `gh` user) for these, never as the action's cloud identity. It
+raises the change record first, as for any change, then reads the file on
+the default branch and makes a branch `nomos/remediation-<n>`, commits the
+new text, and opens a pull request. The step records it. The repository's
+own review and checks then decide whether it merges. A declaration that
+already says so is not changed: the remediation fails, saying the live
+item differs, so delivery has not applied it. That is for a person.
+
+A live change to a declared item raises the pull request alongside, so the
+next delivery does not undo it (9.2's second preference). The pull request
+failing does not fail the live change; either way the step says so.
+
+**Done, or not.** As for every remediation, it is done when a collector
+sees the item conform, here within the action's
+`declaration_verify_within` (seven days, for review and delivery). If
+not, the actuator looks at the pull request. Still open, it is closed and
+its branch deleted: undone. Merged, Nomos cannot take it back, and the
+remediation fails saying delivery may not have applied it.
+
+Short of the design, and known to be:
+
+- **Terraform only, and only S3 buckets** named by a plain string. Modules,
+  `for_each`, and other kinds of declaration (CloudFormation, Kubernetes
+  manifests, Helm) are not read.
+- **The first file that declares the item** is changed. Two files declaring
+  one bucket is a fault in the repository that Nomos does not yet report.
+- **The pull request's author is whoever `gh` is signed in as.** A GitHub
+  App of Nomos's own (§14, item 7) would give it an identity of its own
+  and least privilege.
+- **No check of the change's plan.** Whether `terraform plan` shows only
+  the intended change is left to the repository's own checks.

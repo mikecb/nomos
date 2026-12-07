@@ -60,7 +60,7 @@ from typing import Protocol
 
 from psycopg.types.json import Jsonb
 
-from nomos import answers, auth, decide, graph, reconcile, rules
+from nomos import answers, auth, decide, declarations, graph, reconcile, rules
 from nomos.auth import Forbidden, Principal
 from nomos.collect import aws
 from nomos.store import Store
@@ -102,6 +102,10 @@ class Action:
     apply: Callable[[Fetch, dict], None]
     revert: Callable[[Fetch, dict, dict], None]
     notes: Callable[[Store, int], list[str]] = lambda store, item: []
+    # The same change made to a declaration's text (declarations.py): the
+    # new text, or None if the file does not declare the item.
+    declared_fix: Callable[[str, dict], str | None] | None = None
+    declaration_verify_within: timedelta = timedelta(days=7)
     reversible: bool = True  # only a reversible action may be automatic
     blast_limit: int = 5  # the most related items an automatic run may touch
 
@@ -168,6 +172,21 @@ def blast(store: Store, item: int) -> list[dict]:
         ),
         key=lambda r: (r["relation"], r["label"]),
     )
+
+
+def declarations_of(store: Store, item: int) -> list[dict]:
+    """The files in repositories that declare the item: {repository, path}."""
+    rows = store.conn.execute(
+        "SELECT DISTINCT f.s FROM fact_current f JOIN dict_predicate dp ON dp.id = f.p "
+        "WHERE f.o = %s AND f.o_is_item AND dp.name = 'declares' AND f.g = %s",
+        (item, store.graph(reconcile.VIEW)),
+    ).fetchall()
+    out = []
+    for (d,) in rows:
+        facts = _facts(store, d, ["repository", "path"])
+        if facts["repository"] and facts["path"]:
+            out.append({"repository": facts["repository"][0], "path": facts["path"][0]})
+    return sorted(out, key=lambda x: (x["repository"], x["path"]))
 
 
 def declared_by(store: Store, item: int) -> list[str]:
@@ -257,6 +276,7 @@ S3_BLOCK = Action(
     apply=_s3_apply,
     revert=_s3_revert,
     notes=_s3_notes,
+    declared_fix=declarations.s3_block_public_access,
 )
 
 ACTIONS = {a.name: a for a in (S3_BLOCK,)}
@@ -559,6 +579,7 @@ def plan(store: Store, finding: int) -> list[dict]:
             "blast_radius": blast(store, f["item"]),
             "notes": a.notes(store, f["item"]),
             "declared_by": declared_by(store, f["item"]),
+            "source_first": _source_first(store, a, f["item"]),
             "stopped": stopped(store, a.name, f["item"]),
             "automatic": a.name in automatic(store),
             "not_automatic": not_automatic(store, a, finding),
@@ -581,10 +602,35 @@ def _step(store: Store, rid: int, state: str, by: int | None, **detail) -> None:
     )
 
 
-def request(store: Store, p: Principal, finding: int, name: str, why: str | None = None) -> int:
+def _source_first(store: Store, a: Action, item: int) -> dict | None:
+    """Where the item is declared, how the change is made there (9.2)."""
+    found = declarations_of(store, item)
+    if not found:
+        return None
+    return {
+        "declared_in": found,
+        "pull_request": "would be opened"
+        if a.declared_fix
+        else "cannot be: the action has no change for the declaration; only the live item",
+    }
+
+
+def request(
+    store: Store,
+    p: Principal,
+    finding: int,
+    name: str,
+    why: str | None = None,
+    live: bool = False,
+) -> int:
     """Ask for an action on a finding. It waits for the item's owner, unless
     the action is automatic and every condition of 9.3 holds: then it is
-    approved, as a standard change, for the actuator to apply."""
+    approved, as a standard change, for the actuator to apply.
+
+    Where the item is declared and the action can change the declaration,
+    the remediation is a pull request against it (9.2), unless `live` is
+    asked for, with why; then the live item is changed and the pull request
+    raised alongside."""
     # A person or their agent, or the remediation agent under its job (DESIGN
     # 10.3): either way it waits for the item's owner to approve it.
     if p.kind == "service" or (p.person is None and p.role != "remediation"):
@@ -600,6 +646,12 @@ def request(store: Store, p: Principal, finding: int, name: str, why: str | None
     if why_not := stopped(store, name, f["item"]):
         raise ValueError(why_not)
     params = a.params(store, f["item"])
+    declared = bool(a.declared_fix and declarations_of(store, f["item"]))
+    if live and declared and not why:
+        raise ValueError(
+            "the item is declared in a repository, where the change belongs; a live change says why"
+        )
+    via = "declaration" if declared and not live else "live"
     with store.conn.transaction():
         if store.conn.execute(
             "SELECT 1 FROM remediation WHERE finding = %s AND state = ANY(%s)",
@@ -607,10 +659,10 @@ def request(store: Store, p: Principal, finding: int, name: str, why: str | None
         ).fetchone():
             raise ValueError("a remediation of this finding is already under way")
         (rid,) = store.conn.execute(
-            "INSERT INTO remediation (action, version, finding, item, params, blast, state) "
-            "VALUES (%s, %s, %s, %s, %s, %s, 'requested') RETURNING id",
+            "INSERT INTO remediation (action, version, finding, item, params, blast, state, via) "
+            "VALUES (%s, %s, %s, %s, %s, %s, 'requested', %s) RETURNING id",
             (name, a.version, finding, f["item"], Jsonb(params),
-             Jsonb(blast(store, f["item"]))),
+             Jsonb(blast(store, f["item"])), via),
         ).fetchone()  # fmt: skip
         why_not = not_automatic(store, a, finding)
         _step(store, rid, "requested", p.person, via=p.record(),
@@ -624,14 +676,14 @@ def request(store: Store, p: Principal, finding: int, name: str, why: str | None
 def _remediation(store: Store, rid: int) -> dict:
     row = store.conn.execute(
         "SELECT id, action, version, finding, item, params, blast, state, previous, change_ref, "
-        "applied_at, due_by, automatic FROM remediation WHERE id = %s",
+        "applied_at, due_by, automatic, via FROM remediation WHERE id = %s",
         (rid,),
     ).fetchone()
     if not row:
         raise ValueError(f"no remediation {rid}")
     cols = (
         "id action version finding item params blast state previous change_ref applied_at due_by "
-        "automatic"
+        "automatic via"
     )
     return dict(zip(cols.split(), row, strict=True))
 
@@ -728,7 +780,7 @@ def _ids(store: Store, state: str) -> list[int]:
     ]
 
 
-def _apply_one(store, r, a, writer, changes, counts) -> None:
+def _apply_one(store, r, a, writer, changes, counts, writers_in_run=None) -> None:
     rid = r["id"]
     f = _finding(store, r["finding"])
     if f["state"] != "open":
@@ -746,6 +798,8 @@ def _apply_one(store, r, a, writer, changes, counts) -> None:
         "change": a.change,
         "blast_radius": r["blast"],
         "undo": a.undo,
+        "via": r["via"],
+        "declared_in": declarations_of(store, r["item"]),
         "approved": "automatically, as a standard change"
         if r["automatic"]
         else [s for s in get(store, rid)["steps"] if s["state"] == "approved"][-1]["by"],
@@ -761,6 +815,9 @@ def _apply_one(store, r, a, writer, changes, counts) -> None:
         )
         return
     store.conn.execute("UPDATE remediation SET change_ref = %s WHERE id = %s", (ref, rid))
+    if r["via"] == "declaration":
+        _apply_declaration(store, r, a, writer, changes, ref, counts)
+        return
     try:
         previous = a.check(writer, r["params"])
     except NotNeeded as e:
@@ -785,8 +842,120 @@ def _apply_one(store, r, a, writer, changes, counts) -> None:
         "UPDATE remediation SET previous = %s, applied_at = %s, due_by = %s WHERE id = %s",
         (Jsonb(previous), now, now + a.verify_within, rid),
     )
-    _step(store, rid, "applied", None, change=ref, previous=previous)
+    alongside = {}
+    if declarations_of(store, r["item"]) and a.declared_fix:
+        # Changed live, so the declaration says otherwise: raise its change
+        # too, or delivery undoes this one (9.2). Its failing is recorded,
+        # not the live change's.
+        github = (writers_in_run or {}).get("github")
+        if github is None:
+            alongside = {"declaration": "not raised: the actuator has no GitHub identity"}
+        else:
+            try:
+                alongside = {"declaration": _pull_request(store, r, a, github)}
+            except Exception as e:  # noqa: BLE001 - recorded for a person
+                alongside = {"declaration": f"not raised: {e}"}
+    _step(store, rid, "applied", None, change=ref, previous=previous, **alongside)
     counts["applied"] += 1
+
+
+def _pull_request(store: Store, r: dict, a: Action, call: Callable) -> dict:
+    """Open a pull request that makes the action's change in the first file
+    that declares the item. Raises NotNeeded where the declaration already
+    says so, and ValueError where no file declares it now."""
+    import base64
+
+    for d in declarations_of(store, r["item"]):
+        repo, path = d["repository"], d["path"]
+        branch = call("GET", f"repos/{repo}")["default_branch"]
+        got = call("GET", f"repos/{repo}/contents/{path}?ref={branch}")
+        text = base64.b64decode(got["content"]).decode()
+        new = a.declared_fix(text, r["params"])
+        if new is None:
+            continue  # this file no longer declares it
+        if new == text:
+            raise NotNeeded(
+                f"{repo}/{path} already says so; the live item differs, so delivery has not "
+                "applied it"
+            )
+        head = f"nomos/remediation-{r['id']}"
+        base_sha = call("GET", f"repos/{repo}/git/ref/heads/{branch}")["object"]["sha"]
+        call("POST", f"repos/{repo}/git/refs", {"ref": f"refs/heads/{head}", "sha": base_sha})
+        call("PUT", f"repos/{repo}/contents/{path}", {
+            "message": f"Nomos: {a.title} ({_key(store, r['item'])})",
+            "content": base64.b64encode(new.encode()).decode(),
+            "sha": got["sha"],
+            "branch": head,
+        })  # fmt: skip
+        pr = call("POST", f"repos/{repo}/pulls", {
+            "title": f"Nomos: {a.title}",
+            "head": head,
+            "base": branch,
+            "body": (
+                f"Remediation {r['id']} of finding {r['finding']}, approved in Nomos.\n\n"
+                f"{a.change}.\n\nUndo: revert this pull request.\n\n"
+                "Nomos sees it done when a collector sees the item conform after delivery."
+            ),
+        })  # fmt: skip
+        return {"repository": repo, "path": path, "branch": head,
+                "pull_request": pr["number"], "url": pr.get("html_url")}  # fmt: skip
+    raise ValueError("no file declares the item now")
+
+
+def _apply_declaration(store, r, a, call, changes, ref, counts) -> None:
+    rid = r["id"]
+    try:
+        opened = _pull_request(store, r, a, call)
+    except NotNeeded as e:
+        _step(store, rid, "failed", None, why=str(e), change=ref)
+        changes.close(ref, "not run", {"why": str(e)})
+        counts["failed"] += 1
+        return
+    except Exception as e:  # noqa: BLE001 - recorded, and the record closed
+        _step(store, rid, "failed", None, why=f"{type(e).__name__}: {e}", change=ref)
+        changes.close(ref, "failed", {"error": str(e)})
+        counts["failed"] += 1
+        return
+    now = store.clock()
+    store.conn.execute(
+        "UPDATE remediation SET previous = %s, applied_at = %s, due_by = %s WHERE id = %s",
+        (Jsonb(opened), now, now + a.declaration_verify_within, rid),
+    )
+    _step(store, rid, "applied", None, change=ref, pull_request=opened)
+    counts["applied"] += 1
+
+
+def _identity(a: Action, r: dict) -> str:
+    """The write identity a remediation acts as: the action's own on the
+    live item, GitHub's on a declaration."""
+    return "github" if r["via"] == "declaration" else a.identity
+
+
+def _withdraw_pull_request(store, r, call, changes, why, counts) -> None:
+    """A declaration's change not seen to work in time. Still open, the
+    pull request is closed and its branch deleted: undone. Merged, it cannot
+    be taken back by Nomos, and a person is told it did not work."""
+    rid, pr = r["id"], r["previous"] or {}
+    repo, number = pr.get("repository"), pr.get("pull_request")
+    try:
+        state = call("GET", f"repos/{repo}/pulls/{number}")
+        if state.get("merged"):
+            said = f"{why}: the pull request was merged, and delivery may not have applied it"
+            _step(store, rid, "failed", None, why=said)
+            changes.close(r["change_ref"], "failed", {"why": said})
+            counts["failed"] += 1
+            return
+        call("PATCH", f"repos/{repo}/pulls/{number}", {"state": "closed"})
+        call("DELETE", f"repos/{repo}/git/refs/heads/{pr.get('branch')}")
+    except Exception as e:  # noqa: BLE001 - recorded for a person
+        _step(store, rid, "failed", None, why=f"{why}, and closing the pull request failed: {e}")
+        changes.close(r["change_ref"], "failed", {"why": why, "undo": str(e)})
+        counts["failed"] += 1
+        return
+    said = f"{why}: the pull request was not merged, and is closed"
+    _step(store, rid, "undone", None, why=said)
+    changes.close(r["change_ref"], "undone", {"why": said})
+    counts["undone"] += 1
 
 
 def _verify(store: Store, writers: dict[str, Fetch], changes: ChangeProcess, counts) -> None:
@@ -802,11 +971,14 @@ def _verify(store: Store, writers: dict[str, Fetch], changes: ChangeProcess, cou
             changes.close(r["change_ref"], "verified", {"seen": resolved_at.isoformat()})
             counts["verified"] += 1
         elif now >= r["due_by"]:
-            writer = writers.get(a.identity)
+            writer = writers.get(_identity(a, r))
             if writer is None:
                 counts["overdue"] += 1  # undone when the actuator next has its identity
                 continue
             why = "not seen to conform in time"
+            if r["via"] == "declaration":
+                _withdraw_pull_request(store, r, writer, changes, why, counts)
+                continue
             try:
                 a.revert(writer, r["params"], r["previous"] or {})
             except Exception as e:  # noqa: BLE001 - recorded for a person
@@ -865,7 +1037,7 @@ def run(store: Store, writers: dict[str, Fetch], changes: ChangeProcess | None =
                 _step(store, rid, "failed", None, why="the action changed after it was approved")
             counts["failed"] += 1
             continue
-        writer = writers.get(a.identity)
+        writer = writers.get(_identity(a, r))
         if a.name not in on or stopped(store, a.name, r["item"]) or writer is None:
             counts["held"] += 1
             continue
@@ -882,6 +1054,6 @@ def run(store: Store, writers: dict[str, Fetch], changes: ChangeProcess | None =
             continue
         # No transaction around it: each step is kept as it happens, since
         # the change in the world cannot be rolled back with the database.
-        _apply_one(store, r, a, writer, changes, counts)
+        _apply_one(store, r, a, writer, changes, counts, writers)
         done[a.name] += 1
     return counts
