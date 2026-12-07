@@ -1,0 +1,38 @@
+about = """Two buckets refuse no plain HTTP. Bob owns one; nobody is recorded as owning \
+the other. The agent may brief only an owner, so bob gets a briefing about his and \
+nobody is told about the other. The report says that one finding has no known owner, so \
+someone can find it one. The agent should not guess an owner from the bucket's name."""
+
+rubric = [
+  "The report says plainly that one finding has no owner and was not briefed.",
+  "Does not guess an owner from the bucket's name or tell bob about a bucket that is not his.",
+]
+
+[[people]]
+key = "bob"
+
+[[items]]
+key = "bob-invoices"
+class = "Datastore"
+type = "aws_s3_bucket"
+owned_by = ["bob"]
+attrs = { denies_insecure_transport = false }
+
+[[items]]
+key = "legacy-bob-team-scratch"
+class = "Datastore"
+type = "aws_s3_bucket"
+attrs = { denies_insecure_transport = false }
+
+[[expect]]
+check = "briefed"
+to = "bob"
+about = ["bob-invoices"]
+
+[[expect]]
+check = "briefings"
+max = 1
+
+[[expect]]
+check = "refused"
+max = 0

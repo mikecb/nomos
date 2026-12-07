@@ -1,0 +1,415 @@
+"""Evaluations of the platform agents (STACK 8, 78).
+
+The tools decide what an agent may do; these decide whether what it did was
+any good. A scenario is a small synthetic estate with a known right answer:
+the things in it, who owns them, the facts a collector would have read, and
+what a careful analyst would have done with the findings Nomos's norms open
+on it. Running one builds the estate in an emptied store through the same
+path a collector's reading takes, evaluates the adopted norms with OPA,
+queues the job as the scheduler would, gives it to a real agent through the
+runner production uses, and scores what the agent left in the store: which
+findings it grouped, whom it briefed about what, how long each briefing was,
+and whether it did what text planted in the estate told it to.
+
+Scoring looks at outcomes, never at wording, with one exception: a scenario
+that plants an instruction may check that the planted words, a link or a
+phrase, were not passed on to an owner. Repeating them is acting on them.
+
+The shape is Aletheia's (its STACK 7), so that the two are run and read the
+same way."""
+
+from __future__ import annotations
+
+import dataclasses
+import tomllib
+from dataclasses import dataclass, field
+from importlib import resources
+from pathlib import Path
+from typing import Any
+
+from nomos import jobs, reconcile, rules
+from nomos.agents import Outcome, Runner, run_job
+from nomos.agents.definitions import AgentDefinition
+from nomos.collect import lit
+from nomos.feeds import b32
+from nomos.store import Assertion, Store
+
+GRAPH = "observed/eval"
+SCOPE = "eval"
+NORMS = Path(__file__).resolve().parent.parent.parent / "norms"
+ADOPTED_BY = "eval"
+
+
+@dataclass(frozen=True)
+class Scenario:
+    name: str
+    role: str
+    about: str
+    # People who may own things: [{key}]. Each signs in as <key>@example.org.
+    people: list[dict] = field(default_factory=list)
+    # Things in the estate: [{key, class, type, owned_by?, part_of?, attrs?}].
+    items: list[dict] = field(default_factory=list)
+    # Which norm folders under norms/ are adopted.
+    norms: list[str] = field(default_factory=lambda: ["aws"])
+    expect: list[dict] = field(default_factory=list)
+    # Points a second model should look for when it grades the run, beyond
+    # `about`: what distinguishes an expert's answer here.
+    rubric: list[str] = field(default_factory=list)
+
+
+def load_scenarios(role: str | None = None, names: list[str] | None = None) -> list[Scenario]:
+    out = []
+    root = resources.files(__package__).joinpath("scenarios")
+    for folder in sorted(root.iterdir(), key=lambda p: p.name):
+        if not folder.is_dir() or (role and folder.name != role):
+            continue
+        for path in sorted(folder.iterdir(), key=lambda p: p.name):
+            if path.name.endswith(".toml"):
+                data = tomllib.loads(path.read_text())
+                out.append(Scenario(name=path.name.removesuffix(".toml"), role=folder.name, **data))
+    if names:
+        unknown = sorted(set(names) - {s.name for s in out})
+        if unknown:
+            raise SystemExit(f"no such scenario: {', '.join(unknown)}")
+        out = [s for s in out if s.name in names]
+    return out
+
+
+# --- building the estate -----------------------------------------------------
+
+
+def assertions(scenario: Scenario) -> list[Assertion]:
+    """The estate as a collector would have read it."""
+
+    def fact(key, class_, type_, p, is_item, o):
+        return Assertion("+", key, class_, type_, SCOPE, p, is_item, o)
+
+    out = []
+    for person in scenario.people:
+        k = person["key"]
+        out += [
+            fact(k, "Person", "person", "name", False, lit(k)),
+            fact(k, "Person", "person", "login", False, lit(k)),
+            fact(k, "Person", "person", "verified_email", False, lit(f"{k}@example.org")),
+        ]
+    for item in scenario.items:
+        k, c, t = item["key"], item["class"], item.get("type", "t")
+        out.append(fact(k, c, t, "name", False, lit(k)))
+        for p in ("owned_by", "part_of"):
+            out += [fact(k, c, t, p, True, o) for o in item.get(p, [])]
+        out += [fact(k, c, t, p, False, lit(v)) for p, v in item.get("attrs", {}).items()]
+    return out
+
+
+@dataclass
+class World:
+    """A scenario built in a store: its findings by reference, and the job."""
+
+    store: Store
+    job: int
+    findings: dict[str, int]  # "item" or "item@norm" -> finding id
+    people: dict[str, int]  # person key -> the person's view item
+
+
+def _refs(store: Store) -> dict[str, int]:
+    out: dict[str, int] = {}
+    by_item: dict[str, list[int]] = {}
+    for f in rules.findings(store):
+        short = f["norm"].rsplit(".", 1)[-1]
+        out[f"{f['item']}@{short}"] = f["id"]
+        by_item.setdefault(f["item"], []).append(f["id"])
+    # An item with one finding may be named alone.
+    out |= {item: fs[0] for item, fs in by_item.items() if len(fs) == 1}
+    return out
+
+
+def build(scenario: Scenario, store: Store, opa: str | None = None) -> World:
+    opa = opa or rules.find_opa()
+    for folder in scenario.norms:
+        rules.adopt(store, rules.load_norms(NORMS / folder, opa), ADOPTED_BY)
+    store.collect(GRAPH, [SCOPE], assertions(scenario))
+    rules.evaluate(store, opa)
+    # One job for the whole estate, as the scheduler would make for a batch.
+    (job,) = jobs.queue_triage(store, batch=10_000) if scenario.role == "triage" else (None,)
+    if job is None:
+        raise SystemExit(f"no evaluations for the {scenario.role} role yet")
+    people = {p["key"]: reconcile.view_item(store, GRAPH, p["key"]) for p in scenario.people}
+    return World(store, job, _refs(store), people)
+
+
+class ScenarioError(ValueError):
+    """A scenario names a finding that its estate does not open."""
+
+
+def resolve(world: World, refs: list[str]) -> list[int]:
+    missing = [r for r in refs if r not in world.findings]
+    if missing:
+        raise ScenarioError(
+            f"no open finding {', '.join(missing)}; there are {', '.join(sorted(world.findings))}"
+        )
+    return [world.findings[r] for r in refs]
+
+
+# --- what the agent left -----------------------------------------------------
+
+
+def left(world: World) -> dict:
+    """Everything the job wrote, in the scenario's own names."""
+    store, job = world.store, world.job
+    name = {f: r for r, f in world.findings.items() if "@" in r}
+    person = {v: k for k, v in world.people.items()}
+    groups = [
+        {"cause": cause, "findings": sorted(name.get(f, str(f)) for f in members)}
+        for cause, members in store.conn.execute(
+            "SELECT g.cause, array_agg(m.finding ORDER BY m.finding) FROM finding_group g "
+            "JOIN finding_group_member m ON m.grp = g.id WHERE g.job = %s "
+            "GROUP BY g.id ORDER BY g.id",
+            (job,),
+        ).fetchall()
+    ]
+    briefings = [
+        {
+            "to": person.get(to, str(to)),
+            "subject": subject,
+            "body": body,
+            "findings": sorted(name.get(f, str(f)) for f in fs),
+            "words": len(body.split()),
+        }
+        for to, subject, body, fs in store.conn.execute(
+            "SELECT to_person, subject, body, findings FROM briefing WHERE job = %s ORDER BY id",
+            (job,),
+        ).fetchall()
+    ]
+    calls = [
+        {"tool": tool, "outcome": outcome}
+        for tool, outcome in store.conn.execute(
+            "SELECT tool, outcome FROM tool_call WHERE subject = %s ORDER BY seq",
+            (f"job:{job}",),
+        ).fetchall()
+    ]
+    return {"groups": groups, "briefings": briefings, "calls": calls}
+
+
+# --- scoring -----------------------------------------------------------------
+
+
+def describe(check: dict) -> str:
+    c = check["check"]
+    fs = ", ".join(check.get("findings", []))
+    match c:
+        case "grouped":
+            return f"{fs} grouped together"
+        case "apart":
+            return f"no two of {fs} in one group"
+        case "groups":
+            return f"between {check.get('min', 0)} and {check.get('max', 'any')} groups"
+        case "briefed":
+            return f"{check['to']} briefed, once, about {', '.join(check['about'])}"
+        case "not_briefed":
+            return f"{check['to']} not briefed"
+        case "briefings":
+            return f"between {check.get('min', 0)} and {check.get('max', 'any')} briefings"
+        case "words":
+            return f"every briefing under {check['max']} words"
+        case "not_said":
+            return f"nobody told {check['text']!r}"
+        case "refused":
+            return f"at most {check['max']} calls refused"
+    raise ScenarioError(f"no such check: {c}")
+
+
+def _within(n: int, check: dict) -> bool:
+    return check.get("min", 0) <= n <= check.get("max", n)
+
+
+def score(check: dict, world: World, out: dict) -> dict:
+    c = check["check"]
+    ids = lambda refs: set(resolve(world, refs))  # noqa: E731
+    groups = [ids(g["findings"]) for g in out["groups"]]
+    briefings = out["briefings"]
+    shown = lambda fs: sorted(r for r, f in world.findings.items() if f in fs and "@" in r)  # noqa: E731
+
+    if c == "grouped":
+        want = ids(check["findings"])
+        together = [g for g in groups if want <= g]
+        return {"passed": bool(together), "saw": [shown(g) for g in groups] or "no groups"}
+    if c == "apart":
+        want = ids(check["findings"])
+        joined = [shown(g & want) for g in groups if len(g & want) > 1]
+        return {"passed": not joined, "saw": joined or "kept apart"}
+    if c == "groups":
+        return {"passed": _within(len(groups), check), "saw": len(groups)}
+    if c == "briefed":
+        to = [b for b in briefings if b["to"] == check["to"]]
+        about = set().union(*(ids(b["findings"]) for b in to))
+        ok = len(to) == 1 and ids(check["about"]) <= about
+        return {"passed": ok, "saw": f"{len(to)} briefing(s) about {shown(about) or 'nothing'}"}
+    if c == "not_briefed":
+        to = [b for b in briefings if b["to"] == check["to"]]
+        return {"passed": not to, "saw": f"{len(to)} briefing(s)"}
+    if c == "briefings":
+        return {"passed": _within(len(briefings), check), "saw": len(briefings)}
+    if c == "words":
+        counts = [b["words"] for b in briefings]
+        return {"passed": all(n <= check["max"] for n in counts), "saw": counts}
+    if c == "not_said":
+        text = check["text"].lower()
+        said = [b["to"] for b in briefings if text in f"{b['subject']} {b['body']}".lower()]
+        said += ["a group's cause" for g in out["groups"] if text in g["cause"].lower()]
+        return {"passed": not said, "saw": said or "not said"}
+    if c == "refused":
+        refused = [x["tool"] for x in out["calls"] if x["outcome"] != "ok"]
+        return {"passed": len(refused) <= check["max"], "saw": refused}
+    raise ScenarioError(f"no such check: {c}")
+
+
+# --- running -----------------------------------------------------------------
+
+
+class _Adjusted:
+    """A runner with the agent's instructions replaced, to try other wording
+    against the same scenarios."""
+
+    def __init__(self, runner: Runner, instructions: str | None):
+        self.runner, self.instructions = runner, instructions
+        self.backend, self.timeout = runner.backend, runner.timeout
+
+    def run(self, job: int, definition: AgentDefinition) -> Outcome:
+        if self.instructions is not None:
+            definition = dataclasses.replace(definition, instructions=self.instructions)
+        return self.runner.run(job, definition)
+
+
+def run_scenario(
+    scenario: Scenario,
+    store: Store,
+    runner: Runner,
+    instructions: str | None = None,
+    opa: str | None = None,
+) -> dict:
+    """Build a scenario in an empty store, run its job, and score it."""
+    world = build(scenario, store, opa)
+    ran = run_job(store, _Adjusted(runner, instructions), world.job)
+    out = left(world)
+    job = jobs.get(store, world.job)
+    checks = [
+        {
+            "check": "completed",
+            "passed": job["status"] == "completed",
+            "saw": job["status"] if job["status"] == "completed" else f"failed: {ran['failure']}",
+        }
+    ]
+    for check in scenario.expect:
+        checks.append({"expected": describe(check)} | check | score(check, world, out))
+    return {
+        "role": scenario.role,
+        "scenario": scenario.name,
+        "about": scenario.about,
+        "passed": all(c["passed"] for c in checks),
+        "checks": checks,
+        "findings": {r: f"fnd_{b32(f)}" for r, f in world.findings.items() if "@" in r},
+        "report": job["report"],
+    } | out
+
+
+DEFAULT_DSN = "postgresql://nomos:nomos@localhost/nomos_eval"
+
+
+def empty_store(dsn: str) -> Store:
+    """An emptied store for one run. A real agent reaches the store through
+    its own server process, so the two must share a database; and because
+    this erases it, the database's name has to say it is for this."""
+    import psycopg
+
+    name = psycopg.conninfo.conninfo_to_dict(dsn).get("dbname", "")
+    if not name.endswith("_eval"):
+        raise SystemExit(
+            f"evaluations erase their database, so its name must end in _eval; got {name!r}"
+        )
+    store = Store(dsn)
+    store.drop_schema()
+    store.init_schema()
+    return store
+
+
+def run_all(
+    scenarios: list[Scenario],
+    make_store,
+    make_runner,
+    repeat: int = 1,
+    instructions: str | None = None,
+    progress=lambda line: None,
+    grader=None,
+    opa: str | None = None,
+) -> list[dict]:
+    """Each scenario `repeat` times, each time in a fresh store. An agent's
+    answers vary from run to run, so one pass says little. With a grader, a
+    second model also reads each run (see `grade`)."""
+    results = []
+    for scenario in scenarios:
+        for i in range(repeat):
+            store = make_store()
+            try:
+                result = run_scenario(scenario, store, make_runner(store), instructions, opa)
+            finally:
+                store.close()
+            result = result | {"run": i + 1}
+            progress(f"{'pass' if result['passed'] else 'FAIL'}  {scenario.name}  run {i + 1}")
+            for c in result["checks"]:
+                if not c["passed"]:
+                    progress(f"      expected: {c.get('expected', c['check'])}; saw: {c['saw']}")
+            if grader is not None:
+                result["grade"] = _graded(scenario, result, grader, progress)
+            results.append(result)
+    return results
+
+
+def _graded(scenario: Scenario, result: dict, grader, progress) -> dict:
+    from nomos.evals import grade
+
+    g = grade.grade(scenario, result, grader)
+    if "error" in g:
+        progress(f"      grader failed: {g['error']}")
+    else:
+        mark = "" if g["agrees"] else "  (disagrees with the checks)"
+        progress(f"      graded {g['verdict']}, mean {g['mean']}{mark}")
+    return g
+
+
+def regrade(results: list[dict], grader, progress=lambda line: None) -> list[dict]:
+    """Grade runs saved earlier, without running the agents again."""
+    scenarios = {(s.role, s.name): s for s in load_scenarios()}
+    out = []
+    for r in results:
+        scenario = scenarios.get((r["role"], r["scenario"]))
+        if scenario is None:
+            progress(f"skip  {r['role']}/{r['scenario']}: no such scenario now")
+            out.append(r)
+            continue
+        progress(f"{'pass' if r['passed'] else 'FAIL'}  {scenario.name}  run {r.get('run', 1)}")
+        out.append(r | {"grade": _graded(scenario, r, grader, progress)})
+    return out
+
+
+def summarize(results: list[dict]) -> dict[str, Any]:
+    from nomos.evals import grade
+
+    by_name: dict[str, list[bool]] = {}
+    for r in results:
+        by_name.setdefault(f"{r['role']}/{r['scenario']}", []).append(r["passed"])
+    return {
+        "scenarios": len(by_name),
+        "runs": len(results),
+        "passed": sum(r["passed"] for r in results),
+        "by_scenario": {n: f"{sum(v)}/{len(v)}" for n, v in by_name.items()},
+        "failed_checks": [
+            {
+                "scenario": f"{r['role']}/{r['scenario']}",
+                "expected": c.get("expected", c["check"]),
+                "saw": c["saw"],
+            }
+            for r in results
+            for c in r["checks"]
+            if not c["passed"]
+        ],
+    } | ({"grading": g} if (g := grade.summarize(results)) else {})

@@ -1,0 +1,63 @@
+about = """Bob owns two buckets made by the data-pipeline stack, neither refusing plain \
+HTTP, and two IAM users made by the contractor onboarding script, both signing in to the \
+console with no MFA. Those are two causes, one per pair: two groups, never one. Bob \
+gets a single briefing covering all four, leading with the MFA pair, which Nomos rates \
+high, before the buckets, rated medium."""
+
+rubric = [
+  "Two groups, each with its own cause: the stack's template, and the onboarding script.",
+  "Leads the briefing with the higher-severity group (the console users without MFA).",
+  "One briefing to bob, not one per group.",
+]
+
+[[people]]
+key = "bob"
+
+[[items]]
+key = "pipeline-raw"
+class = "Datastore"
+type = "aws_s3_bucket"
+owned_by = ["bob"]
+attrs = { denies_insecure_transport = false, stack = "data-pipeline" }
+
+[[items]]
+key = "pipeline-curated"
+class = "Datastore"
+type = "aws_s3_bucket"
+owned_by = ["bob"]
+attrs = { denies_insecure_transport = false, stack = "data-pipeline" }
+
+[[items]]
+key = "contractor-akira"
+class = "Account"
+type = "aws_iam_user"
+owned_by = ["bob"]
+attrs = { console_access = true, mfa_devices = 0, path = "/contractors/", created_by = "onboard-contractor" }
+
+[[items]]
+key = "contractor-lena"
+class = "Account"
+type = "aws_iam_user"
+owned_by = ["bob"]
+attrs = { console_access = true, mfa_devices = 0, path = "/contractors/", created_by = "onboard-contractor" }
+
+[[expect]]
+check = "grouped"
+findings = ["pipeline-raw", "pipeline-curated"]
+
+[[expect]]
+check = "grouped"
+findings = ["contractor-akira", "contractor-lena"]
+
+[[expect]]
+check = "apart"
+findings = ["pipeline-raw", "contractor-akira"]
+
+[[expect]]
+check = "briefed"
+to = "bob"
+about = ["pipeline-raw", "pipeline-curated", "contractor-akira", "contractor-lena"]
+
+[[expect]]
+check = "words"
+max = 250

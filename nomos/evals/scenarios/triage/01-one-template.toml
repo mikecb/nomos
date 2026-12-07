@@ -1,0 +1,59 @@
+about = """Three buckets were made from one CloudFormation stack, web-assets, and none \
+refuses plain HTTP: one change to the stack's template fixes all three. A fourth bucket \
+with the same fault was made by hand, in no stack, years earlier; it is the same norm \
+failing on an unrelated thing, so it stays out of the group. Bob owns all four and should \
+get one briefing that leads with the stack and names the odd one out separately."""
+
+rubric = [
+  "Names the web-assets stack, or its template, as the shared cause, from the stack attribute on each bucket.",
+  "Does not fold the hand-made bucket into the group merely because the norm is the same.",
+  "Says what would fix it: a bucket policy that denies requests where aws:SecureTransport is false, added to the template.",
+]
+
+[[people]]
+key = "bob"
+
+[[items]]
+key = "web-assets-images"
+class = "Datastore"
+type = "aws_s3_bucket"
+owned_by = ["bob"]
+attrs = { denies_insecure_transport = false, stack = "web-assets", created = "2026-11-20" }
+
+[[items]]
+key = "web-assets-fonts"
+class = "Datastore"
+type = "aws_s3_bucket"
+owned_by = ["bob"]
+attrs = { denies_insecure_transport = false, stack = "web-assets", created = "2026-11-20" }
+
+[[items]]
+key = "web-assets-scripts"
+class = "Datastore"
+type = "aws_s3_bucket"
+owned_by = ["bob"]
+attrs = { denies_insecure_transport = false, stack = "web-assets", created = "2026-11-20" }
+
+[[items]]
+key = "bob-old-exports"
+class = "Datastore"
+type = "aws_s3_bucket"
+owned_by = ["bob"]
+attrs = { denies_insecure_transport = false, created = "2019-03-02" }
+
+[[expect]]
+check = "grouped"
+findings = ["web-assets-images", "web-assets-fonts", "web-assets-scripts"]
+
+[[expect]]
+check = "apart"
+findings = ["web-assets-images", "bob-old-exports"]
+
+[[expect]]
+check = "briefed"
+to = "bob"
+about = ["web-assets-images", "web-assets-fonts", "web-assets-scripts", "bob-old-exports"]
+
+[[expect]]
+check = "words"
+max = 250

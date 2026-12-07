@@ -261,6 +261,24 @@ def _main(argv: list[str] | None = None) -> int:
     ag.add_argument(
         "--max-cost", type=float, default=5.0, help="Managed Agents: USD one job may spend"
     )
+    ev = sub.add_parser("eval", help="run an agent against scenarios with known answers")
+    ev.add_argument("--role", help="only this role's scenarios")
+    ev.add_argument("--scenario", action="append", help="only this scenario (repeatable)")
+    ev.add_argument("--repeat", type=int, default=1, help="runs of each scenario")
+    ev.add_argument("--instructions", help="a file of instructions to try in the role's place")
+    ev.add_argument(
+        "--backend",
+        default="claude-code",
+        choices=["claude-code", "claude-api"],
+        help="who runs the model loop",
+    )
+    ev.add_argument("--model", help="the agent's model")
+    ev.add_argument("--timeout", type=float, default=900.0, help="seconds a run may take")
+    ev.add_argument("--grade", action="store_true", help="have a second model read each run")
+    ev.add_argument("--grader", default="claude-code", choices=["claude-code", "claude-api"])
+    ev.add_argument("--grader-model", help="the grader's model (default claude-sonnet-5-5)")
+    ev.add_argument("--regrade", help="grade the runs in this results.json again, not rerun")
+    ev.add_argument("--out", help="directory for the full results (default .nomos/evals/<time>)")
     mj = sub.add_parser("mcp-job", help="the tools over stdio, as one running job (for runners)")
     mj.add_argument("job")
     sv = sub.add_parser(
@@ -272,6 +290,9 @@ def _main(argv: list[str] | None = None) -> int:
     sv.add_argument("--port", type=int, default=8480)
     args = ap.parse_args(argv)
 
+    if args.cmd == "eval":
+        print(json.dumps(_eval(args), indent=2))
+        return 0
     dsn = os.environ.get("NOMOS_DATABASE_URL")
     if not dsn:
         print("NOMOS_DATABASE_URL is not set", file=sys.stderr)
@@ -983,6 +1004,59 @@ def _agents(store: Store, args) -> int:
         for done in agents.run_queued(store, runner, args.limit):
             print(json.dumps(done))
     return 0
+
+
+def _eval(args) -> dict:
+    """Evaluations run in their own database, NOMOS_EVAL_DATABASE_URL, which
+    each run empties; never the store Nomos runs on."""
+    from datetime import UTC, datetime
+    from pathlib import Path
+
+    from nomos import agents, evals
+    from nomos.agents import runners
+    from nomos.evals import grade
+
+    grader = None
+    if args.grade or args.regrade:
+        model = args.grader_model or grade.DEFAULT_GRADER_MODEL
+        grader = (
+            grade.ClaudeApiGrader(_anthropic(), model)
+            if args.grader == "claude-api"
+            else grade.ClaudeCodeGrader(model)
+        )
+    progress = lambda line: print(line, file=sys.stderr, flush=True)  # noqa: E731
+    if args.regrade:
+        source = Path(args.regrade)
+        results = evals.regrade(json.loads(source.read_text()), grader, progress)
+        out = Path(args.out) if args.out else source.parent
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "graded.json").write_text(json.dumps(results, indent=2, default=str))
+        return evals.summarize(results) | {"results": str(out / "graded.json")}
+    scenarios = evals.load_scenarios(args.role, args.scenario)
+    if not scenarios:
+        raise SystemExit("no scenarios")
+    instructions = Path(args.instructions).read_text() if args.instructions else None
+    dsn = os.environ.get("NOMOS_EVAL_DATABASE_URL", evals.DEFAULT_DSN)
+
+    def make_runner(store):
+        if args.backend == "claude-api":
+            model = args.model or agents.DEFAULT_MODEL
+            return runners.ClaudeApiRunner(store, _anthropic(), model=model, timeout=args.timeout)
+        return agents.ClaudeCodeRunner(timeout=args.timeout, model=args.model, database_url=dsn)
+
+    results = evals.run_all(
+        scenarios,
+        lambda: evals.empty_store(dsn),
+        make_runner,
+        repeat=args.repeat,
+        instructions=instructions,
+        progress=progress,
+        grader=grader,
+    )
+    out = Path(args.out or f".nomos/evals/{datetime.now(UTC):%Y%m%dT%H%M%SZ}")
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "results.json").write_text(json.dumps(results, indent=2, default=str))
+    return evals.summarize(results) | {"results": str(out / "results.json")}
 
 
 def _anthropic():
