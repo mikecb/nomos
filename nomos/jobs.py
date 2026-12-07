@@ -492,12 +492,16 @@ def norm_reasons(store: Store) -> tuple[dict[int, str], dict[int, str]]:
         if st["dispute"]
     }
     items = _unbound(store)
+    usual: dict[int, list[str]] = {}
     for u in _usual(store):
         kind = f"{u['class']}/{u['type']}"
         why = (f"usual: {u['predicate']} is {str(u['usual']).lower()} on {u['conform']} of "
                f"{u['stated']} {kind} items")  # fmt: skip
         for i in u["items"]:
-            items.setdefault(i, why)
+            usual.setdefault(i, []).append(why)
+    # An item may share more than one usual setting: each is said.
+    for i, whys in usual.items():
+        items.setdefault(i, "; ".join(whys))
     return disputed, items
 
 

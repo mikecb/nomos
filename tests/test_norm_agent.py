@@ -52,7 +52,7 @@ USERS = [
 ]  # fmt: skip
 TABLES = [
     {"key": f"t{i}", "class": "Datastore", "type": "aws_dynamodb_table",
-     "attrs": {"point_in_time_recovery": i != 5}}
+     "attrs": {"point_in_time_recovery": i != 5, "billing_on_demand": i != 4}}
     for i in range(6)
 ]  # fmt: skip
 
@@ -173,7 +173,7 @@ def test_a_baseline_counts_what_conforms_and_names_the_exceptions(store, opa):  
     assert answers.norm_owner(store, r["norm"]) == world.people["ana"]
     rules.evaluate(store, opa)
     # Read by a norm now, the setting is no longer a candidate.
-    assert not jobs._usual(store)
+    assert [u["predicate"] for u in jobs._usual(store)] == ["billing_on_demand"]
 
 
 def test_a_norm_job_is_given_disputes_unbound_expectations_and_usual_settings(store, opa):  # noqa: F811
@@ -189,8 +189,16 @@ def test_a_norm_job_is_given_disputes_unbound_expectations_and_usual_settings(st
     assert {jobs.ident(job)} and set(jobs.findings(store, job)) == {world.findings["deploy"]}
     why = jobs.items(store, job)
     assert why[world.items[expectation["key"]]] == "CC-BK-01 has no binding for Datastore"
-    assert why[world.items["t0"]].startswith("usual: point_in_time_recovery is true on 5 of 6")
+    # Each usual setting an item shares is said.
+    assert why[world.items["t0"]] == (
+        "usual: billing_on_demand is true on 5 of 6 Datastore/aws_dynamodb_table items; "
+        "usual: point_in_time_recovery is true on 5 of 6 Datastore/aws_dynamodb_table items"
+    )
     assert jobs.queue_norm(store) == []  # each given once
+    # The job sees what the disputed norm selects, and the Datastores the
+    # expectation is about.
+    scope = tools.authority.job_scope(store, job)
+    assert scope.sees(world.items["ana-console"]) and scope.sees(world.items["t3"])
 
     # The agent may propose a binding; the sub-control's owner decides it.
     agent = auth.job_principal(job, "norm")

@@ -432,7 +432,7 @@ def _baseline_rego(name: str, cls: str, typ: str | None, predicate: str, want, s
     rego = f"""# METADATA
 # title: {kind} items have {predicate} {lit_}
 # description: >-
-#   A baseline: {share['conform']} of the {share['stated']} {kind} items that
+#   A baseline: {share["conform"]} of the {share["stated"]} {kind} items that
 #   state {predicate} had it {lit_} when it was proposed.
 # custom:
 #   nomos:

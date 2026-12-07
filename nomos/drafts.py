@@ -128,7 +128,7 @@ def _check_adopt(store: Store, args: dict) -> dict:
         names = set(_adopt_names(out))
         if not isinstance(owners, dict) or not set(owners) <= names:
             raise ValueError("owners: {norm: person} for norms in rego")
-        for name, person in owners.items():
+        for person in owners.values():
             _view(store, person, field_="owners")
         out["owners"] = owners
     return out
