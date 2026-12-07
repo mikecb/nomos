@@ -273,6 +273,11 @@ def _main(argv: list[str] | None = None) -> int:
         "actuate", help="the actuator: verify what it applied, then apply approved remediations"
     )
     ac.add_argument("--aws-profile", help="the AWS profile of the actions' write identity")
+    ac.add_argument(
+        "--github",
+        action="store_true",
+        help="open pull requests against declarations, as the signed-in gh user",
+    )
     ac.add_argument("--aws-file", help="instead, a file standing in for AWS, for trying it out")
     sub.add_parser("remediations", help="every remediation, its state and its change record")
     ex = sub.add_parser("export", help="control results as OSCAL, or findings as OCSF")
@@ -1003,6 +1008,8 @@ def _main(argv: list[str] | None = None) -> int:
             writers["aws"] = aws.boto3_fetch(args.aws_profile)
         elif args.aws_file:
             writers["aws"] = aws.file_fetch(args.aws_file)
+        if args.github:
+            writers["github"] = route.gh_call
         counts = actuate.run(store, writers)
         if not writers:
             print("no write identity given: verifying only; nothing is applied or undone")

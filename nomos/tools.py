@@ -1268,6 +1268,7 @@ def _remediation_out(store: Store, s: Scope, rid: int) -> dict:
         "item": r["item_key"],
         "state": r["state"],
         "automatic": r["automatic"],
+        "via": r["via"],
         "params": r["params"],
         "blast_radius": _blast_seen(store, s, r["blast"]),
         "change_record": r["change_ref"],
@@ -1384,15 +1385,20 @@ def plan_remediation(store: Store, p: auth.Principal, s: Scope, args: dict) -> d
     "approve it, unless the action is automatic and every condition holds (the norm names "
     "the action, it can be undone, the owner has not excluded the item, the item is not "
     "built from a declaration, its blast radius and the run are within limits); then it is "
-    "approved for the actuator at once. `not_automatic` in the first step says why not.",
+    "approved for the actuator at once. `not_automatic` in the first step says why not. "
+    "Where the item is declared in a repository, the change is a pull request against the "
+    "declaration (`via`: declaration), unless `live` is asked for with `why`; then the live "
+    "item is changed and the pull request raised alongside.",
     required=("finding", "action"),
     finding={"type": "string"},
     action={"type": "string"},
     why={"type": "string"},
+    live={"type": "boolean", "description": "change the live item although it is declared"},
 )
 def request_remediation(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
     f = authority.finding(store, s, args["finding"])
-    rid = actuate.request(store, p, f, _action(args["action"]).name, args.get("why"))
+    rid = actuate.request(store, p, f, _action(args["action"]).name, args.get("why"),
+                          live=bool(args.get("live")))  # fmt: skip
     return _remediation_out(store, s, rid)
 
 
