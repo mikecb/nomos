@@ -52,6 +52,7 @@ import numpy as np
 from psycopg.types.json import Jsonb
 
 from nomos import (
+    access,
     actuate,
     answers,
     api,
@@ -591,6 +592,11 @@ def get_item(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
     )
     out["systems"] = _system_ids(store, [i]).get(i, [])
     out["owned_by_caller"] = s.answers_for(i)
+    if out["class"] == "Entitlement":
+        out["held_by"] = _held(store, s, [i])
+    signed_in = graph.edges(store, [i], [access.AS_ROLE], "in").get(i, [])
+    if signed_in:
+        out["signed_in_as_by"] = _held(store, s, signed_in)
     rows = _finding_rows(store, "f.state = 'open' AND f.item = %s", (i,))
     out["open_findings"] = [
         f["id"]
@@ -600,6 +606,30 @@ def get_item(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
         )
     ]
     return out
+
+
+def _held(store: Store, s: Scope, grants: list[int]) -> dict:
+    """Who holds these grants (access.py): people, directly or through the
+    groups named, as far as the caller may see them."""
+    got = access.holders(store, grants)
+    people, through, others, known = {}, {}, [], True
+    for h in got.values():
+        known = known and h.known
+        for person in h.people:
+            people.setdefault(person, h.groups.get(person, []))
+        others += [o for o in h.others if o not in others]
+    seen = [x for x in people if s.sees(x)]
+    named = _summaries(store, seen + [g for x in seen for g in people[x]] + others)
+    for x in seen:
+        if people[x]:
+            through[named[x]["id"]] = [named[g]["id"] for g in people[x] if g in named]
+    return {
+        "people": [named[x] for x in seen],
+        "through_groups": through,
+        "not_people": [named[o] for o in others if o in named],
+        "not_visible": len(people) - len(seen),
+        "known": "current" if known else "unknown",
+    }
 
 
 @tool(

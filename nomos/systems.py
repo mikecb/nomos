@@ -22,7 +22,7 @@ import re
 
 from psycopg.types.json import Jsonb
 
-from nomos import graph, reconcile
+from nomos import access, graph, reconcile
 from nomos.collect import lit
 from nomos.store import Assertion, Store
 
@@ -293,7 +293,7 @@ def place(store: Store) -> dict[str, int]:
     counts = {"systems": 0, "placed": 0, "removed": 0}
     with conn.transaction():
         preds = {}
-        for name in (graph.UP_OUT, graph.OWN_OUT):
+        for name in (graph.UP_OUT, graph.OWN_OUT, access.AS_ROLE):
             conn.execute(
                 "INSERT INTO dict_predicate (name) VALUES (%s) ON CONFLICT DO NOTHING", (name,)
             )
@@ -323,11 +323,15 @@ def place(store: Store) -> dict[str, int]:
         ).fetchall():
             if team != lead:
                 want.add((team, preds[graph.OWN_OUT], lead, f"lead:{team}"))
+        # An Identity Center assignment is the IAM role AWS makes for it (access.py).
+        for grant, role in access.sso_roles(store):
+            want.add((grant, preds[access.AS_ROLE], role, access.ORIGIN))
         have = {
             tuple(r)
             for r in conn.execute(
                 "SELECT s, p, o, origin FROM view_edge "
-                "WHERE origin LIKE 'system:%%' OR origin LIKE 'lead:%%'"
+                "WHERE origin LIKE 'system:%%' OR origin LIKE 'lead:%%' OR origin = %s",
+                (access.ORIGIN,),
             )
         }
         if want != have:
