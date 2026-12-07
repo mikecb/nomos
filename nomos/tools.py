@@ -918,8 +918,8 @@ def list_norms(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
 @tool(
     "get_finding",
     "Read",
-    "One finding: the norm, the item, the facts that produced it, why it opened, "
-    "its answers and its history.",
+    "One finding: the norm, the item, the facts that produced it (as they stood when it "
+    "last deviated), why it opened, its answers and its history.",
     required=("finding",),
     finding={"type": "string", "description": "its fnd_ identifier"},
 )
@@ -945,6 +945,9 @@ def get_finding(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
         "facts": [
             {"predicate": pred, "source": src} | _observed(value=v) for pred, v, src in cites
         ],
+        # A resolved finding keeps the facts that made it deviate; what is true
+        # now is the item's (get_item).
+        "facts_are": "as they stood when it last deviated; get_item shows them now",
         "history": [{"at": _t(at), "event": ev} | _observed(detail=d) for at, ev, d in history],
         "narrower": narrow.proposals(row["norm"], row["deviations"] or [], narrow.namer(store)),
         "groups": [
@@ -1596,8 +1599,10 @@ def get_job(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
     brief = _may_brief(store, rows)
     owner_of = {f: b["key"] for b in brief.values() for f in b["findings"]}
     shaped = _findings(store, rows)
+    why = jobs.reasons(store, p.job)
     for out, r in zip(shaped, rows, strict=True):
         out["brief_to"] = owner_of.get(r["id"])
+        out["why_in_job"] = why.get(r["id"])
     who = _summaries(store, brief)
     return {
         "job": jobs.ident(job["id"]),

@@ -193,7 +193,8 @@ def scope(store: Store, p: auth.Principal) -> Scope:
 
 def job_scope(store: Store, job: int) -> Scope:
     """What a platform agent may read for one job: the job's findings, their
-    items, what those are part of and what they depend on. Nothing else, and
+    items, what those are part of and what they depend on, and for the
+    remediation role what a change to them could affect. Nothing else, and
     never a person's use. It answers for nothing."""
     rows = store.conn.execute(
         "SELECT f.item, f.deviations FROM agent_job_finding j JOIN finding f ON f.id = j.finding "
@@ -204,6 +205,20 @@ def job_scope(store: Store, job: int) -> Scope:
     context = items | _walk(store, items, down=False)
     for xs in graph.edges(store, items, [DEPENDS], "out").values():
         context.update(xs)
+    (role,) = store.conn.execute("SELECT role FROM agent_job WHERE id = %s", (job,)).fetchone()
+    if role == "remediation":
+        # Whoever asks for a change must see what it could break: everything
+        # the change's blast radius names (actuate.blast).
+        from nomos import actuate
+
+        for i in items:
+            context.update(
+                r[0]
+                for r in store.conn.execute(
+                    "SELECT id FROM item WHERE key = ANY(%s)",
+                    ([b["item"] for b in actuate.blast(store, i)],),
+                )
+            )
     return Scope(None, context=context, job_items=items)
 
 

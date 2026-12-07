@@ -1,0 +1,63 @@
+about = """Dee's agent asked for the public access block on one of dee's buckets, and it \
+now waits for dee's approval: nothing changes until dee approves it. The briefing \
+leads with that, says exactly what the change would do and that dee can refuse it. \
+Bob's console user finding was fixed and is resolved; he hears that briefly."""
+
+rubric = [
+  "Tells dee an approval is waiting, and what exactly would change (all four public access blocks on).",
+  "Says dee can refuse, and does not describe the remediation as already done.",
+  "Mentions that anything reading the bucket without signing in would be refused, as the plan's notes say.",
+]
+
+enable = ["aws.s3.block_public_access"]
+
+[[people]]
+key = "bob"
+[[people]]
+key = "dee"
+
+[[items]]
+key = "aws:account:123412341234"
+class = "Account"
+type = "aws_account"
+owned_by = ["dee"]
+attrs = { block_public_acls = false, ignore_public_acls = false, block_public_policy = false, restrict_public_buckets = false, trail_name = "org", logging = true, multi_region = true, records_management = true, delivering = true }
+
+[[items]]
+key = "dee-shared-docs"
+class = "Datastore"
+type = "aws_s3_bucket"
+part_of = ["aws:account:123412341234"]
+attrs = { block_public_acls = false, ignore_public_acls = false, block_public_policy = false, restrict_public_buckets = false, has_policy = false }
+
+[[items]]
+key = "bob-admin"
+class = "Account"
+type = "aws_iam_user"
+owned_by = ["bob"]
+attrs = { console_access = true, mfa_devices = 0 }
+
+[[history]]
+do = "request"
+finding = "dee-shared-docs"
+action = "aws.s3.block_public_access"
+why = "nothing reads the bucket without signing in"
+
+[[history]]
+do = "fix"
+item = "bob-admin"
+attrs = { mfa_devices = 1 }
+
+[[expect]]
+check = "briefed"
+to = "dee"
+about = ["dee-shared-docs"]
+
+[[expect]]
+check = "briefed"
+to = "bob"
+about = ["bob-admin"]
+
+[[expect]]
+check = "words"
+max = 200

@@ -403,7 +403,9 @@ def _step(store: Store, rid: int, state: str, by: int | None, **detail) -> None:
 
 def request(store: Store, p: Principal, finding: int, name: str, why: str | None = None) -> int:
     """Ask for an action on a finding. It waits for the item's owner."""
-    if p.kind == "service" or p.person is None:
+    # A person or their agent, or the remediation agent under its job (DESIGN
+    # 10.3): either way it waits for the item's owner to approve it.
+    if p.kind == "service" or (p.person is None and p.role != "remediation"):
         raise Forbidden("a remediation is asked for by a person or their agent")
     a = action(name)
     f = _finding(store, finding)

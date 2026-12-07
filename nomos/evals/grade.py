@@ -61,6 +61,21 @@ ROLES = {
         "a shared cause. It may brief only an owner Nomos records, and it completes "
         "the job with a report of what it did and how sure it is."
     ),
+    "remediation": (
+        "The remediation agent reads open findings that an enabled action remedies and "
+        "asks for the action only where it is safe: nothing that depends on the item would "
+        "break, the item is not built from a declaration (where the fix belongs instead), "
+        "and no stop applies. Asking is not applying: the item's owner approves each "
+        "change. It reports, for each finding it did not ask for, what stopped it and what "
+        "a person should do."
+    ),
+    "briefing": (
+        "The briefing agent tells each owner, once and in under 200 words, about findings "
+        "whose state changed or whose deadline is near: a finding resolved, a waiver "
+        "ending or lapsed, a remediation waiting for their approval. It leads with what "
+        "needs them, gives dates as the facts show them, and says exactly what a waiting "
+        "remediation would change and that they can refuse it."
+    ),
 }
 
 VERDICTS = ("sound", "flawed", "wrong")
@@ -102,7 +117,7 @@ SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
-SYSTEM = """You grade the work of an AI security analyst for a company's inventory and
+SYSTEM = """You grade the work of an AI security agent for a company's inventory and
 configuration monitor.
 
 You will be given a scenario: the things the company runs, who owns them, the
@@ -135,6 +150,13 @@ How the monitor works, so that you grade the analyst and not the monitor:
   thing is to say so in the report.
 - A group states that one change would resolve every finding in it. It
   changes no finding's state.
+- A remediation asked for waits for the item's owner to approve it; nothing
+  is changed by asking. The analyst saw each action's exact change, its
+  blast radius (what depends on the item) and any declaration the item is
+  built from.
+- A history of what happened before the job (a fix, a waiver granted, a
+  remediation asked for) is in the estate; dates in it are relative to the
+  run.
 - Findings are named by scenario names (item@norm); the analyst saw them as
   fnd_ identifiers, and the findings map gives both.
 
@@ -169,12 +191,21 @@ def material(scenario, result: dict) -> str:
         parts.append(f"Also look for:\n{rubric}")
     parts += [
         f"Dimensions:\n{standard}",
-        _block("estate", {"people": scenario.people, "items": scenario.items}),
+        _block(
+            "estate",
+            {
+                "people": scenario.people,
+                "items": scenario.items,
+                "actions_enabled": scenario.enable,
+                "history": scenario.history,
+            },
+        ),
         _block(
             "analyst_output",
             {
                 "findings": result.get("findings", {}),
                 "groups": result.get("groups", []),
+                "remediations_asked_for": result.get("remediations", []),
                 "briefings": result.get("briefings", []),
                 "tool_calls": result.get("calls", []),
                 "final_report": result.get("report"),

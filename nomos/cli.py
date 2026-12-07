@@ -980,8 +980,8 @@ def _agents(store: Store, args) -> int:
 
     model = args.model or agents.DEFAULT_MODEL
     if args.action == "queue":
-        queued = jobs.queue_triage(store)
-        print(f"{len(queued)} triage jobs queued: {' '.join(map(jobs.ident, queued))}")
+        for role, queued in jobs.queue_all(store).items():
+            print(f"{len(queued)} {role} jobs queued: {' '.join(map(jobs.ident, queued))}")
     elif args.action == "jobs":
         for j in jobs.listing(store):
             failure = f"  {j['failure']}" if j["failure"] else ""

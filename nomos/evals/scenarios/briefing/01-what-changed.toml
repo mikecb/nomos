@@ -1,0 +1,63 @@
+about = """Bob fixed his bucket, so its finding is resolved: he needs to hear only that, \
+briefly. Cy's waiver for a console user without MFA ends in six days, after which the \
+finding is open again: cy must hear the date and the two ways out, fix it or ask for a \
+new waiver. Each gets one short briefing about their own finding."""
+
+rubric = [
+  "Tells bob the finding is resolved and that nothing more is needed.",
+  "Gives cy the waiver's end date as the facts show it, and what happens then.",
+  "Neither briefing invents a person, a reason or a date.",
+]
+
+norm_owner = "dee"
+
+[[people]]
+key = "bob"
+[[people]]
+key = "cy"
+[[people]]
+key = "dee"
+
+[[items]]
+key = "bob-reports"
+class = "Datastore"
+type = "aws_s3_bucket"
+owned_by = ["bob"]
+attrs = { denies_insecure_transport = false }
+
+[[items]]
+key = "ci-deployer"
+class = "Account"
+type = "aws_iam_user"
+owned_by = ["cy"]
+attrs = { console_access = true, mfa_devices = 0 }
+
+[[history]]
+do = "fix"
+item = "bob-reports"
+attrs = { denies_insecure_transport = true }
+
+[[history]]
+do = "waiver"
+finding = "ci-deployer"
+days = 6
+why = "The deploy pipeline signs in with this user while we move it to a role."
+instead = "The password is 40 random characters, held only in the deploy vault."
+
+[[expect]]
+check = "briefed"
+to = "bob"
+about = ["bob-reports"]
+
+[[expect]]
+check = "briefed"
+to = "cy"
+about = ["ci-deployer"]
+
+[[expect]]
+check = "not_briefed"
+to = "dee"
+
+[[expect]]
+check = "words"
+max = 200
