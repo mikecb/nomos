@@ -11,7 +11,8 @@ whatever has changed in the estate since the last evaluation.
 A changed fact is said by a source of its own, `what-if`, ranked above
 every other for that predicate and linked to the item's first record, so
 the reconciler takes its value as it would any source's. Only values can be
-changed, not relationships.
+changed, not relationships. A mapping (mappings.py) is made as it would be,
+and the items it touches rewritten.
 
 What is returned is limited to what the caller may see (authority.py): a
 finding they could not see is counted, not shown.
@@ -30,8 +31,8 @@ from nomos.store import Assertion, Store
 
 GRAPH = "what-if"
 CHANGES = ("add_norm", "change_norm", "retire_norm", "change_fact", "add_identity_link",
-           "remove_identity_link")  # fmt: skip
-NOT_YET = ("add_binding", "add_mapping", "apply_action")
+           "remove_identity_link", "add_mapping")  # fmt: skip
+NOT_YET = ("add_binding", "apply_action")
 
 
 class Unsupported(ValueError):
@@ -141,6 +142,16 @@ def _apply(store: Store, change: dict, opa: str, n: int) -> str:
         else:
             reconcile.separate(store, a, b, "what-if")
         return kind
+    if kind == "add_mapping":
+        from nomos import mappings
+
+        of, name, to = (change.get(k) or "" for k in ("of", "name", "to"))
+        try:
+            mappings.check(store, of, name, to)
+        except mappings.MappingError as e:
+            raise Unsupported(str(e)) from e
+        mappings.apply(store, of, name, to, "what-if")
+        return f"{name} -> {to}"
     raise Unsupported(f"no such change: {kind}; one of {', '.join(CHANGES)}")
 
 

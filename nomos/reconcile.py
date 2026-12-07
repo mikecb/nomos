@@ -356,9 +356,13 @@ def _components(store: Store, seeds: set[int], view: int, now, counts):
     described = {
         r[0]: r[1:]
         for r in conn.execute(
-            "SELECT i.id, i.class, i.type, i.first_seen, "
-            "  (i.class = 'Lead'), coalesce(s.rank, 1000000) "
-            "FROM item i LEFT JOIN source s ON s.g = i.g WHERE i.id = ANY(%s)",
+            # A type given without a class takes the class it is mapped to
+            # (mappings.py); unmapped, it gives way to a record with a class.
+            "SELECT i.id, CASE WHEN i.class = 'Unmapped' THEN coalesce(tm.class, i.class) "
+            "  ELSE i.class END, i.type, i.first_seen, (i.class = 'Lead'), "
+            "  (i.class = 'Unmapped' AND tm.class IS NULL), coalesce(s.rank, 1000000) "
+            "FROM item i LEFT JOIN source s ON s.g = i.g "
+            "LEFT JOIN type_mapping tm ON tm.type = i.type WHERE i.id = ANY(%s)",
             (list(closure),),
         )
     }
@@ -381,7 +385,7 @@ def _components(store: Store, seeds: set[int], view: int, now, counts):
     rows, moves = [], []
     for group in groups:
         # Described as its best source describes it; a lead only if all are.
-        best = min(group, key=lambda x: (described[x][3], described[x][4], x))
+        best = min(group, key=lambda x: (*described[x][3:6], x))
         class_, type_, first_seen = described[best][:3]
         item = anchors[min(group)]
         rows.append((item, min(group), class_, type_, first_seen, _identifier(class_, item)))
@@ -409,7 +413,7 @@ def _components(store: Store, seeds: set[int], view: int, now, counts):
     # when something describes it.
     conn.execute(
         "UPDATE item i SET class = t.class, type = t.type, "
-        "  key = CASE WHEN i.class = 'Lead' THEN t.key ELSE i.key END "
+        "  key = CASE WHEN i.class IN ('Lead', 'Unmapped') THEN t.key ELSE i.key END "
         "FROM unnest(%s::bigint[], %s::text[], %s::text[], %s::text[]) "
         "  AS t(id, class, type, key) "
         "WHERE i.id = t.id AND (i.class, i.type) IS DISTINCT FROM (t.class, t.type)",
@@ -468,6 +472,16 @@ def _rewrite(store: Store, affected: set[int], changed: set[int], view: int, now
         "UNION ALL "
         "SELECT mf.view, mf.p, true, ov.view, min(mf.valid_from), max(mf.run) "
         "FROM mf JOIN view_of ov ON ov.source = mf.o WHERE mf.o_is_item GROUP BY 1, 2, 4"
+    )
+    # A source's own relationship mapped onto a general verb is said under
+    # the verb too (mappings.py), unless a source says that already.
+    conn.execute(
+        "INSERT INTO want SELECT w.s, gv.id, true, w.o, min(w.valid_from), max(w.run) "
+        "FROM want w JOIN dict_predicate dp ON dp.id = w.p "
+        "JOIN verb_mapping vm ON vm.predicate = dp.name "
+        "JOIN dict_predicate gv ON gv.name = vm.verb "
+        "WHERE w.o_is_item AND NOT EXISTS (SELECT 1 FROM want x WHERE x.s = w.s "
+        "  AND x.p = gv.id AND x.o_is_item AND x.o = w.o) GROUP BY 1, 2, 4"
     )
     # And what Nomos derives itself, where no source already says it.
     conn.execute(

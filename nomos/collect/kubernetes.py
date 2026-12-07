@@ -33,8 +33,13 @@ cluster's place in the inventory, and no more:
                     service account's token (`automount_token`, where the pod
                     says; otherwise its service account decides)
 
-Pods themselves are not read: they come and go with their workloads, which
-say what they are. Secrets and ConfigMaps are not read at all.
+Pods are not items: they come and go with their workloads, which say what
+they are (DESIGN 6.6). Each running pod is logged against the workload
+whose template it ran from (`instance_log`): where it ran (its node), from
+which version (its `pod-template-hash` or `controller-revision-hash`, else
+its images), and when it started. A ReplicaSet is followed to its
+Deployment, and a Job to the CronJob that made it. A pod no complete read
+sees again is logged as stopped. Secrets and ConfigMaps are not read at all.
 
 It asserts into `observed/kubernetes`, in three scopes per cluster, each
 read whole: the cluster and its namespaces and service accounts
@@ -157,6 +162,8 @@ class Reading:
     assertions: list[Assertion] = field(default_factory=list)
     uncovered: set[str] = field(default_factory=set)
     refused: list[str] = field(default_factory=list)
+    # Pods as instances of their workloads' templates; None if not read whole.
+    instances: list[dict] | None = None
     namespaces: int = 0
     accounts: int = 0
     roles: int = 0
@@ -338,6 +345,7 @@ def read_cluster(
                 ):
                     say(rbac, gkey, "Entitlement", typ, pred, value, is_item)
 
+    made_by: dict[tuple[str, str, str], str] = {}  # (kind, ns, name) -> template key
     for _, (path, typ) in WORKLOADS.items():
         got = get(work, WORKLOAD, path) or {}
         for w in got.get("items", []):
@@ -346,10 +354,13 @@ def read_cluster(
             if not ns or not name:
                 continue
             # A Job a CronJob made is the CronJob's: it says what it is.
-            if typ == "k8s_job" and any(
-                o.get("kind") == "CronJob" for o in meta.get("ownerReferences") or []
-            ):
+            cron = [o for o in meta.get("ownerReferences") or [] if o.get("kind") == "CronJob"]
+            if typ == "k8s_job" and cron:
+                made_by[("Job", ns, name)] = f"k8s:cronjob:{cluster}/{ns}/{cron[0].get('name')}"
                 continue
+            made_by[(_KINDS[typ], ns, name)] = (
+                f"k8s:{typ.removeprefix('k8s_')}:{cluster}/{ns}/{name}"
+            )
             work.workloads += 1
             key = f"k8s:{typ.removeprefix('k8s_')}:{cluster}/{ns}/{name}"
             spec = _pod_spec(w, typ)
@@ -377,7 +388,66 @@ def read_cluster(
             elif "automount_token" not in base.uncovered:
                 # Its service account was not listed: Kubernetes's default.
                 wl("automount_token", True)
+    work.instances = _instances(fetch, work, made_by)
     return [base, rbac, work]
+
+
+_KINDS = {
+    "k8s_deployment": "Deployment",
+    "k8s_statefulset": "StatefulSet",
+    "k8s_daemonset": "DaemonSet",
+    "k8s_job": "Job",
+    "k8s_cronjob": "CronJob",
+}
+
+
+def _instances(fetch: Fetch, work: Reading, made_by: dict) -> list[dict] | None:
+    """Each running pod as an instance of its workload's template, or None
+    if the pods, or the ReplicaSets that lead to their Deployments, could
+    not be read: then nothing is taken to have stopped."""
+    try:
+        pods = fetch("api/v1/pods")
+        sets = fetch("apis/apps/v1/replicasets")
+    except Refused as e:
+        work.refused.append(str(e))
+        return None
+    # A ReplicaSet's pods are its Deployment's.
+    for rs in sets.get("items", []):
+        meta = rs.get("metadata") or {}
+        ns, name = meta.get("namespace"), meta.get("name")
+        for o in meta.get("ownerReferences") or []:
+            dep = made_by.get(("Deployment", ns, o.get("name")))
+            if o.get("kind") == "Deployment" and dep:
+                made_by[("ReplicaSet", ns, name)] = dep
+    out = []
+    for pod in pods.get("items", []):
+        meta, status = pod.get("metadata") or {}, pod.get("status") or {}
+        if status.get("phase") not in ("Pending", "Running"):
+            continue  # finished: it is not running there now
+        ns = meta.get("namespace")
+        template = next(
+            (made_by[(o.get("kind"), ns, o.get("name"))]
+             for o in meta.get("ownerReferences") or []
+             if (o.get("kind"), ns, o.get("name")) in made_by),
+            None,
+        )  # fmt: skip
+        if template is None or not meta.get("name"):
+            continue  # a bare pod, or one of something not read
+        labels = meta.get("labels") or {}
+        spec = pod.get("spec") or {}
+        version = labels.get("pod-template-hash") or labels.get("controller-revision-hash")
+        if not version:
+            version = ",".join(sorted(c.get("image", "") for c in spec.get("containers") or []))
+        out.append(
+            {
+                "template": template,
+                "instance": f"{ns}/{meta['name']}",
+                "place": spec.get("nodeName"),
+                "version": version,
+                "started": status.get("startTime"),
+            }
+        )
+    return out
 
 
 def collect(
@@ -392,5 +462,9 @@ def collect(
         stats = store.collect(
             GRAPH, [reading.scope], reading.assertions, uncovered=reading.uncovered
         )
+        if reading.instances is not None:
+            from nomos import instances
+
+            instances.log(store, GRAPH, reading.scope, reading.instances)
         out.append((stats, reading))
     return out

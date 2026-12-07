@@ -5466,3 +5466,78 @@ Short of the design, and known to be:
   share) and evaluation scenarios before an agent holds it.
 - An asserted attribute cannot be withdrawn back to absent, only replaced.
 - `hosted_in` is asserted only: nothing observes it yet.
+
+## 87. Documents, instances and mappings, 2026-12-07
+
+Three tools from TOOLS 2.1 and 2.3, each needing a piece of DESIGN 5 that
+was not built: documents kept whole (5.3), the instance log (6.6) and the
+schema as data (5.4).
+
+**Documents** (`documents.py`). A document is kept once, by the SHA-256 of
+its canonical text (JSON with sorted keys and no spacing), in a `document`
+table: hash, media type, size, body, first seen. It is never changed or
+removed. The item that has it carries the hash as an ordinary fact, so a
+changed policy is a changed value, compared and kept in history like any
+other. The AWS collector now gives every policy it reads, managed, inline
+and trust, as `policy_document`, alongside the `allows` it derives from it;
+it keeps the bodies before the run is written. Postgres holds them for now;
+STACK 4.3's object store, keyed the same way, is for when they are large or
+many.
+
+**`get_document`** (Read) returns a document to whoever may see an item
+that carries it now, with the items they may see and a count of those they
+may not; to anyone else it does not exist. The body is the source's text,
+returned whole as `untrusted_body` up to 64 KiB, with `truncated` saying if
+there was more.
+
+**The instance log** (`instances.py`). Short-lived instances of an
+immutable template are a log against the template, not items: an
+`instance_log` row per instance per version, with where it ran, when it
+started, when Nomos first and last saw it, and when it saw it stopped. The
+Kubernetes collector reads pods and ReplicaSets in its workloads scope and
+gives each running or pending pod as an instance of the workload that made
+it: a Deployment through its ReplicaSet, a DaemonSet or StatefulSet
+directly, a CronJob through its Job. The version is the pod template hash or
+controller revision, or else the images. A read that saw every pod brings
+the log into line: an instance seen again is the same row, one seen under
+another version starts a new row and stops the old, and one not seen is
+stopped as of the read. A refused read of pods stops nothing. A finished
+pod, or one of nothing Nomos read, is not logged.
+
+**`get_instances`** (Read) gives a template's instances that ran at any
+time in a window, newest first, with the instance's name, place and version
+as `untrusted_` text: they are what the cluster called them.
+
+**Mappings** (`mappings.py`). A source that reports a type it has no class
+for asserts it as `Unmapped`, with the type as given; its facts are kept. A
+type mapped onto a class (`type_mapping`) gives the item that class: the
+reconciler reads the mapping as it describes a group, and an unmapped
+record gives way to a record with a class. A source's own relationship
+mapped onto one of DESIGN 5.4's general verbs (`verb_mapping`) is written
+into the view under the verb as well as under its own name, unless a source
+says it under the verb already, so norms and searches written against the
+verb see it. Making a mapping queues what it touches for the reconciler.
+The classes a type may be mapped to are DESIGN's and any in use; the verbs
+are DESIGN's, `owned_by` among them as Nomos writes *owns*.
+
+**`propose_mapping`** (Write) is a new proposal kind, `mapping`. Its effect
+is from `what_if`, which now takes `add_mapping`. A mapping that opens,
+closes or changes no finding is made at once, as an applied proposal; one
+that does, or that replaces a mapping, waits on Nomos's owners, whose
+schema it is, and is made when they accept it with `decide_proposal`. A
+type no source gives without a class, a predicate no source states, a
+general verb mapped onto another, and a mapping already made are refused.
+The type or predicate is shown as `untrusted_name`.
+
+Short of the design, and known to be:
+
+- No collector asserts `Unmapped` yet: each gives a class for every type it
+  reads. The first that reads open-ended types (a cloud's resource
+  inventory) will.
+- No agent is given `propose_mapping` yet. TOOLS 4 gives it to the
+  interpretation agent; it wants evaluation scenarios first.
+- A mapping cannot be withdrawn, only replaced by a proposal.
+- Only AWS policies are documents so far; Kubernetes manifests and
+  repository files are not yet kept.
+- The instance log is Kubernetes pods only; serverless invocations and
+  autoscaled hosts have no collector yet.
