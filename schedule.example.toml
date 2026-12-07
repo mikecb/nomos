@@ -24,4 +24,6 @@ steps = [
   ["evaluate"],
   ["route"],
   ["notify"],
+  # With issues: ["route", "--channel", "github-issues", "--repo", "OWNER/REPO"],
+  # then ["replies"], to record answers given on them (STACK 93).
 ]

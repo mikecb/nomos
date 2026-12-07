@@ -5665,12 +5665,13 @@ makes `github-issues` available.
 Short of the design, and known to be:
 
 - **Two channels.** Email and chat are each a class with `send`, `close`
-  and `deliver`; none is written, since no product is chosen.
+  and `deliver`; none is written, since no product is chosen. Email is
+  built in §93.
 - **Findings are not digested.** Each still goes out on its own, since each
   has its own deadline and escalation. A person who wants fewer must wait
   for grouping (§77's triage) to reach routing.
 - **Answers still come back only through Nomos** (tools, web view, command
-  line), not from the channel.
+  line), not from the channel. On GitHub issues, built in §93.
 - **Nothing runs it on a schedule**, as for routing. Built in §92.
 
 ## 90. Fixing at the source: pull requests against declarations, 2026-12-07
@@ -5869,3 +5870,82 @@ Short of the design, and known to be:
 - **The scheduler itself is not watched.** If it stops, nothing says so.
   `schedule status` shows the last run, and a process supervisor (systemd,
   a container's restart policy) is expected to keep it running.
+
+## 93. Email, and answering where a finding was sent, 2026-12-07
+
+§89 left two channels, printing and GitHub issues, and answers that came
+back only through Nomos. Most owners read mail, and few will open Nomos to
+say "I know". This adds email as a channel, and answers given on the issue
+a finding was sent as.
+
+**Email** (`route.Email`) is a channel like the others: findings by
+routing, messages and digests by notify, and a person may choose it
+(`set_notifications`, channel `email`).
+
+- A finding is a mail to the recipient's verified email. What follows
+  (escalation, a waiver asked for, its resolution) goes as a reply in the
+  same thread: the first mail's `Message-ID` is the ref, and later ones
+  carry it as `In-Reply-To` and `References`.
+- The mail says where to answer: the finding's page in the web view
+  (`NOMOS_PUBLIC_URL/findings/fnd_…`), where the person signs in. Replies
+  to the mail are not read, and the mail says so. Answering by mail would
+  rest on a `From:` header, which says nothing about who wrote it.
+- A recipient with no verified email cannot be mailed. The sending fails,
+  is logged, and is tried again on the next run, as for any channel's
+  failure. A person with no email who chose email still gets digests only
+  through a channel that reaches them.
+- Mail is marked `Auto-Submitted: auto-generated`, so auto-replies are not
+  sent back.
+
+**SMTP** (`route.SMTP`, from `NOMOS_SMTP_URL`, `NOMOS_SMTP_PASSWORD` and
+`NOMOS_EMAIL_FROM`) sends with TLS:
+
+- `smtps://` is TLS from the start.
+- `smtp://` must offer STARTTLS, or nothing is sent.
+- `smtp+insecure://` is allowed only to this machine, for a development
+  mailbox.
+
+A user name goes in the URL and the password in its own variable, so a
+URL in a log or a schedule names no secret.
+
+**Answering on the issue** (`nomos/replies.py`, `nomos replies`). A comment
+on the issue an open finding was sent as is read if its first line is a
+command:
+
+    /nomos acknowledge [a note]
+    /nomos dispute <why>
+    /nomos waive <YYYY-MM-DD> <why>
+    instead: <what is done instead>
+
+It is recorded as an answer by the person whose GitHub login wrote it.
+GitHub vouches for who wrote a comment. Nomos matches the login to one
+person from what its sources state (`login` on a Person), and refuses a
+login that is no one's or more than one person's. Whether that person may
+say this of this finding is Nomos's rule (answers.py), as anywhere else:
+a comment by someone who does not own the item is refused.
+
+Only an owner's answers are taken from a comment. Deciding a waiver or a
+dispute is the norm's owner's, signed in to Nomos (approving a waiver
+needs a fresh sign-in, DESIGN 8.3), and is refused here.
+
+Each command is answered on the issue, recorded or refused with the reason,
+so the person knows. Each is kept (`channel_reply`: the comment, the
+login, the person, the outcome, what was said back) and read once. The
+answer's own record says how it was given: `via` is `{iss: github, sub:
+login:…}` with the comment's URL (`auth.Principal.channel`), not a sign-in
+to Nomos.
+
+`nomos replies` is a step, like routing; in the schedule it goes after
+`route`.
+
+Short of the design, and known to be:
+
+- **Chat** (Slack, Teams) is still not written.
+- **Only findings, only on issues.** Remediations to approve and proposals
+  to decide are still answered in Nomos. A message's issue
+  (`nomos-message`) takes no commands.
+- **A login that changes owners** is matched as it stands when the comment
+  is read, not when it was written.
+- **Every comment on every open finding's issue is read each time.** A
+  cursor per issue would read only new ones.
+

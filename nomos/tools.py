@@ -273,7 +273,7 @@ def _notifications(store: Store, person: int | None) -> dict | None:
     "There is no choice of nothing. The person themselves, not an agent.",
     required=("cadence",),
     cadence={"type": "string", "enum": ["now", "daily", "weekly"]},
-    channel={"type": "string", "enum": ["print", "github-issues"],
+    channel={"type": "string", "enum": ["print", "github-issues", "email"],
              "description": "none for the channel Nomos runs with"},
 )  # fmt: skip
 def set_notifications(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
