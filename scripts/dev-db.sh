@@ -11,7 +11,7 @@ q() { su postgres -c "psql -tAc \"$1\""; }
 
 q "select 1 from pg_roles where rolname = 'nomos'" | grep -q 1 ||
   q "create role nomos login password 'nomos' createdb" >/dev/null
-for db in nomos nomos_test nomos_load; do
+for db in nomos nomos_test nomos_load nomos_eval; do
   q "select 1 from pg_database where datname = '$db'" | grep -q 1 ||
     su postgres -c "createdb -O nomos $db"
 done
@@ -19,3 +19,4 @@ done
 echo "export NOMOS_DATABASE_URL=postgresql://nomos:nomos@localhost/nomos"
 echo "export NOMOS_TEST_DATABASE_URL=postgresql://nomos:nomos@localhost/nomos_test"
 echo "export NOMOS_LOAD_DATABASE_URL=postgresql://nomos:nomos@localhost/nomos_load"
+echo "export NOMOS_EVAL_DATABASE_URL=postgresql://nomos:nomos@localhost/nomos_eval"

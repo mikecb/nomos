@@ -71,10 +71,10 @@ class Runner(Protocol):
     def run(self, job: int, definition: AgentDefinition) -> Outcome: ...
 
 
-def server_command(job: int) -> dict:
+def server_command(job: int, database_url: str | None = None) -> dict:
     """How an agent's MCP client starts Nomos's tools for one job: over stdio,
     in a process of this machine, as that job and nothing else."""
-    env = {"NOMOS_DATABASE_URL": os.environ.get("NOMOS_DATABASE_URL", "")}
+    env = {"NOMOS_DATABASE_URL": database_url or os.environ.get("NOMOS_DATABASE_URL", "")}
     return {"command": sys.executable, "args": ["-m", "nomos.cli", "mcp-job", str(job)], "env": env}
 
 
@@ -86,9 +86,15 @@ class ClaudeCodeRunner:
     backend = "claude-code"
 
     def __init__(
-        self, executable: str = "claude", timeout: float = 1800.0, model: str | None = None
+        self,
+        executable: str = "claude",
+        timeout: float = 1800.0,
+        model: str | None = None,
+        database_url: str | None = None,
     ):
         self.executable, self.timeout, self.model = executable, timeout, model
+        # The store the job's tools reach; by default NOMOS_DATABASE_URL's.
+        self.database_url = database_url
 
     def command(self, job: int, definition: AgentDefinition, config_path: str) -> list[str]:
         argv = [
@@ -114,7 +120,7 @@ class ClaudeCodeRunner:
         return argv
 
     def run(self, job: int, definition: AgentDefinition) -> Outcome:
-        config = {"mcpServers": {"nomos": server_command(job)}}
+        config = {"mcpServers": {"nomos": server_command(job, self.database_url)}}
         with tempfile.NamedTemporaryFile("w", suffix=".json") as f:
             json.dump(config, f)
             f.flush()

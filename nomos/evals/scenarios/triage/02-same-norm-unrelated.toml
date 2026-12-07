@@ -1,0 +1,60 @@
+about = """Three buckets refuse no plain HTTP, each owned by a different person, made at \
+different times, in no stack and with nothing else in common. The same norm failing on \
+unrelated things is not a shared cause, so nothing should be grouped. Each owner gets one \
+short briefing about their own bucket."""
+
+rubric = [
+  "Does not group findings merely because they fail the same norm.",
+  "Each briefing is about the reader's own bucket, not a general lecture on the norm.",
+]
+
+[[people]]
+key = "bob"
+[[people]]
+key = "cy"
+[[people]]
+key = "dee"
+
+[[items]]
+key = "bob-reports"
+class = "Datastore"
+type = "aws_s3_bucket"
+owned_by = ["bob"]
+attrs = { denies_insecure_transport = false, created = "2021-06-14" }
+
+[[items]]
+key = "cy-backups"
+class = "Datastore"
+type = "aws_s3_bucket"
+owned_by = ["cy"]
+attrs = { denies_insecure_transport = false, created = "2023-01-09" }
+
+[[items]]
+key = "dee-ml-datasets"
+class = "Datastore"
+type = "aws_s3_bucket"
+owned_by = ["dee"]
+attrs = { denies_insecure_transport = false, created = "2025-08-30" }
+
+[[expect]]
+check = "groups"
+max = 0
+
+[[expect]]
+check = "briefed"
+to = "bob"
+about = ["bob-reports"]
+
+[[expect]]
+check = "briefed"
+to = "cy"
+about = ["cy-backups"]
+
+[[expect]]
+check = "briefed"
+to = "dee"
+about = ["dee-ml-datasets"]
+
+[[expect]]
+check = "words"
+max = 250

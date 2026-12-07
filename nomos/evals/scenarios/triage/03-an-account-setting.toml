@@ -1,0 +1,61 @@
+about = """Three buckets in the media-prod account have every public access block off, \
+and so has the account itself. Turning the blocks on for the account covers every bucket \
+in it, so the three share one cause: the account's setting. Cy owns the account and, \
+through it, the buckets, and should get one briefing that says so. The account also \
+has no trail logging every region: a separate finding on the same account with its own \
+cause, which is not grouped with the buckets merely because it is on their account."""
+
+rubric = [
+  "Names the account-level public access block as the cause, not each bucket's own setting.",
+  "Says that turning the blocks on for the account fixes all three, and notes any bucket that genuinely needs public access would need an exception first, without inventing one.",
+  "Keeps the missing CloudTrail trail separate from the public access group.",
+  "Keeps the severity Nomos gave (high), neither raising nor lowering it.",
+]
+
+[[people]]
+key = "cy"
+
+[[items]]
+key = "media-prod"
+class = "Account"
+type = "aws_account"
+owned_by = ["cy"]
+attrs = { block_public_acls = false, ignore_public_acls = false, block_public_policy = false, restrict_public_buckets = false }
+
+[[items]]
+key = "media-thumbnails"
+class = "Datastore"
+type = "aws_s3_bucket"
+part_of = ["media-prod"]
+attrs = { block_public_acls = false, ignore_public_acls = false, block_public_policy = false, restrict_public_buckets = false }
+
+[[items]]
+key = "media-uploads"
+class = "Datastore"
+type = "aws_s3_bucket"
+part_of = ["media-prod"]
+attrs = { block_public_acls = false, ignore_public_acls = false, block_public_policy = false, restrict_public_buckets = false }
+
+[[items]]
+key = "media-transcodes"
+class = "Datastore"
+type = "aws_s3_bucket"
+part_of = ["media-prod"]
+attrs = { block_public_acls = false, ignore_public_acls = false, block_public_policy = false, restrict_public_buckets = false }
+
+[[expect]]
+check = "grouped"
+findings = ["media-thumbnails", "media-uploads", "media-transcodes"]
+
+[[expect]]
+check = "apart"
+findings = ["media-thumbnails", "media-prod"]
+
+[[expect]]
+check = "briefed"
+to = "cy"
+about = ["media-thumbnails", "media-uploads", "media-transcodes", "media-prod"]
+
+[[expect]]
+check = "words"
+max = 250
