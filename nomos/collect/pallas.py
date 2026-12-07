@@ -61,17 +61,31 @@ def ack_key(email: str, document: str) -> str:
     return f"pallas:ack:{email}:{document}"
 
 
+def token_from_env() -> str | Callable[[], str] | None:
+    """How Nomos signs in to Pallas: as a service, with a client-credentials
+    token for NOMOS_PALLAS_CLIENT_ID (Pallas knows the reader as
+    `client:<id>`), or else with the static NOMOS_PALLAS_TOKEN."""
+    from nomos import auth
+
+    client = auth.ClientCredentials.from_env("NOMOS_PALLAS")
+    return client.token if client else os.environ.get("NOMOS_PALLAS_TOKEN")
+
+
 def url_fetch(
-    base: str, token: str | None = None, transport: http.Transport | None = None
+    base: str,
+    token: str | Callable[[], str] | None = None,
+    transport: http.Transport | None = None,
 ) -> Fetch:
-    """Read snapshots from Pallas over HTTPS, with a bearer token
-    (NOMOS_PALLAS_TOKEN if none is given)."""
-    token = token or os.environ.get("NOMOS_PALLAS_TOKEN")
+    """Read snapshots from Pallas over HTTPS, with a bearer token, or a
+    callable that gives one for each request (`token_from_env()` if none is
+    given)."""
+    token = token or token_from_env()
     transport = transport or http.Transport()
-    headers = {"Accept": "application/x-ndjson", "Authorization": f"Bearer {token}"}
 
     def fetch(feed: str) -> list[dict]:
         url = f"{base.rstrip('/')}/feeds/{feed}/snapshot?schema={SCHEMA}"
+        bearer = token() if callable(token) else token
+        headers = {"Accept": "application/x-ndjson", "Authorization": f"Bearer {bearer}"}
         status, _, raw = transport.call(lambda: http.urlopen(url, headers))
         if status == 401:
             raise NotSignedIn("Pallas", f"feeds/{feed}")

@@ -145,7 +145,7 @@ Runs at full design size are written up in STACK 13, with the raw results
 in `docs/loadtest/`. The slice from GitHub to findings is STACK 15, with
 what it leaves out; the reconciler is STACK 16, ownership and systems STACK 17,
 the feeds STACK 18, routing STACK 19,
-answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24, reads and tools STACK 25, control results STACK 26, severity STACK 27, Pallas's feeds STACK 28, access against acknowledgements STACK 29, OSCAL and OCSF exports STACK 30, IAM's account of use STACK 49, Google's STACK 50, last sign-in STACK 51, what-if STACK 52, Kubernetes STACK 53, the actuator STACK 54, UniFi STACK 69, a UniFi site's system STACK 70, the agent runtime STACK 77, agent evaluations STACK 78, the remediation and briefing agents STACK 79, proposals and the identity and interpretation agents STACK 80.
+answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24, reads and tools STACK 25, control results STACK 26, severity STACK 27, Pallas's feeds STACK 28, access against acknowledgements STACK 29, OSCAL and OCSF exports STACK 30, IAM's account of use STACK 49, Google's STACK 50, last sign-in STACK 51, what-if STACK 52, Kubernetes STACK 53, the actuator STACK 54, UniFi STACK 69, a UniFi site's system STACK 70, the agent runtime STACK 77, agent evaluations STACK 78, the remediation and briefing agents STACK 79, proposals and the identity and interpretation agents STACK 80, service tokens for the feeds STACK 81.
 
 Not yet: the other collectors, most of the tools, the discovery, coverage and norm agent roles; automatic remediation.
 
@@ -292,6 +292,35 @@ What Nomos publishes, printed and served:
 uv run nomos feed catalog
 uv run nomos feed findings --after 0
 NOMOS_FEED_READERS='pallas=catalog' uv run nomos serve
+```
+
+A reader of the feeds is a service: a confidential client at the identity
+provider, named in `NOMOS_FEED_READERS` with the feeds it may read. For
+Pallas reading Nomos, create a confidential client (in Pocket ID, an OIDC
+client with a secret), give its id and secret to Pallas, and list the id:
+
+```bash
+NOMOS_FEED_READERS='<pallas-client-id>=catalog,control-results' uv run nomos serve
+```
+
+Pallas asks the identity provider for a token by client credentials. Pocket
+ID makes such a token out to the client that asked for it, not to Nomos, so
+on the feeds (and only there) Nomos accepts a service token whose audience
+is its own client, if that client is listed; the tools, answers and the web
+view still require `NOMOS_AUDIENCE` (STACK 81). `NOMOS_FEED_TOKENS`
+(`token=feed,feed`) replaces all of this with static tokens, for development
+only.
+
+Nomos reads Pallas the same way. Create a second confidential client for
+Nomos, and give its id and secret to `collect pallas`; it gets a token from
+`NOMOS_ISSUER`'s token endpoint and keeps it until a minute before it ends.
+Pallas knows this reader as `client:<client-id>` and grants it a
+`reader:<feed>` role for each of its three feeds. Without a client,
+`NOMOS_PALLAS_TOKEN` is sent as it is.
+
+```bash
+export NOMOS_PALLAS_CLIENT_ID=... NOMOS_PALLAS_CLIENT_SECRET=...
+uv run nomos collect pallas --url https://pallas.example.com
 ```
 
 The same server answers the tools over MCP at `/mcp`, for an agent

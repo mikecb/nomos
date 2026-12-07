@@ -202,3 +202,149 @@ def test_readers_are_read_from_the_environment(monkeypatch):
         "pallas": {"catalog", "inventory-changes"},
         "aletheia": {"findings"},
     }
+
+
+def client_token(issuer, client, aud=None, now=None, **extra):
+    """A client-credentials token as Pocket ID issues one: made out to the
+    client that asked for it, with no person in it."""
+    now = time.time() if now is None else now
+    claims = {
+        "iss": issuer.issuer,
+        "aud": [client if aud is None else aud],
+        "client_id": client,
+        "sub": f"client-{client}",
+        "iat": int(now),
+        "exp": int(now + 3600),
+        "scope": "",
+        "scp": [],
+    } | extra
+    return jwt.encode(claims, issuer.key, algorithm="ES256", headers={"kid": "dev"})
+
+
+def test_a_reader_s_own_client_token_reads_only_the_feeds_listed_for_it(store, w2, issuer):  # noqa: F811
+    from nomos import feeds, web
+
+    verifier = issuer.verifier(AUD)
+    readers = auth.feed_readers(store, verifier, {"pallas-client": {"catalog"}})
+    app = api.app(store, verifier, readers)
+    own = client_token(issuer, "pallas-client")
+    with pytest.raises(auth.WrongAudience):
+        verifier.verify(own)  # still not made out to Nomos
+    assert call(app, "GET", "/feeds/v1/catalog/snapshot", own)[0] == 200
+    assert call(app, "GET", "/feeds/v1/catalog/changes", own)[0] == 200
+    assert call(app, "GET", "/feeds/v1/findings/snapshot", own)[0] == 403
+    assert call(app, "GET", "/exports/v1/ocsf", own)[0] == 403
+
+    # A client not listed, or a token made out to a client other than its
+    # own, reads nothing.
+    for token in [
+        client_token(issuer, "stranger"),
+        client_token(issuer, "pallas-client", aud="stranger"),
+        client_token(issuer, "stranger", aud="pallas-client"),
+        client_token(issuer, "pallas-client", aud="nomos-web"),
+    ]:
+        assert call(app, "GET", "/feeds/v1/catalog/snapshot", token)[0] == 401
+    # Nor one with a person in it, one an agent holds, an expired one, or one
+    # signed by another key.
+    for token in [
+        client_token(issuer, "pallas-client", email="bob@example.org", email_verified=True),
+        client_token(issuer, "pallas-client", act={"sub": "agent:x"}),
+        client_token(issuer, "pallas-client", now=time.time() - 7200),
+        client_token(auth.DevIssuer(issuer.path.parent / "other.pem"), "pallas-client"),
+    ]:
+        assert call(app, "GET", "/feeds/v1/catalog/snapshot", token)[0] == 401
+    # The client may be named in azp instead, but not differently in both.
+    azp = client_token(issuer, "x", aud="pallas-client", client_id=None, azp="pallas-client")
+    assert call(app, "GET", "/feeds/v1/catalog/snapshot", azp)[0] == 200
+    both = client_token(issuer, "x", aud="pallas-client", azp="pallas-client")
+    assert call(app, "GET", "/feeds/v1/catalog/snapshot", both)[0] == 401
+
+    # Only the feeds take it: the tools, answers and the web view still
+    # require a token made out to Nomos.
+    status, got = call(app, "POST", "/mcp", own, {"jsonrpc": "2.0", "id": 1, "method": "ping"})
+    assert status == 401
+    assert call(app, "GET", f"/answers/v1/findings/{w2}", own)[0] == 401
+    assert call(app, "POST", f"/answers/v1/findings/{w2}/acknowledge", own)[0] == 401
+    with pytest.raises(auth.Unauthenticated):
+        auth.authenticate(store, verifier, f"Bearer {own}")
+    settings = web.WebSettings(issuer=issuer.issuer, session_secret="s" * 32)
+    from starlette.testclient import TestClient
+
+    client = TestClient(web.server(store, app, settings), follow_redirects=False)
+    assert client.get("/", headers={"Authorization": f"Bearer {own}"}).status_code == 303
+    r = client.get("/feeds/v1/catalog/snapshot", headers={"Authorization": f"Bearer {own}"})
+    assert r.status_code == 200
+
+    # A token made out to Nomos is read as before; static development
+    # tokens take no identity provider's token at all.
+    assert call(app, "GET", "/feeds/v1/catalog/snapshot", issuer.token(AUD, client="x"))[0] == 403
+    static = api.app(store, verifier, feeds.tokens_from_env() or {"dev": {"catalog"}})
+    assert call(static, "GET", "/feeds/v1/catalog/snapshot", own)[0] == 401
+    assert call(static, "GET", "/feeds/v1/catalog/snapshot", "dev")[0] == 200
+
+
+def test_nomos_gets_its_own_token_by_client_credentials(monkeypatch):
+    idp = "https://idp.example"
+    clock = [1000.0]
+    posted = []
+
+    def fetch(url):
+        assert url == f"{idp}/.well-known/openid-configuration"
+        return {"issuer": idp, "token_endpoint": f"{idp}/api/oidc/token"}
+
+    def post(url, fields):
+        posted.append((url, fields))
+        claims = {"exp": int(clock[0]) + 3600, "n": len(posted)}
+        return {"access_token": jwt.encode(claims, "k" * 32), "expires_in": 3600}
+
+    cc = auth.ClientCredentials(
+        idp, "reader", "s3cret", fetch=fetch, post=post, clock=lambda: clock[0]
+    )
+    first = cc.token()
+    assert posted == [
+        (
+            f"{idp}/api/oidc/token",
+            {"grant_type": "client_credentials", "client_id": "reader", "client_secret": "s3cret"},
+        )
+    ]
+    clock[0] += 3600 - 61
+    assert cc.token() == first and len(posted) == 1  # kept until a minute before it ends
+    clock[0] += 2
+    assert cc.token() != first and len(posted) == 2
+    assert "s3cret" not in repr(cc)
+
+    # A token that is not a JWT is kept for expires_in.
+    opaque = auth.ClientCredentials(
+        idp, "reader", "s3cret", fetch=fetch, post=lambda u, f: {"access_token": "opaque", "expires_in": 120},
+        clock=lambda: clock[0],
+    )  # fmt: skip
+    assert opaque.token() == "opaque" and opaque._until == clock[0] + 60
+
+    # Refused, or no token: said without the secret.
+    def refuse(url, fields):
+        raise OSError("HTTP Error 401: Unauthorized")
+
+    for bad in [refuse, lambda u, f: {"error": "invalid_client"}]:
+        with pytest.raises(auth.Unauthenticated) as e:
+            auth.ClientCredentials(idp, "reader", "s3cret", fetch=fetch, post=bad).token()
+        assert "s3cret" not in str(e.value) and "reader" in str(e.value)
+    with pytest.raises(auth.Unauthenticated, match="another issuer"):
+        auth.ClientCredentials(
+            idp, "reader", "s", fetch=lambda u: {"issuer": "https://evil"}, post=post
+        ).token()
+
+    # From the environment: none without a client id, and a client id needs
+    # its secret and an identity provider.
+    monkeypatch.delenv("NOMOS_PALLAS_CLIENT_ID", raising=False)
+    assert auth.ClientCredentials.from_env("NOMOS_PALLAS") is None
+    monkeypatch.setenv("NOMOS_PALLAS_CLIENT_ID", "reader")
+    monkeypatch.setenv("NOMOS_ISSUER", idp)
+    monkeypatch.delenv("NOMOS_PALLAS_CLIENT_SECRET", raising=False)
+    with pytest.raises(auth.Unauthenticated, match="SECRET"):
+        auth.ClientCredentials.from_env("NOMOS_PALLAS")
+    monkeypatch.setenv("NOMOS_PALLAS_CLIENT_SECRET", "s3cret")
+    got = auth.ClientCredentials.from_env("NOMOS_PALLAS")
+    assert (got.issuer, got.client_id) == (idp, "reader")
+    monkeypatch.setenv("NOMOS_ISSUER", "file:/tmp/dev.pem")
+    with pytest.raises(auth.Unauthenticated, match="identity provider"):
+        auth.ClientCredentials.from_env("NOMOS_PALLAS")

@@ -79,7 +79,8 @@ def _main(argv: list[str] | None = None) -> int:
     )
     c.add_argument(
         "--url",
-        help="for pallas: its base URL (token in NOMOS_PALLAS_TOKEN); for unifi: the console's, "
+        help="for pallas: its base URL (signed in as NOMOS_PALLAS_CLIENT_ID, or with "
+        "NOMOS_PALLAS_TOKEN); for unifi: the console's, "
         "https://HOST (API key in NOMOS_UNIFI_KEY)",
     )
     c.add_argument("--site", default="default", help="for unifi: the site to read")

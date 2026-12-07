@@ -46,11 +46,16 @@ ALGORITHMS = [
 ]  # never HS*, never none
 FRESH = timedelta(minutes=10)
 LEEWAY = 60
+EARLY = 60  # a token of our own is fetched again this many seconds before it expires
 DEV = "nomos-dev"
 
 
 class Unauthenticated(Exception):
     """The token is missing, malformed, expired, or not ours."""
+
+
+class WrongAudience(Unauthenticated):
+    """A good token from our issuer, but made out to someone other than Nomos."""
 
 
 class Forbidden(Exception):
@@ -108,6 +113,14 @@ def _get_json(url: str) -> dict:
         return json.load(r)
 
 
+def discover(issuer: str, fetch=_get_json) -> dict:
+    """The issuer's OpenID discovery document, which must name the issuer."""
+    meta = fetch(issuer.rstrip("/") + "/.well-known/openid-configuration")
+    if meta.get("issuer") != issuer:
+        raise Unauthenticated("the issuer's discovery document names another issuer")
+    return meta
+
+
 class Verifier:
     """Checks tokens from one issuer for one audience."""
 
@@ -127,15 +140,16 @@ class Verifier:
 
     def _keys(self, refresh: bool = False) -> list:
         if self._jwks is None or (refresh and not self._fixed):
-            meta = self.fetch(self.issuer.rstrip("/") + "/.well-known/openid-configuration")
-            if meta.get("issuer") != self.issuer:
-                raise Unauthenticated("the issuer's discovery document names another issuer")
+            meta = discover(self.issuer, self.fetch)
             self._jwks = self.fetch(meta["jwks_uri"])
         if not self._jwks.get("keys"):
             return []  # an issuer between keys publishes none for a moment
         return jwt.PyJWKSet.from_dict(self._jwks).keys
 
-    def verify(self, token: str) -> dict:
+    def verify(self, token: str, any_audience: bool = False) -> dict:
+        """The token's claims, if our issuer signed it, it has not expired and
+        it is made out to Nomos. `any_audience` leaves the audience to the
+        caller to judge: only the feeds do (`feed_readers`)."""
         try:
             header = jwt.get_unverified_header(token)
         except jwt.InvalidTokenError as e:
@@ -150,11 +164,16 @@ class Verifier:
                 token,
                 key.key,
                 algorithms=[header["alg"]],
-                audience=self.audience,
+                audience=None if any_audience else self.audience,
                 issuer=self.issuer,
                 leeway=LEEWAY,
-                options={"require": ["exp", "iat", "iss", "aud", "sub"]},
+                options={
+                    "require": ["exp", "iat", "iss", "aud", "sub"],
+                    "verify_aud": not any_audience,
+                },
             )
+        except jwt.InvalidAudienceError as e:
+            raise WrongAudience(str(e)) from e
         except jwt.InvalidTokenError as e:
             raise Unauthenticated(str(e)) from e
 
@@ -267,17 +286,61 @@ def require_person(p: Principal, action: str) -> int:
     return p.person
 
 
+def _audiences(claims: dict) -> list:
+    aud = claims.get("aud")
+    return [aud] if isinstance(aud, str) else list(aud or [])
+
+
+def self_audienced_client(claims: dict) -> str | None:
+    """The client a service token is for, if it was made out to that client
+    itself, as an identity provider such as Pocket ID issues a client's own
+    client-credentials token: no person in it, no one acting, and an audience
+    that names the client the token was issued to. Otherwise None."""
+    named = {c for c in (claims.get("azp"), claims.get("client_id")) if c}
+    if len(named) != 1 or "act" in claims:
+        return None  # no client, or two that disagree
+    client = named.pop()
+    if not isinstance(client, str):
+        return None
+    if claims.get("email") and claims.get("email_verified") is True:
+        return None
+    return client if client in _audiences(claims) else None
+
+
 def feed_readers(store: Store, verifier: Verifier, readers: dict[str, set[str]]):
-    """For the feeds: a service token's client is granted the feeds named for it."""
+    """For the feeds: a service token's client is granted the feeds named for it.
+
+    A service token made out to Nomos is a reader's as before. A token made
+    out to its own client instead (self-audienced) is accepted here, and only
+    here, if that client is named in `readers`: Nomos's audience is then
+    stood for by the list. The tools, answers and the web view keep the
+    audience check."""
 
     def authorize(token: str) -> set[str] | None:
         try:
             p = principal(store, verifier.verify(token))
+        except WrongAudience:
+            return self_audienced(token)
         except (Unauthenticated, Forbidden):
             return None
         if p.kind != "service":
             return set()
         return readers.get(p.client or p.subject, set())
+
+    def self_audienced(token: str) -> set[str] | None:
+        try:
+            claims = verifier.verify(token, any_audience=True)
+        except Unauthenticated:
+            return None
+        client = self_audienced_client(claims)
+        if client is None or client not in readers:
+            return None
+        try:
+            if principal(store, claims).kind != "service":
+                return None
+        except (Unauthenticated, Forbidden):
+            return None
+        return readers[client]
 
     return authorize
 
@@ -289,6 +352,84 @@ def readers_from_env() -> dict[str, set[str]]:
         client, _, names = part.partition("=")
         out[client.strip()] = {n.strip() for n in names.split(",") if n.strip()}
     return out
+
+
+# -- Nomos's own token, as a client of another service ------------------------------------
+
+
+def _post_form(url: str, fields: dict) -> dict:
+    from nomos import web
+
+    return web.exchange_code(url, fields)
+
+
+class ClientCredentials:
+    """A token for Nomos itself, as a service reading another's feeds: the
+    client-credentials grant (RFC 6749 4.4) at the issuer's token endpoint,
+    found by discovery, with the client's secret posted in the form
+    (client_secret_post). The token is kept until a minute before it expires.
+    Neither the secret nor the token is ever logged or put in an error."""
+
+    def __init__(
+        self,
+        issuer: str,
+        client_id: str,
+        client_secret: str,
+        fetch=_get_json,
+        post=_post_form,
+        clock=time.time,
+    ):
+        self.issuer, self.client_id = issuer, client_id
+        self._secret = client_secret
+        self.fetch, self.post, self.clock = fetch, post, clock
+        self._token: str | None = None
+        self._until = 0.0
+
+    def __repr__(self) -> str:
+        return f"ClientCredentials({self.issuer!r}, {self.client_id!r})"
+
+    @classmethod
+    def from_env(cls, prefix: str) -> ClientCredentials | None:
+        """From `{prefix}_CLIENT_ID` and `{prefix}_CLIENT_SECRET`, at NOMOS_ISSUER;
+        None if no client is configured."""
+        client_id = os.environ.get(f"{prefix}_CLIENT_ID", "").strip()
+        if not client_id:
+            return None
+        secret = os.environ.get(f"{prefix}_CLIENT_SECRET", "").strip()
+        issuer = os.environ.get("NOMOS_ISSUER", "")
+        if not secret:
+            raise Unauthenticated(f"{prefix}_CLIENT_ID is set and {prefix}_CLIENT_SECRET is not")
+        if not issuer or issuer.startswith("file:"):
+            raise Unauthenticated(f"{prefix}_CLIENT_ID needs NOMOS_ISSUER, an identity provider")
+        return cls(issuer, client_id, secret)
+
+    def token(self) -> str:
+        if self._token and self.clock() < self._until:
+            return self._token
+        why = f"no token for client {self.client_id} from {self.issuer}"
+        try:
+            endpoint = discover(self.issuer, self.fetch)["token_endpoint"]
+            answer = self.post(
+                endpoint,
+                {
+                    "grant_type": "client_credentials",
+                    "client_id": self.client_id,
+                    "client_secret": self._secret,
+                },
+            )
+        except (OSError, ValueError, KeyError) as e:
+            # Neither carries the form: an HTTP status, or what was missing.
+            raise Unauthenticated(f"{why}: {type(e).__name__}: {e}") from None
+        token = answer.get("access_token") if isinstance(answer, dict) else None
+        if not isinstance(token, str) or not token:
+            raise Unauthenticated(f"{why}: the answer held no access token")
+        now = self.clock()
+        try:
+            exp = float(jwt.decode(token, options={"verify_signature": False})["exp"])
+        except (jwt.InvalidTokenError, KeyError, TypeError, ValueError):
+            exp = now + float(answer.get("expires_in") or 0)
+        self._token, self._until = token, exp - EARLY
+        return token
 
 
 # -- a development issuer ------------------------------------------------------------------
