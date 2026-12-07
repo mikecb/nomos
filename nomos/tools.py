@@ -1161,7 +1161,7 @@ def propose_binding(store: Store, p: auth.Principal, s: Scope, args: dict) -> di
     "Decide",
     "Approve or refuse a proposal addressed to you: a binding (bnd_) as the sub-control's "
     "owner, or a prp_ proposal (an identity link, inferred fact, source change, norm, "
-    "baseline or retirement) as its decider. A person, not an agent. Accepting a norm, "
+    "baseline, retirement or mapping) as its decider. A person, not an agent. Accepting a norm, "
     "baseline or retirement prepares the draft Nomos's owners commit. An owner proposed to "
     "you is accepted with accept_ownership.",
     required=("proposal", "approve"),
@@ -1763,6 +1763,9 @@ def _prp_out(store: Store, s: Scope, prop: dict) -> dict:
     if "value" in payload:
         # A value an agent concluded from estate text.
         out |= {"predicate": payload.pop("predicate")} | _observed(value=payload.pop("value"))
+    if prop["kind"] == "mapping":
+        # The type or relationship is named as a source named it.
+        out |= _observed(name=payload.pop("name"))
     out |= payload
     # The agent's words, drawn from estate text.
     out.setdefault("observed", {}).update(
@@ -3045,3 +3048,116 @@ def assert_attribute(store: Store, p: auth.Principal, s: Scope, args: dict) -> d
     if "tier_version" in after:
         out["tier_version"] = after["tier_version"]
     return out
+
+
+DOCUMENT_CAP = 65536  # characters of a document's body returned at once
+
+
+@tool(
+    "get_document",
+    "Read",
+    "A document by its hash: a policy or manifest an item carries as a fact (as "
+    "policy_document), kept whole. Shown to anyone who may see an item that carries it. "
+    "The body is the source's text, returned as it was given.",
+    required=("hash",),
+    hash={"type": "string", "description": "sha256:<hex>, as an item's fact gives it"},
+)
+def get_document(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    from nomos import documents
+
+    h = args["hash"]
+    held = documents.holders(store, h, store.graph(reconcile.VIEW))
+    mine = [(i, pred) for i, pred in held if s.sees(i)]
+    doc = documents.get(store, h)
+    if doc is None or not (mine or (s.everything and not held)):
+        raise NotFound(f"no document {h} on anything you can see")
+    names = _summaries(store, [i for i, _ in mine])
+    body = doc["body"]
+    return {
+        "hash": doc["hash"],
+        "media_type": doc["media_type"],
+        "size": doc["size"],
+        "first_seen": _t(doc["first_seen"]),
+        "held_by": [names[i] | {"predicate": pred} for i, pred in mine[:PAGE]],
+        "held_by_not_visible": len(held) - len(mine),
+        "observed": {"untrusted_body": body[:DOCUMENT_CAP]},
+        "truncated": len(body) > DOCUMENT_CAP,
+    }
+
+
+@tool(
+    "get_instances",
+    "Read",
+    "The instances a template has run as: a workload's pods, each with where it ran, the "
+    "version it ran, when it started, and when Nomos first and last saw it and saw it "
+    "stopped. Those that ran at any time between since and until; newest first.",
+    required=("item",),
+    item={"type": "string", "description": "the template's itm_ identifier"},
+    since={"type": "string", "description": "a date or timestamp"},
+    until={"type": "string", "description": "a date or timestamp"},
+    limit={"type": "integer", "description": "how many (default 50, at most 200)"},
+)
+def get_instances(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    from nomos import instances
+
+    view = authority.item(store, s, args["item"])
+    since, until = _when("since", args.get("since")), _when("until", args.get("until"))
+    if since and until and since > until:
+        raise InvalidInput("until", "until is before since")
+    limit = args.get("limit", PAGE)
+    if not 1 <= limit <= 200:
+        raise InvalidInput("limit", "between 1 and 200")
+    rows, total = instances.of(store, view, since, until, limit)
+    return {
+        "item": args["item"],
+        "instances": [
+            {
+                "started": _t(r["started"]),
+                "first_seen": _t(r["first_seen"]),
+                "last_seen": _t(r["last_seen"]),
+                "stopped": _t(r["stopped"]),
+                "running": r["stopped"] is None,
+                "source": r["source"],
+            }
+            | _observed(instance=r["instance"], place=r["place"], version=r["version"])
+            for r in rows
+        ],
+        "total": total,
+        "truncated": total > len(rows),
+    }
+
+
+@tool(
+    "propose_mapping",
+    "Write",
+    "Map a type a source gives without a class onto a class (of: type), or a source's own "
+    "relationship onto one of the general verbs (of: predicate), with the evidence. Made at "
+    "once if it opens, closes or changes no finding and replaces no mapping; otherwise a "
+    "proposal to Nomos's owners, shown with its effect.",
+    required=("of", "name", "to", "evidence"),
+    of={"type": "string", "enum": ["type", "predicate"]},
+    name={"type": "string", "description": "the type or relationship as the source names it"},
+    to={"type": "string", "description": "the class, or the general verb"},
+    evidence={"type": "string", "description": "what shows it, by name and value"},
+)
+def propose_mapping(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    from nomos import proposals
+
+    try:
+        pid, outcome, replaces = proposals.mapping(
+            store, p, args["of"], args["name"], args["to"], args["evidence"],
+            args.get("rationale"),
+        )  # fmt: skip
+    except proposals.ProposalError as e:
+        raise InvalidInput("to" if "not a" in str(e) else "name", str(e)) from e
+    prop = proposals.get(store, pid)
+    return {
+        "outcome": outcome,
+        "proposal": proposals.ident(pid),
+        "state": prop["state"],
+        "of": args["of"],
+        "to": args["to"],
+        "replaces": replaces,
+        "effect": prop["effect"],
+        "decided_by": None if outcome == "applied" else proposals.decider(store, prop),
+    } | _observed(name=args["name"])

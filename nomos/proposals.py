@@ -46,7 +46,7 @@ ASSERTED = "asserted/ownership"
 INFERRED_RANK = 2_000_000_000  # below every collected source
 ASSERTED_RANK = 0  # above every collected source
 KINDS = ("identity_link", "inferred_fact", "owner", "source_scope", "norm", "baseline",
-         "retirement")  # fmt: skip
+         "retirement", "mapping")  # fmt: skip
 NORM_KINDS = ("norm", "baseline", "retirement")
 NORM_PACKAGE = "nomos.norms."
 SEVERITIES = ("critical", "high", "medium", "low")
@@ -222,6 +222,35 @@ def inferred_fact(
         _write_fact(store, pid, view, predicate, value)
     reconcile.reconcile(store)
     return pid, "applied"
+
+
+def mapping(
+    store: Store, p: Principal, of: str, name: str, to: str, evidence: str,
+    rationale: str | None = None,
+) -> tuple[int, str, str | None]:  # fmt: skip
+    """A type mapped onto a class, or a source's relationship onto a general
+    verb (mappings.py). Made at once if it moves no finding; otherwise it
+    waits on Nomos's owners, whose schema it is. Returns the proposal,
+    whether it was applied, and what it replaces."""
+    from nomos import mappings
+
+    if not evidence:
+        raise ProposalError("a mapping gives its evidence")
+    try:
+        replaces = mappings.check(store, of, name, to)
+    except mappings.MappingError as e:
+        raise ProposalError(str(e)) from e
+    e = effect(store, [{"type": "add_mapping", "of": of, "name": name, "to": to}])
+    payload = {"of": of, "name": name, "to": to, "replaces": replaces}
+    if _moves(e) or replaces:
+        pid = _create(store, "mapping", p, None, [], payload, evidence, rationale, e)
+        return pid, "proposed", replaces
+    with store.conn.transaction():
+        pid = _create(store, "mapping", p, None, [], payload, evidence, rationale, e,
+                      state="applied")  # fmt: skip
+        mappings.apply(store, of, name, to, _by(p), pid)
+    reconcile.reconcile(store)
+    return pid, "applied", replaces
 
 
 def _owner(store: Store, view: int) -> int | None:
@@ -756,6 +785,15 @@ def decide_on(store: Store, p: Principal, pid: int, accept: bool, note: str | No
                 _adopt_draft(store, p, pid, prop)
             elif prop["kind"] == "retirement":
                 _retire_draft(store, p, pid, prop)
+            elif prop["kind"] == "mapping":
+                from nomos import mappings
+
+                pl = prop["payload"]
+                try:
+                    mappings.check(store, pl["of"], pl["name"], pl["to"])
+                except mappings.MappingError as e:
+                    raise ProposalError(str(e)) from e
+                mappings.apply(store, pl["of"], pl["name"], pl["to"], by, pid)
             elif prop["kind"] == "owner":
                 (view,) = prop["subject"]
                 if _owner(store, view) is not None:

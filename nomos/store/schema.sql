@@ -757,7 +757,7 @@ CREATE INDEX IF NOT EXISTS proposal_open ON proposal (state, kind);
 ALTER TABLE proposal DROP CONSTRAINT IF EXISTS proposal_kind_check;
 ALTER TABLE proposal ADD CONSTRAINT proposal_kind_check
     CHECK (kind IN ('identity_link', 'inferred_fact', 'owner', 'source_scope', 'norm', 'baseline',
-                    'retirement'));
+                    'retirement', 'mapping'));
 
 -- Who answers for a source: keeps its access and coverage working, and
 -- answers its coverage gaps (DESIGN 14). Named by Nomos's owners.
@@ -836,4 +836,50 @@ CREATE TABLE IF NOT EXISTS benchmark_release (
     at          timestamptz NOT NULL,
     job         bigint REFERENCES agent_job (id),
     UNIQUE (benchmark, version)
+);
+
+-- Large or unstructured configuration, kept whole by its hash (DESIGN 5.3,
+-- STACK 87): an item carries the hash as a fact. Never changed or removed;
+-- the same text is kept once however many items hold it.
+CREATE TABLE IF NOT EXISTS document (
+    hash       text PRIMARY KEY,           -- sha256:<hex> of the body
+    media_type text NOT NULL,
+    size       int NOT NULL,
+    body       text NOT NULL,
+    first_seen timestamptz NOT NULL
+);
+
+-- Short-lived instances of an immutable template (DESIGN 6.6, STACK 4.3):
+-- a log, not items. `template` is the template's source record. A row is
+-- open while the instance is seen; `stopped` is the first complete read
+-- that did not see it, so it stopped between `last_seen` and then.
+CREATE TABLE IF NOT EXISTS instance_log (
+    template   bigint NOT NULL REFERENCES item,
+    instance   text NOT NULL,
+    place      text,
+    version    text,
+    started    timestamptz,
+    first_seen timestamptz NOT NULL,
+    last_seen  timestamptz NOT NULL,
+    stopped    timestamptz,
+    PRIMARY KEY (template, instance, first_seen)
+);
+CREATE INDEX IF NOT EXISTS instance_log_open ON instance_log (template) WHERE stopped IS NULL;
+
+-- The schema as data (DESIGN 5.4): a type a source gives no class
+-- (`Unmapped`) mapped to one, and a source's relationship mapped onto a
+-- general verb. The reconciler applies both to the view.
+CREATE TABLE IF NOT EXISTS type_mapping (
+    type     text PRIMARY KEY,
+    class    text NOT NULL,
+    by       text NOT NULL,
+    at       timestamptz NOT NULL,
+    proposal bigint
+);
+CREATE TABLE IF NOT EXISTS verb_mapping (
+    predicate text PRIMARY KEY,
+    verb      text NOT NULL,
+    by        text NOT NULL,
+    at        timestamptz NOT NULL,
+    proposal  bigint
 );

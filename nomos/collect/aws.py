@@ -74,6 +74,7 @@ from datetime import datetime
 from fnmatch import fnmatchcase
 from urllib.parse import unquote
 
+from nomos import documents
 from nomos.collect import lit
 from nomos.collect.http import TIMEOUT
 from nomos.store import Assertion, RunStats, Store
@@ -100,7 +101,7 @@ ROLE = [
     "service_linked", "created",
 ]  # fmt: skip
 GRANT = ["policy", "grants_to", "on", "member_type", "defined_by"]
-POLICY = ["policy_name", "allows", "allows_except"]
+POLICY = ["policy_name", "allows", "allows_except", "policy_document"]
 TRAIL = [
     "trail_name", "home_region", "multi_region", "organization_trail", "logging",
     "delivering", "delivery_error",
@@ -251,6 +252,8 @@ class Reading:
     # settings could not be fetched leaves only that bucket unknown.
     uncovered_items: dict[str, set[str]] = field(default_factory=dict)
     refused: list[str] = field(default_factory=list)
+    # Policy text, kept whole by its hash (nomos/documents.py): {hash: body}.
+    documents: dict[str, str] = field(default_factory=dict)
     users: int = 0
     roles: int = 0
     buckets: int = 0
@@ -540,6 +543,10 @@ def read_account(
             return
         named, excepting = allows(doc)
         say(out, pkey, "Role", typ, "policy_name", name)
+        body = documents.canonical(doc)
+        h = documents.digest(body)
+        out.documents[h] = body
+        say(out, pkey, "Role", typ, "policy_document", h)
         for action in named:
             say(out, pkey, "Role", typ, "allows", action)
         say(out, pkey, "Role", typ, "allows_except", excepting)
@@ -806,6 +813,8 @@ def collect(
     was so, if not now: a recording's time."""
     out = []
     for reading in read_account(fetch, owner_tag, issuers):
+        for body in reading.documents.values():
+            documents.put(store, body)
         stats = store.collect(
             GRAPH,
             [reading.scope],

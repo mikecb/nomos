@@ -5,18 +5,18 @@ Status: draft v0.3 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md),
 
 The tool interface is how every agent, a person's or the platform's, works
 with Nomos. It is served over the Model Context Protocol. There are 61
-tools, each named for a task someone actually has. Fifty-seven are built
-(STACK 25, 27, 32, 52, 54, 64, 66, 68, 77, 80, 82, 83, 84, 85, 86): `whoami`, `list_my_actions`, `search_items`, `get_item`,
+tools, each named for a task someone actually has. Sixty are built
+(STACK 25, 27, 32, 52, 54, 64, 66, 68, 77, 80, 82, 83, 84, 85, 86, 87): `whoami`, `list_my_actions`, `search_items`, `get_item`,
 `explain_view`, `get_history`, `diff`, `find_path`, `evaluate`, `get_system`
 and `assert_not_same` (STACK 85), `propose_system` and `assert_attribute`
-(STACK 86),
+(STACK 86), `get_document`, `get_instances` and `propose_mapping` (STACK 87),
 `list_norms`, `get_norm`, `propose_norm` and `propose_baseline` (STACK 83),
 `propose_retirement` (STACK 84), `get_neighbourhood`, `draft_human_action`, `get_approval`, `reach`, `what_if`,
 `list_systems`, `list_findings`, `get_finding`, `acknowledge_finding`,
 `request_waiver`, `dispute_norm`, `decide_waiver`, `confirm_system`,
 `list_bindings`, `get_control_result`, `propose_binding`,
 `decide_proposal` (for bindings, identity links, inferred facts, source
-changes, norms, baselines and retirements),
+changes, norms, baselines, retirements and mappings),
 `propose_identity_link`, `record_inferred_fact`, `propose_owner` and
 `list_sources`, `get_coverage` (for an item or a source; a selector or norm
 is not yet), `list_leads`, `get_run` and `request_run` (STACK 82), and
@@ -116,8 +116,8 @@ effective severity, then age.
 | `get_neighbourhood` | Read | What an item is related to, along chosen verbs, to a chosen depth. Built one step deep, both ways, saying how well each relationship is known (STACK 64). |
 | `reach` | Read | What can reach an item, or what an item can reach, along chosen verbs, optionally avoiding kinds or systems. See 3.1. |
 | `find_path` | Read | One or more paths between two items or selectors, with each hop's fact and source. Built (STACK 85) with at least one end an item; each further path shares no item with those before it. |
-| `get_instances` | Read | The log of short-lived instances of an immutable template: what ran where, when, from which version. |
-| `get_document` | Read | A stored configuration document by its hash, as `untrusted_` text. |
+| `get_instances` | Read | The log of short-lived instances of an immutable template: what ran where, when, from which version. Built (STACK 87) for Kubernetes workloads' pods. |
+| `get_document` | Read | A stored configuration document by its hash, as `untrusted_` text. Built (STACK 87) for AWS policies, to whoever sees an item that carries it. |
 
 ### 2.3 Sources and coverage
 
@@ -148,7 +148,7 @@ effective severity, then age.
 | `record_inferred_fact` | Write | A fact concluded from other facts or from a document, with the evidence it rests on. Stored as inferred, ranked below every collected source. Applied if it changes no finding; otherwise a proposal. |
 | `propose_identity_link` | Write | That two source records are, or are not, the same item, with evidence. Applied if an identification rule makes it; a proposal if it rests on judgement or would open or close a finding. |
 | `assert_not_same` | Decide | A person states that two records are different things. No rule or agent overrides it. Built (STACK 85) for someone who answers for one of the two, or Nomos's owners. |
-| `propose_mapping` | Write | Map an unmapped type or predicate onto a class or general verb. Applied if it changes no finding; otherwise a proposal to Nomos's owners. |
+| `propose_mapping` | Write | Map an unmapped type or predicate onto a class or general verb. Applied if it changes no finding; otherwise a proposal to Nomos's owners. Built (STACK 87); replacing a mapping is always a proposal. |
 
 ### 2.6 Norms and bindings
 

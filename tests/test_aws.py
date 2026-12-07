@@ -226,6 +226,11 @@ def by_norm(store):
 def test_the_norms_on_one_account(store, opa):  # noqa: F811
     rules.adopt(store, rules.load_norms(NORMS, opa), "ana")
     aws.collect(store, aws.dict_fetch(recorded()))
+    # Every policy read is kept whole, by its hash.
+    (kept,) = store.conn.execute(
+        "SELECT count(*) FROM document WHERE media_type = 'application/json'"
+    ).fetchone()
+    assert kept >= 2
     rules.evaluate(store, opa)
     got = by_norm(store)
     assert got["root_account"] == {KEY: "deviates"}
@@ -522,9 +527,13 @@ def test_roles_and_what_their_policies_allow():
                      "defined_by": [f"aws:policy:{APP_POLICY}"]}  # fmt: skip
     # A managed policy is read in a scope of its own; a Deny is not read.
     assert policy.scope == f"aws:policy:{APP_POLICY}"
-    assert said(policy, f"aws:policy:{APP_POLICY}") == {
+    got = said(policy, f"aws:policy:{APP_POLICY}")
+    (h,) = got.pop("policy_document")
+    assert got == {
         "policy_name": ["app-policy"], "allows": ["ec2:Describe*", "s3:GetBucketTagging"],
         "allows_except": [False]}  # fmt: skip
+    # The policy is kept whole, by the hash of its canonical text.
+    assert h.startswith("sha256:") and json.loads(policy.documents[h])["Statement"]
     # An inline policy, URL-encoded as the API gives it.
     inline = said(iam, f"aws:inline_policy:{ACCT}:app:queue")
     assert inline["allows"] == ["sqs:SendMessage"]
