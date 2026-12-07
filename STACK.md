@@ -5541,3 +5541,72 @@ Short of the design, and known to be:
   repository files are not yet kept.
 - The instance log is Kubernetes pods only; serverless invocations and
   autoscaled hosts have no collector yet.
+
+## 88. The automatic tier, and owners' exclusions from it, 2026-12-07
+
+DESIGN 9.3's first tier, which STACK 54 left out ("nothing is automatic"),
+and `set_auto_exclusion`, the last tool of TOOLS 2 to be built.
+
+**Making an action automatic** is a second decision of Nomos's owners,
+separate from enabling it, through `enable_action` with `automatic` (one
+or the other per call, never both). It is human-only: a Nomos owner, signed
+in themselves recently (`make_automatic` joins `auth.HUMAN_ONLY`), and it
+goes in the decision ledger as `make_automatic` or `withdraw_automatic`.
+It is refused for an action that is not enabled or cannot be undone
+(`Action.reversible`), and until the action's record supports it: at least
+`AUTO_RECORD` (three) runs approved by owners and verified by a collector,
+and none of its last `AUTO_LOOKBACK` (ten) runs undone or reverted. The
+record is shown by `list_actions` and with every decision. Withdrawing it
+takes effect at once; withdrawing the action withdraws its being automatic
+too (`action_automatic` cascades from `action_enabled`).
+
+**When a remediation is approved without its owner.** `request_remediation`
+still asks; `actuate.not_automatic` says whether it may skip the wait, and
+the first condition that fails is kept on the request's step as
+`not_automatic`. Every one must hold:
+
+- the action is automatic, and reversible;
+- the finding's norm names the action in its own declaration (`action:`),
+  not only the action naming the norm. `aws.bucket_public_access` now
+  names `aws.s3.block_public_access`;
+- the item has an owner, who could have excluded it, and has not;
+- the item is not built from a declaration (9.2), where the change belongs;
+- its blast radius is within the action's limit (`Action.blast_limit`, five
+  related items for the S3 action);
+- the automatic remediations waiting on the actuator are under the
+  action's ceiling per run.
+
+Preconditions are the action's own, read from facts as the request is
+made and on a fresh observation as it is applied, as for any remediation.
+Then it is approved as a step taken by no person, marked `automatic`, and
+the actuator applies it like any other. It raises a change record first,
+which records it as approved "automatically, as a standard change", and it
+does not act without one. It verifies by observation and undoes what is not
+seen to conform.
+
+**The actuator checks again.** Before it applies an automatic remediation
+it asks every condition again (all but the queue, since it holds the
+ceiling itself). One that no longer holds, because the owner excluded the
+item since or the action was made manual, is handed back to the item's
+owner as `requested`, saying why, and counted as `handed_back`.
+
+**Owners' exclusions** (`set_auto_exclusion`, Decide). An owner keeps one
+item they own, or everything they own now and later, from automatic
+remediation, and lifts that. Excluding is easy on purpose, like stopping:
+their agent may do it for them. Lifting is the owner's own act
+(`lift_auto_exclusion` is `PERSON_ONLY`). Both go in the ledger. An
+exclusion is kept, with when it was lifted and by whom, and `list_actions`
+shows the caller's own.
+
+**The owner sees it.** `list_my_actions` gains `applied_automatically`:
+the automatic remediations of the caller's items with any step in the last
+two weeks. It stands in for the owner's digest that DESIGN 9.3 names, until
+there is a digest.
+
+Short of the design, and known to be:
+
+- The limit is a count per run and a blast radius per item. DESIGN 9.4's
+  rate, and its share of a scope touched at once, are not yet held.
+- Change windows and freezes are obeyed only where the change process has
+  them; the table of last resort has none.
+- The record needed is Nomos's constant, not set per action.

@@ -12,6 +12,10 @@ Who may do what:
 
     enabling an action          a Nomos owner, signed in recently; for the
                                 whole estate or not at all; in the ledger
+    making it automatic         the same, as a separate decision, once it
+                                has a record of verified runs
+    excluding items from that   their owner, or their agent, at any time;
+                                lifting it, the owner themselves
     asking for a remediation    anyone who can see the finding, an agent too
     approving or refusing one   the item's owner, signed in recently
     applying it                 the actuator (`nomos actuate`) and nothing else
@@ -19,8 +23,15 @@ Who may do what:
                                 the items they own
     lifting a stop              whoever could set it, signed in recently
 
-Nothing is automatic in this version. Each remediation is approved finding
-by finding by the owner of the item.
+An action may later be made automatic, by Nomos's owners again, as a
+second decision (DESIGN 9.3). Then a remediation of it is approved without
+waiting for the item's owner only when every condition holds: the
+finding's norm names the action, the action is reversible, the item has an
+owner and they have not excluded it, it is not built from a declaration,
+its blast radius is within the action's limit, and this run has room under
+the action's ceiling. Otherwise it waits for the owner as before, saying
+why. The actuator checks again before it acts, and hands back to the owner
+anything no longer automatic.
 
 Only the actuator holds write credentials, and the tools never call it. It
 takes approved remediations one at a time:
@@ -60,6 +71,10 @@ Fetch = Callable[..., dict]
 
 IN_FLIGHT = ("requested", "approved", "applied")
 REVERSALS = 2  # reversals of one action on one item that stop it there
+# Before an action is made automatic: this many runs approved by owners and
+# verified, and none of its last AUTO_LOOKBACK runs undone or reverted.
+AUTO_RECORD = 3
+AUTO_LOOKBACK = 10
 
 
 class NotNeeded(Exception):
@@ -87,6 +102,8 @@ class Action:
     apply: Callable[[Fetch, dict], None]
     revert: Callable[[Fetch, dict, dict], None]
     notes: Callable[[Store, int], list[str]] = lambda store, item: []
+    reversible: bool = True  # only a reversible action may be automatic
+    blast_limit: int = 5  # the most related items an automatic run may touch
 
     def describe(self) -> dict:
         return {
@@ -100,6 +117,8 @@ class Action:
             "verify_within_hours": int(self.verify_within.total_seconds() // 3600),
             "ceiling_per_run": self.ceiling,
             "identity": self.identity,
+            "reversible": self.reversible,
+            "blast_limit_automatic": self.blast_limit,
         }
 
 
@@ -273,6 +292,111 @@ def enable(store: Store, p: Principal, name: str, on: bool = True) -> None:
         decide._record(store, what, name, me, p.record(), version=a.version)
 
 
+def automatic(store: Store) -> set[str]:
+    return {r[0] for r in store.conn.execute("SELECT action FROM action_automatic")}
+
+
+def record(store: Store, name: str) -> dict:
+    """An action's runs as approved by owners, by how they ended, and the
+    ends of its latest runs of any kind."""
+    by_state = dict(
+        store.conn.execute(
+            "SELECT state, count(*) FROM remediation WHERE action = %s AND NOT automatic "
+            "GROUP BY 1",
+            (name,),
+        ).fetchall()
+    )
+    latest = [
+        r[0]
+        for r in store.conn.execute(
+            "SELECT state FROM remediation WHERE action = %s AND state NOT IN "
+            "('requested', 'approved', 'applied', 'refused') ORDER BY id DESC LIMIT %s",
+            (name, AUTO_LOOKBACK),
+        )
+    ]
+    return {"approved_by_owners": by_state, "latest": latest}
+
+
+def make_automatic(store: Store, p: Principal, name: str, on: bool = True) -> None:
+    """Make an enabled action automatic, or withdraw that at once. A second
+    decision of Nomos's owners, apart from enabling it."""
+    me = decide._nomos_owner(store, p, "make_automatic" if on else "enable_action")
+    a = action(name)
+    if on:
+        if name not in enabled(store):
+            raise ValueError(f"{name} is not enabled; enable it first")
+        if not a.reversible:
+            raise ValueError(f"{name} cannot be undone, so it is never automatic")
+        rec = record(store, name)
+        verified = rec["approved_by_owners"].get("verified", 0)
+        if verified < AUTO_RECORD:
+            raise ValueError(
+                f"{name} has {verified} verified runs approved by owners; "
+                f"{AUTO_RECORD} are needed before it is automatic"
+            )
+        if bad := [x for x in rec["latest"] if x in ("undone", "reverted")]:
+            raise ValueError(f"{name} was {bad[0]} in its last {AUTO_LOOKBACK} runs")
+    with store.conn.transaction():
+        if on:
+            store.conn.execute(
+                "INSERT INTO action_automatic (action, made_by, made_at) VALUES (%s, %s, %s) "
+                "ON CONFLICT DO NOTHING",
+                (name, me, store.clock()),
+            )
+        else:
+            store.conn.execute("DELETE FROM action_automatic WHERE action = %s", (name,))
+        decide._record(store, "make_automatic" if on else "withdraw_automatic", name, me,
+                       p.record(), version=a.version)  # fmt: skip
+
+
+def exclusions(store: Store, person: int | None = None) -> list[dict]:
+    rows = store.conn.execute(
+        "SELECT id, person, item, at FROM auto_exclusion WHERE lifted_at IS NULL "
+        "AND (%(p)s::bigint IS NULL OR person = %(p)s) ORDER BY id",
+        {"p": person},
+    ).fetchall()
+    return [dict(zip(("id", "person", "item", "at"), r, strict=True)) for r in rows]
+
+
+def exclude(store: Store, p: Principal, item: int | None, on: bool = True) -> bool:
+    """An owner keeps their items, all of them or one, from automatic
+    remediation, or lifts that. Excluding is easy on purpose: their agent
+    may. Lifting is the owner's own act. Returns whether anything changed."""
+    me = auth.require_person(p, "exclude_from_automatic" if on else "lift_auto_exclusion")
+    if item is not None and _owner_of_item(store, item) != me:
+        raise Forbidden("only the item's owner can keep it from automatic remediation")
+    with store.conn.transaction():
+        if on:
+            changed = store.conn.execute(
+                "INSERT INTO auto_exclusion (person, item, by_item, at) VALUES (%s, %s, %s, %s) "
+                "ON CONFLICT (person, coalesce(item, 0)) WHERE lifted_at IS NULL DO NOTHING",
+                (me, item, me, store.clock()),
+            ).rowcount
+        else:
+            changed = store.conn.execute(
+                "UPDATE auto_exclusion SET lifted_by = %s, lifted_at = %s WHERE person = %s "
+                "AND item IS NOT DISTINCT FROM %s AND lifted_at IS NULL",
+                (me, store.clock(), me, item),
+            ).rowcount
+        if changed:
+            decide._record(store, "exclude_from_automatic" if on else "lift_auto_exclusion",
+                           _key(store, item) if item else "all", me, p.record())  # fmt: skip
+    return bool(changed)
+
+
+def excluded(store: Store, item: int) -> str | None:
+    """Why the item's owner keeps it from automatic remediation, if they do."""
+    owner = _owner_of_item(store, item)
+    for x in exclusions(store, owner) if owner else []:
+        if x["item"] in (None, item):
+            return (
+                "its owner keeps "
+                + ("all their items" if x["item"] is None else "it")
+                + (" from automatic remediation")
+            )
+    return None
+
+
 def stop(store: Store, p: Principal, everything: bool, why: str) -> int:
     """Stop every action (a Nomos owner), or every action on the items the
     caller owns (anyone). Stopping is easy on purpose: an agent may too."""
@@ -377,6 +501,44 @@ def applicable(store: Store, finding: int) -> list[Action]:
     ]
 
 
+def not_automatic(store: Store, a: Action, finding: int, queued: bool = True) -> str | None:
+    """Why a remediation of the finding by the action must wait for the
+    item's owner (DESIGN 9.3), or None if it may be applied automatically.
+    `queued` counts the automatic remediations waiting on the actuator
+    against the action's ceiling, as a request does; the actuator, which
+    holds the ceiling itself, does not."""
+    f = _finding(store, finding)
+    if a.name not in automatic(store):
+        return "the action is enabled but not automatic"
+    if not a.reversible:
+        return "the action cannot be undone"
+    named = store.conn.execute(
+        "SELECT 1 FROM norm WHERE name = %s AND retired_at IS NULL AND meta->>'action' = %s",
+        (f["norm"], a.name),
+    ).fetchone()
+    if not named:
+        return "the finding's norm does not name the action"
+    if _owner_of_item(store, f["item"]) is None:
+        return "the item has no owner, who could keep it from automatic remediation"
+    if why := excluded(store, f["item"]):
+        return why
+    if declared_by(store, f["item"]):
+        return "the item is built from a declaration, which is where to change it"
+    if len(radius := blast(store, f["item"])) > a.blast_limit:
+        return (
+            f"its blast radius ({len(radius)} items) is over the action's limit ({a.blast_limit})"
+        )
+    if queued:
+        (waiting,) = store.conn.execute(
+            "SELECT count(*) FROM remediation WHERE action = %s AND automatic "
+            "AND state = 'approved'",
+            (a.name,),
+        ).fetchone()
+        if waiting >= a.ceiling:
+            return f"the run's limit of {a.ceiling} automatic remediations is reached"
+    return None
+
+
 def _reversals(store: Store, name: str, item: int) -> int:
     return store.conn.execute(
         "SELECT count(*) FROM remediation WHERE action = %s AND item = %s AND state = 'reverted'",
@@ -398,6 +560,8 @@ def plan(store: Store, finding: int) -> list[dict]:
             "notes": a.notes(store, f["item"]),
             "declared_by": declared_by(store, f["item"]),
             "stopped": stopped(store, a.name, f["item"]),
+            "automatic": a.name in automatic(store),
+            "not_automatic": not_automatic(store, a, finding),
             "reversals": _reversals(store, a.name, f["item"]),
         }
         try:
@@ -418,7 +582,9 @@ def _step(store: Store, rid: int, state: str, by: int | None, **detail) -> None:
 
 
 def request(store: Store, p: Principal, finding: int, name: str, why: str | None = None) -> int:
-    """Ask for an action on a finding. It waits for the item's owner."""
+    """Ask for an action on a finding. It waits for the item's owner, unless
+    the action is automatic and every condition of 9.3 holds: then it is
+    approved, as a standard change, for the actuator to apply."""
     # A person or their agent, or the remediation agent under its job (DESIGN
     # 10.3): either way it waits for the item's owner to approve it.
     if p.kind == "service" or (p.person is None and p.role != "remediation"):
@@ -446,20 +612,27 @@ def request(store: Store, p: Principal, finding: int, name: str, why: str | None
             (name, a.version, finding, f["item"], Jsonb(params),
              Jsonb(blast(store, f["item"]))),
         ).fetchone()  # fmt: skip
+        why_not = not_automatic(store, a, finding)
         _step(store, rid, "requested", p.person, via=p.record(),
-              **({"why": why} if why else {}))  # fmt: skip
+              **({"why": why} if why else {}), **({"not_automatic": why_not} if why_not else {}))  # fmt: skip
+        if why_not is None:
+            store.conn.execute("UPDATE remediation SET automatic = true WHERE id = %s", (rid,))
+            _step(store, rid, "approved", None, automatic=True)
     return rid
 
 
 def _remediation(store: Store, rid: int) -> dict:
     row = store.conn.execute(
         "SELECT id, action, version, finding, item, params, blast, state, previous, change_ref, "
-        "applied_at, due_by FROM remediation WHERE id = %s",
+        "applied_at, due_by, automatic FROM remediation WHERE id = %s",
         (rid,),
     ).fetchone()
     if not row:
         raise ValueError(f"no remediation {rid}")
-    cols = "id action version finding item params blast state previous change_ref applied_at due_by"
+    cols = (
+        "id action version finding item params blast state previous change_ref applied_at due_by "
+        "automatic"
+    )
     return dict(zip(cols.split(), row, strict=True))
 
 
@@ -573,7 +746,9 @@ def _apply_one(store, r, a, writer, changes, counts) -> None:
         "change": a.change,
         "blast_radius": r["blast"],
         "undo": a.undo,
-        "approved": [s for s in get(store, rid)["steps"] if s["state"] == "approved"][-1]["by"],
+        "approved": "automatically, as a standard change"
+        if r["automatic"]
+        else [s for s in get(store, rid)["steps"] if s["state"] == "approved"][-1]["by"],
     }
     try:
         ref = changes.raise_record(rid, record)
@@ -696,6 +871,14 @@ def run(store: Store, writers: dict[str, Fetch], changes: ChangeProcess | None =
             continue
         if done[a.name] >= a.ceiling:
             counts["held"] += 1
+            continue
+        # Approved automatically: every condition again, now. One that no
+        # longer holds hands it back to the item's owner.
+        if r["automatic"] and (why := not_automatic(store, a, r["finding"], queued=False)):
+            with store.conn.transaction():
+                store.conn.execute("UPDATE remediation SET automatic = false WHERE id = %s", (rid,))
+                _step(store, rid, "requested", None, not_automatic=why)
+            counts["handed_back"] += 1
             continue
         # No transaction around it: each step is kept as it happens, since
         # the change in the world cannot be rolled back with the database.

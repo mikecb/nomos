@@ -18,6 +18,7 @@
 #         class: Account
 #         reads: {block_public_acls: one, ignore_public_acls: one, block_public_policy: one, restrict_public_buckets: one}
 #     severity: high
+#     action: aws.s3.block_public_access
 #     origin: cis
 #     references:
 #       - {benchmark: CIS Amazon Web Services Foundations Benchmark, version: 3.0.0, recommendation: "2.1.4"}

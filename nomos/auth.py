@@ -250,6 +250,7 @@ HUMAN_ONLY = {
     "approve_waiver",
     "approve_remediation",
     "enable_action",
+    "make_automatic",
     "lift_stop",
     "adopt_norms",
     "retire_norm",
@@ -261,6 +262,7 @@ HUMAN_ONLY = {
 }
 # An owner's own act: a person, not an agent, but no fresh sign-in needed.
 PERSON_ONLY = {
+    "lift_auto_exclusion",
     "assert_attribute",
     "assert_not_same",
     "confirm_system",
