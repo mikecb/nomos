@@ -77,6 +77,9 @@ class Principal:
     # the job; never from a token.
     job: int | None = None
     role: str | None = None
+    # Where an answer was given, when not through Nomos itself: a comment on
+    # the issue a finding was sent as (replies.py). Kept in the ledger.
+    channel: dict | None = None
 
     @property
     def fresh(self) -> bool:
@@ -89,6 +92,8 @@ class Principal:
             out["actor"] = self.actor
         if self.job is not None:
             out |= {"job": self.job, "role": self.role}
+        if self.channel is not None:
+            out["channel"] = self.channel
         return out
 
 

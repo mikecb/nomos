@@ -40,7 +40,7 @@ PERIOD = {"daily": timedelta(days=1), "weekly": timedelta(days=7)}
 DEFAULT_CADENCE = "daily"
 # Events older than this when first gathered are history, not news.
 LOOKBACK = timedelta(days=14)
-CHANNELS = ("print", "github-issues")
+CHANNELS = ("print", "github-issues", "email")
 
 
 # -- preferences ---------------------------------------------------------------------

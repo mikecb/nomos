@@ -500,6 +500,23 @@ CREATE TABLE IF NOT EXISTS digest (
 );
 CREATE INDEX IF NOT EXISTS digest_person ON digest (person, at);
 
+-- Answers given where a finding was sent (STACK 93): each command read
+-- from a comment, once, and what came of it.
+CREATE TABLE IF NOT EXISTS channel_reply (
+    id         bigserial PRIMARY KEY,
+    channel    text NOT NULL,
+    comment    text NOT NULL,
+    ref        text NOT NULL,
+    finding    bigint NOT NULL REFERENCES finding,
+    login      text NOT NULL,
+    person     bigint REFERENCES item,
+    outcome    text NOT NULL CHECK (outcome IN ('recorded', 'refused')),
+    said       text NOT NULL,
+    at         timestamptz NOT NULL,
+    written_at timestamptz,
+    UNIQUE (channel, comment)
+);
+
 -- The scheduler (STACK 92): every run of every task, and how it ended.
 CREATE TABLE IF NOT EXISTS schedule_run (
     id        bigserial PRIMARY KEY,

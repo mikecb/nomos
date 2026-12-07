@@ -32,11 +32,21 @@ def signed_in(store: Store, token_file: str | None = None) -> auth.Principal:
 
 
 def _channels(args) -> dict:
-    """The channels this run has: print always, GitHub issues with a repository."""
+    """The channels this run has: print always, GitHub issues with a repository,
+    email where NOMOS_SMTP_URL and NOMOS_EMAIL_FROM are set."""
     out = {"print": route.Printed()}
     if getattr(args, "repo", None):
         out["github-issues"] = route.GitHubIssues(args.repo)
+    if email := route.Email.from_env():
+        out["email"] = email
     return out
+
+
+def _missing(channel: str) -> str:
+    return {
+        "github-issues": "--repo is needed for github-issues",
+        "email": "email needs NOMOS_SMTP_URL and NOMOS_EMAIL_FROM",
+    }.get(channel, f"no channel {channel}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -257,15 +267,20 @@ def _main(argv: list[str] | None = None) -> int:
     dt.add_argument("--client", help="for a service: its client")
     dt.add_argument("--agent", help="an agent acting for the person")
     ro = sub.add_parser("route", help="send open findings to their owners; close resolved ones")
-    ro.add_argument("--channel", choices=["print", "github-issues"], default="print")
+    ro.add_argument("--channel", choices=["print", "github-issues", "email"], default="print",
+                    help="for whoever has not chosen one this run has")  # fmt: skip
     ro.add_argument("--repo", help="for github-issues: owner/repository to open issues in")
     ro.add_argument("--default", nargs=2, metavar=("GRAPH", "KEY"), help="who gets the unowned")
     ro.add_argument("--dry-run", action="store_true", help="say what would be sent; send nothing")
     sub.add_parser("routing", help="where each routed finding went")
+    rp = sub.add_parser(
+        "replies", help="record answers given as /nomos comments on the issues findings went to"
+    )
+    rp.add_argument("--dry-run", action="store_true", help="say what would be recorded")
     no = sub.add_parser(
         "notify", help="tell people what is not a finding, at once or in their digest"
     )
-    no.add_argument("--channel", choices=["print", "github-issues"], default="print",
+    no.add_argument("--channel", choices=["print", "github-issues", "email"], default="print",
                     help="for whoever has not chosen one this run has")  # fmt: skip
     no.add_argument("--repo", help="for github-issues: owner/repository to open issues in")
     no.add_argument("--dry-run", action="store_true", help="say what would be sent; send nothing")
@@ -975,12 +990,11 @@ def _main(argv: list[str] | None = None) -> int:
             )
         )
     elif args.cmd == "route":
-        if args.channel == "github-issues" and not args.repo:
-            print("--repo is needed for github-issues")
+        channels = _channels(args)
+        if args.channel not in channels:
+            print(_missing(args.channel))
             return 1
-        channel = (
-            route.GitHubIssues(args.repo) if args.channel == "github-issues" else route.Printed()
-        )
+        channel = channels[args.channel]
         default = None
         if args.default:
             default = reconcile.view_item(store, *args.default)
@@ -988,7 +1002,7 @@ def _main(argv: list[str] | None = None) -> int:
                 print(f"no record {args.default[1]} in {args.default[0]}")
                 return 1
         counts = route.route(store, channel, default, dry_run=args.dry_run,
-                             channels=_channels(args))  # fmt: skip
+                             channels=channels)  # fmt: skip
         for event, notice, *_ in counts.pop("plan", []):
             to = notice.to.label if notice.to else "nobody"
             print(f"would {event:6} [{notice.severity}] {notice.title} on {notice.item} -> {to}")
@@ -997,10 +1011,11 @@ def _main(argv: list[str] | None = None) -> int:
     elif args.cmd == "notify":
         from nomos import notify
 
-        if args.channel == "github-issues" and not args.repo:
-            print("--repo is needed for github-issues")
+        channels = _channels(args)
+        if args.channel not in channels:
+            print(_missing(args.channel))
             return 1
-        counts = notify.send(store, _channels(args), args.channel, dry_run=args.dry_run)
+        counts = notify.send(store, channels, args.channel, dry_run=args.dry_run)
         for kind, person, what in counts.pop("plan", []):
             to = route._who(store, person, "owner").label
             said = what[3] if kind == "message" else f"{len(what[0])} messages, {what[1]}"
@@ -1032,6 +1047,15 @@ def _main(argv: list[str] | None = None) -> int:
             why = last["detail"].get("why") or last["detail"].get("waiting") or ""
             print(f"#{rid} {r['state']:10} {r['action']} on {r['item_key']} "
                   f"({r['change_ref'] or 'no change record'}) {why}".rstrip())  # fmt: skip
+    elif args.cmd == "replies":
+        from nomos import replies
+
+        counts = replies.read(store, route.gh_call, dry_run=args.dry_run)
+        for _finding, ref, c, got in counts.pop("plan", []):
+            said = got[1] if got[0] == "refused" else got[0]
+            print(f"would record on {ref} from @{c['user']['login']}: {said}")
+        for what, n in counts.items():
+            print(f"{what:10} {n}")
     elif args.cmd == "schedule":
         return _schedule(store, args)
     elif args.cmd == "routing":

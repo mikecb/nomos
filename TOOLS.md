@@ -104,7 +104,7 @@ effective severity, then age.
 | Tool | Tier | Purpose |
 |---|---|---|
 | `whoami` | Read | The caller's identity, what they own and have custody of, their roles, and their limits. The first call an agent should make. |
-| `set_notifications` | Decide | How the caller is told what is not a finding: a channel, and each message at once or a daily or weekly digest of what happened and what waits on them. No choice of nothing. The person themselves. Built (STACK 89). |
+| `set_notifications` | Decide | How the caller is told what is not a finding: a channel, and each message at once or a daily or weekly digest of what happened and what waits on them. No choice of nothing. The person themselves. Built (STACK 89); email is a channel from STACK 93. |
 | `list_my_actions` | Read | Everything waiting on the caller: findings to answer, proposals to decide, candidate systems to confirm, attributes to assert, bindings and waivers to approve, remediations to approve, with deadlines. |
 
 ### 2.2 The inventory

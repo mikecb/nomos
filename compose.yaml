@@ -39,8 +39,13 @@ x-nomos: &nomos
     NOMOS_SCIM_TOKEN: ${NOMOS_SCIM_TOKEN:-}
     NOMOS_OKTA_TOKEN: ${NOMOS_OKTA_TOKEN:-}
     NOMOS_UNIFI_KEY: ${NOMOS_UNIFI_KEY:-}
-    # For `collect github` and `route --channel github-issues`.
+    # For `collect github`, `route --channel github-issues` and `replies`.
     GH_TOKEN: ${GH_TOKEN:-}
+    # For `--channel email` (STACK 93): smtps://USER@HOST or smtp://USER@HOST
+    # (which must offer STARTTLS), the password apart, and the From address.
+    NOMOS_SMTP_URL: ${NOMOS_SMTP_URL:-}
+    NOMOS_SMTP_PASSWORD: ${NOMOS_SMTP_PASSWORD:-}
+    NOMOS_EMAIL_FROM: ${NOMOS_EMAIL_FROM:-}
   depends_on:
     init-db:
       condition: service_completed_successfully

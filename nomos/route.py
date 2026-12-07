@@ -315,7 +315,10 @@ def route(
     plan = []
     for row in rows:
         if row[8] == "resolved":
-            plan.append(("closed", _notice(row), row[17], None, row[16], "open"))
+            n = _notice(row)
+            # Who it was sent to, for a channel that closes by telling them.
+            n.to = _who(store, row[17], "owner") if row[17] is not None else None
+            plan.append(("closed", n, row[17], None, row[16], "open"))
     refs = {r[0]: r[16] for r in rows}
     for notice, to, occasion in _due(store, rows, default):
         if to is None:
@@ -532,3 +535,126 @@ class GitHubIssues:
         if to.login:
             self.call("POST", f"{base}/{made['number']}/assignees", {"assignees": [to.login]})
         return f"{self.repository}#{made['number']}"
+
+
+# -- email --------------------------------------------------------------------------
+
+
+def answer_link(notice: Notice) -> str | None:
+    """Where the finding is answered: its page in the web view."""
+    import os
+
+    base = os.environ.get("NOMOS_PUBLIC_URL", "").rstrip("/")
+    return f"{base}/findings/{notice.key}" if base else None
+
+
+class SMTP:
+    """Sends a message by SMTP, from `NOMOS_SMTP_URL`: `smtps://HOST[:465]`,
+    or `smtp://HOST[:587]`, which must offer STARTTLS. A user goes in the URL
+    (`smtps://USER@HOST`) and the password in `NOMOS_SMTP_PASSWORD`. Without
+    TLS (`smtp+insecure://`) only to this machine, for a development mailbox."""
+
+    def __init__(self, url: str, password: str | None = None):
+        from urllib.parse import unquote, urlsplit
+
+        u = urlsplit(url)
+        if u.scheme not in ("smtps", "smtp", "smtp+insecure"):
+            raise ValueError("NOMOS_SMTP_URL is smtps://, smtp:// (with STARTTLS) or, to "
+                             "this machine only, smtp+insecure://")  # fmt: skip
+        if u.scheme == "smtp+insecure" and u.hostname not in ("localhost", "127.0.0.1", "::1"):
+            raise ValueError("smtp+insecure:// is for a mailbox on this machine only")
+        self.scheme, self.host = u.scheme, u.hostname
+        self.port = u.port or {"smtps": 465, "smtp": 587, "smtp+insecure": 25}[u.scheme]
+        self.user, self.password = (unquote(u.username) if u.username else None), password
+
+    def __call__(self, msg) -> None:
+        import smtplib
+        import ssl
+
+        context = ssl.create_default_context()
+        if self.scheme == "smtps":
+            server = smtplib.SMTP_SSL(self.host, self.port, context=context, timeout=30)
+        else:
+            server = smtplib.SMTP(self.host, self.port, timeout=30)
+        with server:
+            if self.scheme == "smtp":
+                server.ehlo()
+                if not server.has_extn("starttls"):
+                    raise RuntimeError(f"{self.host} offers no STARTTLS; not sending in the clear")
+                server.starttls(context=context)
+                server.ehlo()
+            if self.user:
+                server.login(self.user, self.password or "")
+            server.send_message(msg)
+
+    @classmethod
+    def from_env(cls):
+        import os
+
+        url = os.environ.get("NOMOS_SMTP_URL")
+        return cls(url, os.environ.get("NOMOS_SMTP_PASSWORD")) if url else None
+
+
+class Email:
+    """A mail per finding to the recipient's verified email, and what follows
+    (escalation, answers, its resolution) as replies in the same thread.
+    The mail says where to answer: the finding's page in the web view.
+    Nomos does not read replies to its mail; an answer by mail is not one."""
+
+    name = "email"
+
+    def __init__(self, sender: str, send, domain: str = "nomos.invalid"):
+        self.sender, self.send_mail, self.domain = sender, send, domain
+
+    def _mail(self, to: str, subject: str, body: str, thread: str | None = None):
+        from email.message import EmailMessage
+        from email.utils import formatdate, make_msgid
+
+        msg = EmailMessage()
+        msg["From"], msg["To"], msg["Subject"] = self.sender, to, subject
+        msg["Date"] = formatdate(usegmt=True)
+        msg["Message-ID"] = make_msgid("nomos", self.domain)
+        msg["Auto-Submitted"] = "auto-generated"
+        if thread:
+            msg["In-Reply-To"] = msg["References"] = thread
+        msg.set_content(body)
+        self.send_mail(msg)
+        return msg["Message-ID"]
+
+    @staticmethod
+    def _address(to: Recipient) -> str:
+        if not to.email:
+            raise RuntimeError(f"{to.label} has no verified email to send to")
+        return to.email
+
+    def send(self, notice: Notice, previous: str | None) -> str:
+        body = describe(notice)
+        link = answer_link(notice)
+        body += (f"\n\nAnswer it (acknowledge, ask for a waiver, or dispute the norm) at "
+                 f"{link}" if link else "\n\nAnswer it in Nomos: `nomos answer "
+                 f"{notice.key} acknowledge`, or the answer_finding tool.")  # fmt: skip
+        body += "\nReplies to this mail are not read."
+        subject = f"[{notice.severity}] {notice.title}: {notice.item}"
+        sent = self._mail(self._address(notice.to), ("Re: " if previous else "") + subject, body,
+                          previous)  # fmt: skip
+        return previous or sent
+
+    def close(self, ref: str | None, notice: Notice) -> None:
+        if not ref or notice.to is None or not notice.to.email:
+            return
+        self._mail(notice.to.email, f"Re: [{notice.severity}] {notice.title}: {notice.item}",
+                   f"Resolved: {notice.why_resolved}.", ref)  # fmt: skip
+
+    def deliver(self, to: Recipient, subject: str, body: str) -> str:
+        return self._mail(self._address(to), subject, body + "\n\nReplies to this mail are "
+                          "not read.")  # fmt: skip
+
+    @classmethod
+    def from_env(cls):
+        import os
+
+        transport = SMTP.from_env()
+        sender = os.environ.get("NOMOS_EMAIL_FROM")
+        if transport is None or not sender:
+            return None
+        return cls(sender, transport, sender.rsplit("@", 1)[-1].strip("> "))
