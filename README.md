@@ -128,7 +128,8 @@ Building has started. What exists:
   (group findings by cause and brief each owner), remediation (ask for an
   enabled action where it is safe), briefing (tell owners what changed
   and what is due), identity (propose that two records are one thing),
-  interpretation (propose owners and facts that follow), discovery (ask
+  interpretation (propose owners, systems, classes for unclassed types,
+  and facts that follow), discovery (ask
   for the runs that would describe a lead), coverage (find why Nomos cannot
   see something) and norm (propose norms, baselines and bindings).
   Everything an agent proposes goes to a person who decides it.
@@ -150,7 +151,7 @@ Runs at full design size are written up in STACK 13, with the raw results
 in `docs/loadtest/`. The slice from GitHub to findings is STACK 15, with
 what it leaves out; the reconciler is STACK 16, ownership and systems STACK 17,
 the feeds STACK 18, routing STACK 19,
-answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24, reads and tools STACK 25, control results STACK 26, severity STACK 27, Pallas's feeds STACK 28, access against acknowledgements STACK 29, OSCAL and OCSF exports STACK 30, IAM's account of use STACK 49, Google's STACK 50, last sign-in STACK 51, what-if STACK 52, Kubernetes STACK 53, the actuator STACK 54, UniFi STACK 69, a UniFi site's system STACK 70, the agent runtime STACK 77, agent evaluations STACK 78, the remediation and briefing agents STACK 79, proposals and the identity and interpretation agents STACK 80, service tokens for the feeds STACK 81, sources, leads and the discovery and coverage agents STACK 82, norms proposed and the norm agent STACK 83, norm actions, retirement and benchmark releases STACK 84, the tools that look closer (where a value came from, what changed, paths, evaluating a norm, a system, not the same) STACK 85, proposing a system and asserting its attributes STACK 86, documents, instances and mappings STACK 87, the automatic tier and owners' exclusions from it STACK 88, notifications and the digest STACK 89, pull requests against declarations STACK 90.
+answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24, reads and tools STACK 25, control results STACK 26, severity STACK 27, Pallas's feeds STACK 28, access against acknowledgements STACK 29, OSCAL and OCSF exports STACK 30, IAM's account of use STACK 49, Google's STACK 50, last sign-in STACK 51, what-if STACK 52, Kubernetes STACK 53, the actuator STACK 54, UniFi STACK 69, a UniFi site's system STACK 70, the agent runtime STACK 77, agent evaluations STACK 78, the remediation and briefing agents STACK 79, proposals and the identity and interpretation agents STACK 80, service tokens for the feeds STACK 81, sources, leads and the discovery and coverage agents STACK 82, norms proposed and the norm agent STACK 83, norm actions, retirement and benchmark releases STACK 84, the tools that look closer (where a value came from, what changed, paths, evaluating a norm, a system, not the same) STACK 85, proposing a system and asserting its attributes STACK 86, documents, instances and mappings STACK 87, the automatic tier and owners' exclusions from it STACK 88, notifications and the digest STACK 89, pull requests against declarations STACK 90, the interpretation agent's systems and mappings STACK 91.
 
 Not yet: the other collectors, most of the tools; automatic remediation.
 

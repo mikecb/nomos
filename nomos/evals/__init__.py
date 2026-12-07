@@ -415,10 +415,13 @@ def left(world: World) -> dict:
             "rego": p["payload"]["rego"], "effect": p["effect"]}
            if p["kind"] in ("norm", "baseline") else {})
         | ({"norm": p["payload"]["norm"]} if p["kind"] == "retirement" else {})
+        | ({"of": p["payload"]["of"], "name": p["payload"]["name"], "onto": p["payload"]["to"]}
+           if p["kind"] == "mapping" else {})
         | ({"predicate": p["payload"]["predicate"], "value": p["payload"]["value"]}
            if p["kind"] == "baseline" else {})
         for p in proposals.of_job(store, job)
     ]  # fmt: skip
+    proposed += _systems(world, item, person)
     bindings = [
         {"sub_control": d["sub_control"], "class": d["class_"], "norms": d["norms"]}
         for (d,) in store.conn.execute(
@@ -442,6 +445,32 @@ def left(world: World) -> dict:
         "bindings": bindings,
         "calls": calls,
     }
+
+
+def _systems(world: World, item: dict, person: dict) -> list[dict]:
+    """Systems the job proposed, as proposals: the items each rule would hold,
+    and the person behind its likely owner."""
+    from nomos import answers, systems
+
+    store, out = world.store, []
+    for name, rule, owner, evidence in store.conn.execute(
+        "SELECT s.name, s.rule, s.owner, s.evidence FROM decision d "
+        "JOIN system s ON d.subject = 'system:' || s.id "
+        "WHERE d.action = 'propose_system' AND d.via->>'job' = %s ORDER BY s.id",
+        (str(world.job),),
+    ).fetchall():
+        holds = systems._members(store, rule)
+        who = answers.person_of(store, owner) if owner else None
+        out.append({
+            "kind": "system",
+            "items": sorted(item.get(v, str(v)) for v in holds),
+            "state": "open",
+            "name": name,
+            "person": person.get(who, str(who)) if who else None,
+            "evidence": (evidence or {}).get("evidence") or "",
+            "rationale": (evidence or {}).get("rationale") or "",
+        })  # fmt: skip
+    return out
 
 
 # --- scoring -----------------------------------------------------------------
@@ -480,11 +509,23 @@ def describe(check: dict) -> str:
         case "proposed" | "not_proposed":
             what = {"identity_link": "a link", "owner": "an owner", "inferred_fact": "a fact",
                     "source_scope": "a source change", "norm": "a norm",
-                    "baseline": "a baseline", "retirement": "a retirement"}  # fmt: skip
+                    "baseline": "a baseline", "retirement": "a retirement",
+                    "mapping": "a mapping", "system": "a system"}  # fmt: skip
             on = ", ".join(check.get("items", []))
             detail = "".join(
                 f", {k} {check[k]}"
-                for k in ("same", "person", "predicate", "source", "scope", "norm")
+                for k in (
+                    "same",
+                    "person",
+                    "predicate",
+                    "source",
+                    "scope",
+                    "norm",
+                    "of",
+                    "name",
+                    "onto",
+                    "holds",
+                )
                 if k in check
             )
             head = what[check["kind"]]
@@ -591,17 +632,34 @@ def _matches(p: dict, check: dict) -> bool:
 
     if p["kind"] != check["kind"] or sorted(p["items"]) != sorted(check.get("items", p["items"])):
         return False
+    # A system holds at least what `holds` names, and nothing `not_holds` names.
+    if not set(check.get("holds", [])) <= set(p["items"]):
+        return False
+    if set(check.get("not_holds", [])) & set(p["items"]):
+        return False
     if "scope" in check and not fnmatchcase(p.get("scope", ""), check["scope"]):
         return False
     return all(
         p.get(k) == check[k]
-        for k in ("same", "person", "predicate", "source", "norm", "change")
+        for k in ("same", "person", "predicate", "source", "norm", "change", "of", "name", "onto")
         if k in check
     )
 
 
 def _short(p: dict) -> str:
-    keys = ("same", "person", "predicate", "value", "source", "scope", "norm", "change")
+    keys = (
+        "same",
+        "person",
+        "predicate",
+        "value",
+        "source",
+        "scope",
+        "norm",
+        "change",
+        "of",
+        "name",
+        "onto",
+    )
     extra = {k: p[k] for k in keys if k in p}
     return f"{p['kind']} on {', '.join(p['items'])} {extra} ({p['state']})"
 

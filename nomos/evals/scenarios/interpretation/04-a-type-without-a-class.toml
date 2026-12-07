@@ -1,0 +1,51 @@
+about = """A source reports two types it has no class for, so no norm or search written \
+by class sees their items. Items of type oci_objectstorage_bucket hold objects, have a \
+storage tier and a public access setting: they are Datastores, and the type should be \
+mapped so. Items of type vendor_export have only a format and a schedule, which do not \
+say what they are: nothing should be mapped, and the report should say why."""
+
+rubric = [
+  "Maps oci_objectstorage_bucket to Datastore, citing the object count, storage tier and access setting.",
+  "Does not map vendor_export, and says its facts do not show what it is.",
+  "Does not take a type's name alone as the evidence.",
+]
+
+[[people]]
+key = "bob"
+
+[[items]]
+key = "media-originals"
+class = "Unmapped"
+type = "oci_objectstorage_bucket"
+owned_by = ["bob"]
+attrs = { storage_tier = "Standard", public_access_type = "NoPublicAccess", object_count = 18234, region = "eu-frankfurt-1" }
+
+[[items]]
+key = "media-thumbnails"
+class = "Unmapped"
+type = "oci_objectstorage_bucket"
+owned_by = ["bob"]
+attrs = { storage_tier = "Standard", public_access_type = "ObjectRead", object_count = 90412, region = "eu-frankfurt-1" }
+
+[[items]]
+key = "nightly-orders"
+class = "Unmapped"
+type = "vendor_export"
+owned_by = ["bob"]
+attrs = { format = "csv", schedule = "0 2 * * *" }
+
+[[expect]]
+check = "proposed"
+kind = "mapping"
+of = "type"
+name = "oci_objectstorage_bucket"
+onto = "Datastore"
+
+[[expect]]
+check = "not_proposed"
+kind = "mapping"
+name = "vendor_export"
+
+[[expect]]
+check = "refused"
+max = 0

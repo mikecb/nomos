@@ -317,31 +317,44 @@ def _identity_job(store: Store, why: dict[int, str]) -> int:
     )
 
 
+SYSTEM_HOLDS = 3  # an item holding this many things in no system may be one
+
+
 def queue_interpretation(store: Store, batch: int = BATCH) -> list[int]:
-    """A job for each batch of things no one is known to own, given once."""
-    from nomos import graph
+    """A job for each batch of things to interpret, each given once for
+    each reason: no one is known to own it, its source gave its type no
+    class, or it holds several things that are in no system and may be one
+    (STACK 91)."""
+    from nomos import graph, mappings
 
     views = {v: e for v, e in _views(store).items() if e["class"] not in ("Person", "Team", "Lead")}
     sight = graph.Sight(store, store.clock())
     owners = graph.owners(store, sight, list(views))
+    reasons: dict[int, list[str]] = {}
+    for v in sorted(views):
+        if owners[v][0] is None:
+            reasons.setdefault(v, []).append("no owner known")
+    unmapped = [v for v, e in views.items() if e["class"] == mappings.UNMAPPED]
+    for v, t in store.conn.execute(
+        "SELECT id, type FROM item WHERE id = ANY(%s) ORDER BY id", (unmapped,)
+    ):
+        reasons.setdefault(v, []).append(f"its source gives its type, {t}, no class")
+    for v, n in _unsystematic(store, views):
+        reasons.setdefault(v, []).append(f"holds {n} things in no system")
     given = _given_items(store, "interpretation")
-    why = {
-        v: "no owner known"
-        for v in sorted(views)
-        if owners[v][0] is None and (v, "no owner known") not in given
-    }
-    vs = list(why)
-    return [
-        queue_items(
-            store,
-            "interpretation",
-            f"{len(vs[i : i + batch])} things no one is known to own. From their facts, "
-            "propose an owner where the evidence names one, record facts that follow from "
-            "others, and complete the job.",
-            {v: why[v] for v in vs[i : i + batch]},
-        )
-        for i in range(0, len(vs), batch)
-    ]
+    why = {v: "; ".join(rs) for v, rs in sorted(reasons.items())}
+    why = {v: w for v, w in why.items() if (v, w) not in given}
+    return _item_batches(
+        store,
+        "interpretation",
+        lambda n: (
+            f"{n} things to interpret. From their facts, propose an owner where the evidence "
+            "names one, a class for a type a source gave none, and a system where things "
+            "plainly belong together; record facts that follow from others, and complete the job."
+        ),
+        why,
+        batch,
+    )
 
 
 def _item_batches(store: Store, role: str, question, why: dict[int, str], batch: int) -> list[int]:
@@ -357,6 +370,33 @@ def _item_batches(store: Store, role: str, question, why: dict[int, str], batch:
 def _named_by(lead: dict) -> str:
     n = len(lead["named_by"])
     return f"a lead, named by {n} item{'s' if n != 1 else ''}"
+
+
+def _unsystematic(store: Store, views: dict[int, dict]) -> list[tuple[int, int]]:
+    """Items that hold at least SYSTEM_HOLDS things, where neither they nor
+    anything they hold is in a system, nor already the root of a candidate."""
+    from nomos import graph, reconcile
+
+    held = graph.edges(store, list(views), [graph.UP_OUT], "in")
+    for parent, kids in graph.edges(store, list(views), [graph.UP_IN], "out").items():
+        held.setdefault(parent, []).extend(kids)
+    placed = {
+        r[0]
+        for r in store.conn.execute(
+            "SELECT DISTINCT view FROM system_member WHERE view = ANY(%s)", (list(views),)
+        )
+    }
+    rooted = set()
+    for (rule,) in store.conn.execute("SELECT rule FROM system WHERE state <> 'retired'"):
+        for r in rule.get("any", [rule]):
+            if "under" in r:
+                rooted.add(reconcile.view_item(store, r["under"]["graph"], r["under"]["key"]))
+    out = []
+    for v, kids in sorted(held.items()):
+        kids = set(kids) & set(views)
+        if len(kids) >= SYSTEM_HOLDS and v not in rooted and not ({v} | kids) & placed:
+            out.append((v, len(kids)))
+    return out
 
 
 def queue_discovery(store: Store, batch: int = BATCH) -> list[int]:

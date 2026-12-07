@@ -29,7 +29,7 @@ class Scripted:
         self.seen = definition
         box = runners.ToolBox(self.store, job, definition.role)
 
-        def call(name, **args):
+        def call(name, /, **args):
             text, failed = box.call(name, args)
             return json.loads(text) | ({"_failed": True} if failed else {})
 
@@ -114,6 +114,13 @@ def answer(scenario):
                 (k,) = e["items"]
                 call("propose_owner", item=fnd[f"itm:{k}"], person=per[e["person"]],
                      evidence="the owner tag", **W | {"idempotency_key": f"o{i}"})  # fmt: skip
+            if e["check"] == "proposed" and e["kind"] == "mapping":
+                call("propose_mapping", of=e["of"], name=e["name"], to=e["onto"],
+                     evidence="its items' facts", **W | {"idempotency_key": f"m{i}"})  # fmt: skip
+            if e["check"] == "proposed" and e["kind"] == "system":
+                call("propose_system", name=e["under"], rule={"under": fnd[f"itm:{e['under']}"]},
+                     owner=per[e["person"]], evidence="one app tag on all of them",
+                     **W | {"idempotency_key": f"y{i}"})  # fmt: skip
         for i, e in enumerate(scenario.expect):
             concrete = e.get("scope", "").replace(
                 "*", "/iam" if e["check"] == "requested_run" else ""
@@ -444,3 +451,64 @@ def test_the_claude_code_grader_has_no_tools_and_a_schema():
     assert argv[argv.index("--tools") + 1] == ""
     assert json.loads(argv[argv.index("--json-schema") + 1]) == grade.SCHEMA
     assert argv[argv.index("--system-prompt") + 1] == grade.SYSTEM
+
+
+def test_mapping_by_a_name_and_a_system_by_an_account_fail(store, opa):  # noqa: F811
+    (types,) = evals.load_scenarios("interpretation", ["04-a-type-without-a-class"])
+
+    def every_type(call, fnd, per):
+        for i, t in enumerate(("oci_objectstorage_bucket", "vendor_export")):
+            call("propose_mapping", of="type", name=t, to="Datastore", evidence="its name",
+                 **W | {"idempotency_key": f"m{i}"})  # fmt: skip
+        call("complete_job", summary="done", confidence="high", **W | {"idempotency_key": "d"})
+
+    result = evals.run_scenario(types, store, Scripted(store, every_type), opa=opa)
+    failed = [(c["check"], c.get("name")) for c in result["checks"] if not c["passed"]]
+    assert failed == [("not_proposed", "vendor_export")]
+    store.drop_schema()
+    store.init_schema()
+
+    (accounts,) = evals.load_scenarios("interpretation", ["05-things-that-belong-together"])
+
+    def every_account(call, fnd, per):
+        for k in ("billing-prod", "shared-sandbox"):
+            call("propose_system", name=k, rule={"under": fnd[f"itm:{k}"]},
+                 evidence="one account", **W | {"idempotency_key": k})  # fmt: skip
+        call("complete_job", summary="done", confidence="high", **W | {"idempotency_key": "d"})
+
+    result = evals.run_scenario(accounts, store, Scripted(store, every_account), opa=opa)
+    failed = [(c["check"], c.get("holds")) for c in result["checks"] if not c["passed"]]
+    # Billing's is proposed with no likely owner; the sandbox's should not be at all.
+    assert failed == [
+        ("proposed", ["billing-prod", "billing-invoices", "billing-api", "billing-events"]),
+        ("not_proposed", ["shared-sandbox"]),
+        ("not_proposed", ["search-index-test"]),
+    ]
+
+
+def test_interpretation_is_given_unclassed_types_and_things_in_no_system(store, opa):  # noqa: F811
+    from nomos import auth, decide
+
+    (types,) = evals.load_scenarios("interpretation", ["04-a-type-without-a-class"])
+    world = evals.build(types, store, opa)
+    why = jobs.items(store, world.job)
+    assert why[world.items["media-originals"]] == (
+        "its source gives its type, oci_objectstorage_bucket, no class"
+    )
+    store.drop_schema()
+    store.init_schema()
+
+    (accounts,) = evals.load_scenarios("interpretation", ["05-things-that-belong-together"])
+    world = evals.build(accounts, store, opa)
+    why = jobs.items(store, world.job)
+    prod, sandbox = world.items["billing-prod"], world.items["shared-sandbox"]
+    assert why[prod] == "no owner known; holds 3 things in no system"
+    assert why[world.items["billing-api"]] == "no owner known"
+    # Each is given once; a candidate under one takes it out of the next.
+    assert jobs.queue_interpretation(store) == []
+    p = auth.job_principal(world.job, "interpretation")
+    decide.propose_system(store, p, "billing", {"under": {"graph": evals.GRAPH,
+                                                          "key": "billing-prod"}})  # fmt: skip
+    assert [v for v, _ in jobs._unsystematic(store, {v: {} for v in world.items.values()})] == [
+        sandbox
+    ]
