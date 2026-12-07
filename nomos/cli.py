@@ -247,6 +247,22 @@ def _main(argv: list[str] | None = None) -> int:
     fd = sub.add_parser("feed", help="print a feed's snapshot, or its changes after a cursor")
     fd.add_argument("name", choices=feeds.FEEDS)
     fd.add_argument("--after", help="a cursor; without it, the snapshot")
+    ag = sub.add_parser("agents", help="platform agents: queue jobs, run them, list them")
+    ag.add_argument("action", choices=["queue", "run", "sync", "jobs"])
+    ag.add_argument(
+        "--backend",
+        default="claude-code",
+        choices=["claude-code", "claude-api", "managed-agents"],
+        help="who runs the model loop (claude-code is for testing only)",
+    )
+    ag.add_argument("--limit", type=int, help="run at most this many queued jobs")
+    ag.add_argument("--model", help="the model (default claude-opus-5-5)")
+    ag.add_argument("--timeout", type=float, default=1800.0, help="seconds a job may take")
+    ag.add_argument(
+        "--max-cost", type=float, default=5.0, help="Managed Agents: USD one job may spend"
+    )
+    mj = sub.add_parser("mcp-job", help="the tools over stdio, as one running job (for runners)")
+    mj.add_argument("job")
     sv = sub.add_parser(
         "serve",
         aliases=["serve-feeds"],
@@ -900,6 +916,16 @@ def _main(argv: list[str] | None = None) -> int:
         )
         for line in lines:
             print(json.dumps(line, sort_keys=True))
+    elif args.cmd == "agents":
+        return _agents(store, args)
+    elif args.cmd == "mcp-job":
+        from nomos import jobs, mcp
+
+        job = jobs.get(store, jobs.job_id(args.job))
+        if job is None:
+            print(f"no job {args.job}", file=sys.stderr)
+            return 2
+        mcp.serve_stdio(store, auth.job_principal(job["id"], job["role"]), sys.stdin, sys.stdout)
     elif args.cmd in ("serve", "serve-feeds"):
         import uvicorn
 
@@ -925,6 +951,46 @@ def _main(argv: list[str] | None = None) -> int:
             port=args.port,
         )
     return 0
+
+
+def _agents(store: Store, args) -> int:
+    from nomos import agents, jobs
+    from nomos.agents import runners
+
+    model = args.model or agents.DEFAULT_MODEL
+    if args.action == "queue":
+        queued = jobs.queue_triage(store)
+        print(f"{len(queued)} triage jobs queued: {' '.join(map(jobs.ident, queued))}")
+    elif args.action == "jobs":
+        for j in jobs.listing(store):
+            failure = f"  {j['failure']}" if j["failure"] else ""
+            print(
+                f"{jobs.ident(j['id'])}  {j['role']:<10} {j['status']:<9} "
+                f"findings {j['findings']}, calls {j['calls']}, groups {j['groups']}, "
+                f"briefings {j['briefings']}{failure}"
+            )
+    elif args.action == "sync":
+        print(json.dumps(runners.sync_managed_agents(_anthropic(), model=model)))
+    else:
+        if args.backend == "claude-code":
+            runner = agents.ClaudeCodeRunner(timeout=args.timeout, model=args.model)
+        elif args.backend == "claude-api":
+            runner = runners.ClaudeApiRunner(store, _anthropic(), model=model, timeout=args.timeout)
+        else:
+            runner = runners.ManagedAgentsRunner(
+                store, _anthropic(), max_cost_usd=args.max_cost, timeout=args.timeout
+            )
+        for done in agents.run_queued(store, runner, args.limit):
+            print(json.dumps(done))
+    return 0
+
+
+def _anthropic():
+    try:
+        import anthropic
+    except ImportError:
+        raise SystemExit("install the agents extra: pip install 'nomos[agents]'") from None
+    return anthropic.Anthropic()
 
 
 if __name__ == "__main__":

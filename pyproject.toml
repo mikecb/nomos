@@ -22,6 +22,7 @@ gcp = [
 azure = [
     "azure-identity>=1.17",
 ]
+agents = ["anthropic>=2.12"]
 
 [project.scripts]
 nomos = "nomos.cli:main"
@@ -36,6 +37,7 @@ dev = [
     "google-auth[requests]>=2.30",
     "azure-identity>=1.17",
     "httpx2>=2.16",
+    "anthropic>=2.12",
 ]
 
 [build-system]

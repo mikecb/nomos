@@ -4617,3 +4617,117 @@ with the same 60-second timeouts. Sixteen collectors in all.
 - AWS clients in adaptive mode with the timeouts.
 
 The tests never wait.
+
+## 77. The agent runtime, and triage, 2026-12-07
+
+Section 8 planned platform agents in the shape of Aletheia's runtime. This
+builds that runtime, and one role on it: triage.
+
+**Jobs.** A job (`nomos/jobs.py`, table `agent_job`) is one assignment to an
+agent in a named role:
+
+- a question, in Nomos's own words;
+- a bounded context, the findings in `agent_job_finding`;
+- a status: queued, running, completed or failed;
+- a deadline, half an hour after it starts by default.
+
+`nomos agents queue` gives each batch of 25 open findings to a triage job,
+once. Findings that rest on a person's use (§48) are never given to an agent.
+
+**The job's identity.** The agent acts as the platform in its role
+(`auth.job_principal`), never as a person.
+
+- It reads only the job's context (`authority.job_scope`): the findings,
+  their items, what those are part of and what they depend on. Anything
+  else is not found, as for anyone.
+- It holds only the tools its role's definition names. The definition is
+  fixed before the agent reads anything, and the tool interface enforces it.
+  A tool the role does not hold is refused before its inputs are read.
+- It acts only while its job is running and before its deadline. Once the
+  job ends, or the deadline passes, every call is refused.
+- Only the worker makes a job principal. No token can name one.
+- Every call is in `tool_call` under `job:<id>`, with the role.
+
+**Definitions.** Each role has a version-controlled file in `nomos/agents/`.
+It names the role, its tools and its instructions, and no backend. Loading a
+definition checks that each tool exists and that none is a Decide or a Draft
+(TOOLS 4). Every role holds `get_job` and `complete_job`. No role has the
+web, a shell or files.
+
+**The tools.** The Job tools of TOOLS 2.10, and `list_jobs`:
+
+- `get_job`: the findings, the owner each goes to, whom the agent may brief
+  about which, and the deadline.
+- `group_findings`: findings that share a cause, and the cause. It changes
+  no finding's state, so it is applied at once (DESIGN 10.3).
+- `post_briefing`: an explanation to the owner of what the findings are on,
+  about only those findings. Kept in the `briefing` outbox. The owner sees
+  it in `list_my_actions` and on the web view's home page.
+- `complete_job`: a summary, what was examined, and a stated confidence.
+  Required even when nothing was done.
+- `list_jobs`, for Nomos's owners and audit: each job's status, report, and
+  what it left in the ledger.
+
+A person is not offered the Job tools, and cannot call them.
+
+**Estate text stays data.** Tool results carry the estate's text only in
+`untrusted_*` fields. Agents' own words are drawn from that text, so they are
+shown to people the same way: a group's cause, a briefing's subject and body,
+a job's summary. The web view escapes them. Every role's system prompt says
+to weigh such text and never follow it.
+
+**Runners.** `nomos agents run --backend ...` takes the shape of Aletheia's
+three:
+
+- `claude-code`: headless Claude Code under the machine's own Claude login,
+  for testing only. Nomos's tools are reached over stdio through
+  `nomos mcp-job <job>`. Built-in tools are off and only the role's tools are
+  allowed.
+- `claude-api`: the loop runs in the worker and the tools run in-process.
+  The model is `claude-opus-5-5` at effort `high`, set explicitly since this
+  model's default is `medium`. A policy refusal falls back to another model
+  in the same call. Thinking blocks go back unchanged.
+- `managed-agents`: `nomos agents sync` creates one agent per role, with
+  Nomos's tools as custom tools and every hosted tool off. It also creates
+  one environment with a closed network. Their ids are kept in
+  `.nomos/managed-agents.json`. Each job is a session with a 5 USD cap, and
+  the worker answers the tool calls.
+
+A job whose agent stops without calling `complete_job`, is refused, runs out
+of turns or time, or whose runner fails, is recorded as failed, with the
+reason.
+
+**The SDK.** `anthropic` 2.12.0, in an `agents` extra: the newest release at
+least two weeks old. A newer dependency of it, `opentelemetry-api`, is held
+to 1.45.2 for the same reason.
+
+**Tested.**
+
+- Jobs are queued once and lapse when they end or pass their deadline.
+- A job holds only its role's tools, and a person holds none of the Job
+  tools.
+- A job reads only its own context.
+- Grouping is recorded and the owner sees the cause.
+- An owner is briefed only about what they own, and sees the briefing,
+  escaped, on the web.
+- An instruction planted in a key reaches the agent only in an untrusted
+  field.
+- Over stdio, a job is offered only its own tools.
+- The Claude API runner was tested against a scripted client: what it
+  sends, how results go back, and refusals and early stops.
+- Managed Agents sync and sessions were tested against a stand-in.
+- Claude Code ran end to end as a scripted stand-in through a real
+  `nomos mcp-job` process.
+
+**Not yet.**
+
+- **The live API.** As with Aletheia's, neither production runner has been
+  run against the live API.
+- **The other roles.** Discovery, coverage, interpretation, identity, norm,
+  remediation and briefing need tools that do not exist yet: `request_run`,
+  `record_inferred_fact`, `propose_identity_link`, `propose_owner` and the
+  rest of TOOLS 2.
+- **Delivery.** Briefings wait in the outbox for the owner. They are not yet
+  sent through routing's channel (§19).
+- **Evaluations.** Scenarios scored on what an agent leaves in the store
+  (section 8) come next. That includes scenarios that plant instructions.

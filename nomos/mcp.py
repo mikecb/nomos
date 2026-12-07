@@ -66,10 +66,10 @@ def dispatch(store: Store, p: auth.Principal, msg: dict) -> dict | None:
     if method == "ping":
         return _result(id_, {})
     if method == "tools/list":
-        return _result(id_, {"tools": [t.schema() for t in tools.TOOLS.values()]})
+        return _result(id_, {"tools": [t.schema() for t in tools.offered(p)]})
     if method == "tools/call":
         name = params.get("name")
-        if name not in tools.TOOLS:
+        if name not in {t.name for t in tools.offered(p)}:
             return _error(id_, -32602, f"no tool {name}")
         args = params.get("arguments") or {}
         if not isinstance(args, dict):
@@ -110,6 +110,24 @@ def handle(store: Store, verifier: auth.Verifier, environ, respond):
     if answer is None:
         return respond("202 Accepted", None)
     return respond("200 OK", answer)
+
+
+def serve_stdio(store: Store, p: auth.Principal, stdin, stdout) -> None:
+    """The same tools over the stdio transport, one JSON-RPC message a line, for
+    one principal the worker has already decided: a platform agent's job, run
+    by Claude Code (STACK 77). Never reachable from the network."""
+    for line in stdin:
+        if not line.strip():
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            answer = _error(None, -32700, "not JSON")
+        else:
+            answer = dispatch(store, p, msg)
+        if answer is not None:
+            stdout.write(json.dumps(answer) + "\n")
+            stdout.flush()
 
 
 def _base(environ) -> str:

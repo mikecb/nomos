@@ -23,6 +23,11 @@
     decide_proposal      Decide   the sub-control's owner approves or refuses a binding
     draft_human_action   Draft    a human-only action, for a person to commit
     get_approval         Read     a draft: waiting, committed, declined or expired
+    get_job              Job      a platform agent's assignment and bounded context
+    group_findings       Job      findings in the job that share a cause, named
+    post_briefing        Job      an explanation to the owner of the findings named
+    complete_job         Job      the job's report; its identity ends with it
+    list_jobs            Read     platform agents' jobs, for Nomos's owners and audit
 
 Each tool is a function of the store, the principal and its arguments, and
 returns a JSON object. The caller's identity comes from the token, never an
@@ -41,7 +46,7 @@ import json
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import numpy as np
 from psycopg.types.json import Jsonb
@@ -56,6 +61,7 @@ from nomos import (
     decide,
     drafts,
     graph,
+    jobs,
     narrow,
     reconcile,
     route,
@@ -85,11 +91,17 @@ class Tool:
     params: dict  # JSON Schema properties
     required: tuple[str, ...]
     run: Callable
+    reads: bool = False  # a Job tool that records nothing, as get_job
+
+    @property
+    def records(self) -> bool:
+        """Whether a call changes the record, and so needs a key and a reason."""
+        return self.tier != "Read" and not self.reads
 
     def schema(self) -> dict:
         props = dict(self.params)
         required = list(self.required)
-        if self.tier != "Read":
+        if self.records:
             props["idempotency_key"] = {
                 "type": "string",
                 "description": "Repeating a call with the same key returns the first result.",
@@ -111,9 +123,9 @@ class Tool:
 TOOLS: dict[str, Tool] = {}
 
 
-def tool(tool_name, tier, description, required=(), **params):
+def tool(tool_name, tier, description, required=(), reads=False, **params):
     def wrap(fn):
-        TOOLS[tool_name] = Tool(tool_name, tier, description, params, tuple(required), fn)
+        TOOLS[tool_name] = Tool(tool_name, tier, description, params, tuple(required), fn, reads)
         return fn
 
     return wrap
@@ -233,6 +245,31 @@ def whoami(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
     }
 
 
+BRIEFINGS_SHOWN = 30  # days a briefing stays among a person's actions
+
+
+def _briefings_to(store: Store, me: int | None) -> list[dict]:
+    """What platform agents wrote to this person, newest first."""
+    if me is None:
+        return []
+    rows = store.conn.execute(
+        "SELECT id, job, findings, at, subject, body FROM briefing "
+        "WHERE to_person = %s AND at > %s ORDER BY at DESC, id DESC LIMIT %s",
+        (me, store.clock() - timedelta(days=BRIEFINGS_SHOWN), PAGE),
+    ).fetchall()
+    return [
+        {
+            "briefing": _brf(b),
+            "job": jobs.ident(job),
+            "at": _t(at),
+            "findings": [_fnd(f) for f in fs],
+        }
+        # An agent's words, drawn from estate text.
+        | _observed(subject=subject, body=body)
+        for b, job, fs, at, subject, body in rows
+    ]
+
+
 @tool(
     "list_my_actions",
     "Read",
@@ -293,6 +330,7 @@ def list_my_actions(store: Store, p: auth.Principal, s: Scope, args: dict) -> di
             | _observed(says=d["says"])
             for d in (drafts.waiting_for(store, me) if me else [])
         ],
+        "briefings": _briefings_to(store, me),
         # What each tier means, for an owner choosing one as they confirm.
         **({"criticality_tiers": _tiers(store)} if candidates else {}),
     }
@@ -909,6 +947,17 @@ def get_finding(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
         ],
         "history": [{"at": _t(at), "event": ev} | _observed(detail=d) for at, ev, d in history],
         "narrower": narrow.proposals(row["norm"], row["deviations"] or [], narrow.namer(store)),
+        "groups": [
+            {"group": _grp(g), "job": jobs.ident(job), "with": [_fnd(x) for x in others if x != f]}
+            | _observed(cause=cause)
+            for g, job, cause, others in store.conn.execute(
+                "SELECT g.id, g.job, g.cause, array_agg(m2.finding ORDER BY m2.finding) "
+                "FROM finding_group_member m JOIN finding_group g ON g.id = m.grp "
+                "JOIN finding_group_member m2 ON m2.grp = g.id WHERE m.finding = %s "
+                "GROUP BY g.id ORDER BY g.id",
+                (f,),
+            ).fetchall()
+        ],
         "answered_by_caller": s.answers_for(row["item"]),
         "norm_owned_by_caller": row["norm"] in s.norms or s.everything,
     }
@@ -1493,6 +1542,188 @@ def get_approval(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
     return _approval(store, s, _draft(store, s, args["draft"]))
 
 
+# -- platform agents (TOOLS 2.10) ---------------------------------------------------------
+
+SUBJECT_CAP, BODY_CAP, CAUSE_CAP, REPORT_CAP = 200, 4000, 500, 4000
+
+
+def _grp(g: int) -> str:
+    return f"grp_{b32(g)}"
+
+
+def _brf(b: int) -> str:
+    return f"brf_{b32(b)}"
+
+
+def _job_rows(store: Store, p: auth.Principal, s: Scope) -> list[dict]:
+    fs = jobs.findings(store, p.job)
+    rows = _finding_rows(store, "f.id = ANY(%s)", (fs,))
+    return [
+        r for r in rows if s.sees_finding(r["item"], r["norm"], authority.personal(r["deviations"]))
+    ]
+
+
+def _may_brief(store: Store, rows: list[dict]) -> dict[int, dict]:
+    """{person: who they are and the job's findings on what they own}. An
+    agent may tell an owner only about their own findings."""
+    owners = route.recipients(store, {r["item"] for r in rows})
+    out: dict[int, dict] = {}
+    for r in rows:
+        to = owners.get(r["item"])
+        if to is None or to.basis != "owner" or to.class_ != "Person":
+            continue
+        out.setdefault(to.item, {"key": to.key, "findings": set()})["findings"].add(r["id"])
+    return out
+
+
+def _job_finding(store: Store, s: Scope, p: auth.Principal, ident: str) -> int:
+    f = authority.finding(store, s, ident)
+    if f not in jobs.findings(store, p.job):
+        raise NotFound(f"no finding {ident} in this job")
+    return f
+
+
+@tool(
+    "get_job",
+    "Job",
+    "Your assignment: your role, the question, the findings in your bounded context "
+    "with the owner of each, whom you may brief about which, and your deadline.",
+    reads=True,
+)
+def get_job(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    job = jobs.get(store, p.job)
+    rows = _job_rows(store, p, s)
+    brief = _may_brief(store, rows)
+    owner_of = {f: b["key"] for b in brief.values() for f in b["findings"]}
+    shaped = _findings(store, rows)
+    for out, r in zip(shaped, rows, strict=True):
+        out["brief_to"] = owner_of.get(r["id"])
+    who = _summaries(store, brief)
+    return {
+        "job": jobs.ident(job["id"]),
+        "role": job["role"],
+        "question": job["question"],
+        "deadline": _t(job["deadline"]),
+        "findings": shaped,
+        "may_brief": [
+            {"person": who[person], "about": sorted(_fnd(f) for f in b["findings"])}
+            for person, b in sorted(brief.items(), key=lambda kv: kv[1]["key"])
+        ],
+    }
+
+
+@tool(
+    "group_findings",
+    "Job",
+    "State that findings in your job share a cause, and name it. Changes no finding's state.",
+    required=("findings", "cause"),
+    findings={"type": "array", "items": {"type": "string"}, "description": "fnd_ identifiers"},
+    cause={"type": "string", "description": "the shared cause, in a sentence"},
+)
+def group_findings(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    fs = sorted({_job_finding(store, s, p, f) for f in args["findings"]})
+    if len(fs) < 2:
+        raise InvalidInput("findings", "a group is two findings or more")
+    (g,) = store.conn.execute(
+        "INSERT INTO finding_group (job, cause, at) VALUES (%s, %s, %s) RETURNING id",
+        (p.job, args["cause"][:CAUSE_CAP], store.clock()),
+    ).fetchone()
+    with store.conn.cursor() as cur:
+        cur.executemany(
+            "INSERT INTO finding_group_member (grp, finding) VALUES (%s, %s)",
+            [(g, f) for f in fs],
+        )
+    return {"group": _grp(g), "findings": [_fnd(f) for f in fs], "outcome": "applied"}
+
+
+@tool(
+    "post_briefing",
+    "Job",
+    "Explain findings to their owner, one of those get_job lists under may_brief, about "
+    "the findings listed for them. Kept, and shown to them among their actions.",
+    required=("to", "subject", "body", "findings"),
+    to={"type": "string", "description": "the person's identifier, from may_brief"},
+    subject={"type": "string", "description": "one line"},
+    body={"type": "string", "description": "the explanation, in plain words"},
+    findings={"type": "array", "items": {"type": "string"}, "description": "fnd_ identifiers"},
+)
+def post_briefing(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    rows = _job_rows(store, p, s)
+    brief = _may_brief(store, rows)
+    to = next((person for person, b in brief.items() if b["key"] == args["to"]), None)
+    if to is None:
+        raise InvalidInput("to", "not someone this job may brief")
+    fs = sorted({_job_finding(store, s, p, f) for f in args["findings"]})
+    if not set(fs) <= brief[to]["findings"]:
+        raise InvalidInput("findings", "an owner is told only about findings on what they own")
+    (b,) = store.conn.execute(
+        "INSERT INTO briefing (job, to_person, subject, body, findings, at) "
+        "VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
+        (p.job, to, args["subject"][:SUBJECT_CAP], args["body"][:BODY_CAP], fs, store.clock()),
+    ).fetchone()
+    return {"briefing": _brf(b), "to": args["to"], "outcome": "applied"}
+
+
+@tool(
+    "complete_job",
+    "Job",
+    "Close your job: what you examined, what you found, and how sure you are. Required "
+    "even when you found nothing to do. Your identity ends with it.",
+    required=("summary", "confidence"),
+    summary={"type": "string", "description": "what you did and found, in a paragraph"},
+    confidence={"type": "string", "enum": ["low", "medium", "high"]},
+    examined={
+        "type": "array",
+        "items": {"type": "string"},
+        "description": "the identifiers you looked at",
+    },
+)
+def complete_job(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    report = {
+        "summary": args["summary"][:REPORT_CAP],
+        "confidence": args["confidence"],
+        "examined": [str(x)[:100] for x in args.get("examined", [])[:500]],
+    }
+    jobs.complete(store, p.job, report)
+    return {"job": jobs.ident(p.job), "status": "completed", "outcome": "applied"}
+
+
+@tool(
+    "list_jobs",
+    "Read",
+    "Platform agents' jobs: role, status, the agent's report, and what each left in the "
+    "ledger. For Nomos's owners and audit.",
+    limit={"type": "integer", "description": "how many, latest first (default 50)"},
+)
+def list_jobs(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    if not (s.everything or s.auditor):
+        raise auth.Forbidden("for Nomos's owners and audit")
+    out = []
+    for j in jobs.listing(store, min(args.get("limit", PAGE), 200)):
+        report = j["report"] or {}
+        out.append(
+            {
+                "job": jobs.ident(j["id"]),
+                "role": j["role"],
+                "status": j["status"],
+                "created_at": _t(j["created_at"]),
+                "finished_at": _t(j["finished_at"]),
+                "backend": j["backend"],
+                "failure": j["failure"],
+                "confidence": report.get("confidence"),
+                "left": {
+                    "findings_given": j["findings"],
+                    "tool_calls": j["calls"],
+                    "groups": j["groups"],
+                    "briefings": j["briefings"],
+                },
+            }
+            # The report is a model's words about the estate.
+            | _observed(summary=report.get("summary"))
+        )
+    return {"jobs": out}
+
+
 def _check(t: Tool, args: dict) -> None:
     schema = t.schema()["inputSchema"]
     for name in schema["required"]:
@@ -1514,6 +1745,30 @@ def _check(t: Tool, args: dict) -> None:
             raise InvalidInput(name, f"one of {', '.join(spec['enum'])}")
 
 
+def offered(p: auth.Principal) -> list[Tool]:
+    """The tools this caller holds, in a fixed order. A platform agent holds
+    its role's, fixed by its definition before it reads anything (DESIGN
+    10.4); anyone else holds every tool but the Job tools."""
+    if p.job is not None:
+        from nomos.agents import definitions
+
+        held = definitions.tools_for(p.role)
+        return [TOOLS[n] for n in sorted(held)]
+    return [t for _, t in sorted(TOOLS.items()) if t.tier != "Job"]
+
+
+def _admit(store: Store, p: auth.Principal, t: Tool) -> None:
+    """The limits that matter, enforced here and not by the model."""
+    if p.job is None:
+        if t.tier == "Job":
+            raise auth.Forbidden(f"{t.name} is for platform agents, under a job")
+        return
+    if t not in offered(p):
+        raise auth.Forbidden(f"the {p.role} role does not hold {t.name}")
+    if not jobs.running(store, p.job):
+        raise auth.Forbidden(f"{jobs.ident(p.job)} is not running: its identity has lapsed")
+
+
 def call(store: Store, p: auth.Principal, name: str, args: dict | None) -> dict:
     """Call a tool as the principal. Returns its result, or raises ToolError."""
     args = dict(args or {})
@@ -1521,7 +1776,7 @@ def call(store: Store, p: auth.Principal, name: str, args: dict | None) -> dict:
     if t is None:
         raise ToolError("not_found", f"no tool {name}")
     key = args.get("idempotency_key")
-    if key and t.tier != "Read":
+    if key and t.records:
         row = store.conn.execute(
             "SELECT result FROM tool_call WHERE subject = %s AND tool = %s AND idem_key = %s "
             "AND outcome = 'ok'",
@@ -1531,6 +1786,7 @@ def call(store: Store, p: auth.Principal, name: str, args: dict | None) -> dict:
             return row[0]
     outcome, result = "error", None
     try:
+        _admit(store, p, t)  # before its inputs: a tool not held is simply refused
         _check(t, args)
         s = authority.scope(store, p)
         with store.conn.transaction():
@@ -1556,9 +1812,9 @@ def call(store: Store, p: auth.Principal, name: str, args: dict | None) -> dict:
                 p.person,
                 Jsonb(p.record()),
                 # Only a write that took effect holds its key; a failed one may be retried.
-                key if t.tier != "Read" and outcome == "ok" else None,
+                key if t.records and outcome == "ok" else None,
                 args.get("rationale"),
                 outcome,
-                Jsonb(result) if t.tier != "Read" and outcome == "ok" else None,
+                Jsonb(result) if t.records and outcome == "ok" else None,
             ),
         )

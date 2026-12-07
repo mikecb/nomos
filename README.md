@@ -121,6 +121,11 @@ Building has started. What exists:
   acting, a fresh read before changing anything, verification only by a
   collector, undo when that does not come, and a stop switch. One action
   so far: blocking public access to an S3 bucket.
+- `nomos/jobs.py`, `nomos/agents/`: platform agents run as jobs. Each job
+  acts under its own identity, which reads only the job's findings and holds
+  only its role's tools. Three runners: Claude Code (testing), the Claude API
+  loop in the worker, and Claude Managed Agents. One role so far, triage:
+  group findings by cause and brief each owner.
 - `nomos/collect/pallas.py`, `nomos/controls.py`: Pallas's three feeds, as
   Pallas specifies them (expected controls, acknowledgements, criticality
   tiers); the controls Pallas expects of each system, bindings from sub-controls to norms, and a result
@@ -135,9 +140,9 @@ Runs at full design size are written up in STACK 13, with the raw results
 in `docs/loadtest/`. The slice from GitHub to findings is STACK 15, with
 what it leaves out; the reconciler is STACK 16, ownership and systems STACK 17,
 the feeds STACK 18, routing STACK 19,
-answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24, reads and tools STACK 25, control results STACK 26, severity STACK 27, Pallas's feeds STACK 28, access against acknowledgements STACK 29, OSCAL and OCSF exports STACK 30, IAM's account of use STACK 49, Google's STACK 50, last sign-in STACK 51, what-if STACK 52, Kubernetes STACK 53, the actuator STACK 54, UniFi STACK 69, a UniFi site's system STACK 70.
+answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24, reads and tools STACK 25, control results STACK 26, severity STACK 27, Pallas's feeds STACK 28, access against acknowledgements STACK 29, OSCAL and OCSF exports STACK 30, IAM's account of use STACK 49, Google's STACK 50, last sign-in STACK 51, what-if STACK 52, Kubernetes STACK 53, the actuator STACK 54, UniFi STACK 69, a UniFi site's system STACK 70, the agent runtime STACK 77.
 
-Not yet: the other collectors, most of the tools, agents, automatic remediation.
+Not yet: the other collectors, most of the tools, the agent roles other than triage, agent evaluations, automatic remediation.
 
 ## Running it
 
@@ -286,6 +291,23 @@ NOMOS_FEED_READERS='pallas=catalog' uv run nomos serve
 
 The same server answers the tools over MCP at `/mcp`, for an agent
 holding a person's token from the identity provider (STACK 25).
+
+Platform agents run as jobs (STACK 77). `nomos agents queue` gives each batch
+of new findings to a triage job. `nomos agents run` runs the queued jobs.
+`nomos agents jobs` lists them, and what each left. The agents need the
+`agents` extra (`uv sync --extra agents`), and either a Claude login for
+Claude Code or an API key:
+
+```bash
+uv run nomos agents queue
+uv run nomos agents run --backend claude-code --limit 1   # testing: your own Claude login
+uv run nomos agents run --backend claude-api              # production: the loop in this process
+uv run nomos agents sync && uv run nomos agents run --backend managed-agents
+uv run nomos agents jobs
+```
+
+An owner reads what an agent wrote to them in the web view's actions, or
+through `list_my_actions`.
 
 It also serves the web view (DESIGN 13) at `/`, where a person signs in and
 sees what is waiting on them, searches the inventory, and reads an item and
