@@ -1810,6 +1810,7 @@ control conforms and the finding closes.
 Short of the design, and known to be:
 
 - **Only GitHub's collaborators** are read as access (14, item 17).
+  *Groups, nested, and Identity Center's roles are read as access in §94.*
 - **The fourteen days** are written in both people norms, not set in one
   place.
 
@@ -3426,6 +3427,8 @@ Short of the design, and known to be:
 
 - **Only grants held directly.** A person's access through a group is not
   judged; the group's grant is not theirs alone.
+  *Still so: §94 reads who holds a group's grant, but whether each holder
+  uses it is not judged.*
 - **GitHub's grants are not judged.** They carry no member type, and GitHub
   does not give a last sign-in short of Enterprise's audit log.
 - **A directory's sign-in is not the cloud's.** Someone may sign in to
@@ -5949,3 +5952,67 @@ Short of the design, and known to be:
 - **Every comment on every open finding's issue is read each time.** A
   cursor per issue would read only new ones.
 
+## 94. Access through groups and cloud roles, 2026-12-07
+
+§29 judged access as it is granted: a grant `grants_to` a person, and that
+person must have accepted what Pallas requires. Most access is not granted
+to a person. It is granted to a group (a GitHub team, a directory group, a
+Google group), and through a role that people sign in as. This works out
+who holds a grant the way the platform that made it does.
+
+**Groups** (`access.holders`). A grant to a Team is held by each person
+`member_of` it, and by each person in the teams within it, to six levels.
+Each holder keeps the groups it came through, outermost first, so "why do I
+have this?" has an answer.
+
+- A group whose members no source has read leaves the holders unknown, not
+  empty. So does a holder that is only a name (a Lead), and a nesting
+  deeper than six.
+- A cycle of groups ends where it started.
+
+**Identity Center** (`access.sso_roles`). An assignment of a permission set
+to a person or group in an account makes AWS create an IAM role there,
+`AWSReservedSSO_<permission set>_<16 hex>`. Whoever is assigned signs in as
+that role, so they hold whatever its policies grant. Nomos derives an edge
+from the assignment to that role, `as_role`, with origin `access:sso`.
+`systems.place` writes it with the other derived edges, each evaluation, and
+removes it when either end goes.
+
+The match is by name and account. A role of that shape with no assignment
+is left alone, and an assignment with no matching role (not yet collected,
+or the permission set not yet provisioned) has no edge.
+
+**In a norm.** A step of a norm's needs may name `through`: a class that
+stands for others, and how to walk from it to them.
+
+    - follow: [grants_to]
+      class: Person
+      through: {class: Team, follow: [member_of], direction: in, depth: 6}
+      joins_on: [verified_email]
+
+`people/access_accepted` now uses it: each person holding a grant, directly
+or through groups, has accepted what is required of them. A group whose
+members are unread makes the grant unknown, as an unmatched email already
+did.
+
+**In the tools.** `get_item` on a grant says who holds it (`held_by`):
+people, the groups each came through, what is not a person, and how many
+are not visible to the caller. A role made for an assignment lists the
+assignments that sign people in as it (`signed_in_as_by`). People outside
+the caller's sight are counted, not named.
+
+- **End to end with Postgres and OPA:** three grants to Pallas's groups.
+  g-admins (with nested g-ops) holds ana, who has not accepted: deviates.
+  g-ops alone holds bo, who has: conforms. g-contractors, whose members are
+  unread: unknown.
+
+Short of the design, and known to be:
+
+- **The role's own grants are not followed.** That an Identity Center
+  assignment signs people in as a role is known; that the role can then
+  read a bucket is the role's policies, which §30 and §51 judge on the role.
+- **Only Identity Center.** A SAML or OIDC federation straight to IAM roles
+  is not matched to its directory's groups.
+- **dormant_access still judges direct grants only** (§51).
+- **Membership as stated now.** A person removed from a group a minute ago
+  holds nothing, even if the platform's sessions have not yet ended.

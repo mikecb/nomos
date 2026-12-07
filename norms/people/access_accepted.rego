@@ -1,10 +1,12 @@
 # METADATA
 # title: Whoever has access has accepted what is required of them
 # description: >-
-#   For each grant of access (a repository's collaborator, as GitHub's
-#   collaborators are read), the person it is held by has accepted every
-#   document Pallas requires of them, within fourteen days of its being
-#   required. Pallas decides who must accept what, from each document's
+#   For each grant of access (a repository's collaborator, a cloud role or
+#   an Identity Center assignment), every person who holds it, directly or
+#   through the groups they are in and the groups those are in, has accepted
+#   every document Pallas requires of them, within fourteen days of its
+#   being required. A group whose members nobody has read leaves it
+#   unknown. Pallas decides who must accept what, from each document's
 #   audience; this checks it where access is held, so that a sub-control such
 #   as "everyone with access to this system has accepted the access policy"
 #   is bound to grants of access, and a grant is a member of the system it
@@ -16,7 +18,10 @@
 #     needs:
 #       required:
 #         steps:
-#           - {follow: [grants_to], class: Person, joins_on: [verified_email]}
+#           - follow: [grants_to]
+#             class: Person
+#             through: {class: Team, follow: [member_of], direction: in, depth: 6}
+#             joins_on: [verified_email]
 #           - {follow: [owned_by], direction: in, class: Acknowledgement}
 #         reads: {met: one, document: one, required_version: one, required_since: one}
 #     today: true

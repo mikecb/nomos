@@ -6,7 +6,7 @@ Status: draft v0.3 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md),
 The tool interface is how every agent, a person's or the platform's, works
 with Nomos. It is served over the Model Context Protocol. There are 62
 tools, each named for a task someone actually has. All 62 are built
-(STACK 25, 27, 32, 52, 54, 64, 66, 68, 77, 80, 82, 83, 84, 85, 86, 87, 88, 89, 90): `whoami`, `list_my_actions`, `search_items`, `get_item`,
+(STACK 25, 27, 32, 52, 54, 64, 66, 68, 77, 80, 82, 83, 84, 85, 86, 87, 88, 89, 90, 94): `whoami`, `list_my_actions`, `search_items`, `get_item`,
 `explain_view`, `get_history`, `diff`, `find_path`, `evaluate`, `get_system`
 and `assert_not_same` (STACK 85), `propose_system` and `assert_attribute`
 (STACK 86), `get_document`, `get_instances` and `propose_mapping` (STACK 87),
@@ -112,7 +112,7 @@ effective severity, then age.
 | Tool | Tier | Purpose |
 |---|---|---|
 | `search_items` | Read | Find items by class, type, system, owner, attribute or text. |
-| `get_item` | Read | One item: its class and type, its attributes in the reconciled view, its owner and custodian with the path that gives each, its system, its profiles, and its open findings. |
+| `get_item` | Read | One item: its class and type, its attributes in the reconciled view, its owner and custodian with the path that gives each, its system, its profiles, and its open findings. A grant of access also says who holds it (`held_by`: people directly and through groups, nested, and what is not a person or not visible to you); a role that an Identity Center assignment signs people in as says so (`signed_in_as_by`). |
 | `explain_view` | Read | For one item, where each attribute's value came from: every source's claim, which won and by which precedence rule, and the identity links that joined its records. Built (STACK 85) for attributes; a relationship is taken from every source, so has no winner to explain. Names each source record `rec_`, for `assert_not_same`. |
 | `get_history` | Read | The timeline of an item or of one of its facts: each value, when it held, when Nomos learned it, and which run saw it. Built (STACK 85): the newest 200 versions. |
 | `diff` | Read | What changed for an item, a system or a selector between two times: facts added, removed and changed, with the actor where an event source names one. Built (STACK 85) without actors, as no source Nomos reads names one; a system is the members it holds now. |

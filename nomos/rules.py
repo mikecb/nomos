@@ -175,6 +175,10 @@ def load_norms(directory: str | Path, opa: str | None = None) -> list[Norm]:
             for step in spec.get("steps", []):
                 if not step.get("follow"):
                     raise ValueError(f"{name}: each step of `{need}` follows something")
+                t = step.get("through")
+                if t is not None and not (isinstance(t, dict) and t.get("class")
+                                          and t.get("follow")):  # fmt: skip
+                    raise ValueError(f"{name}: `through` in `{need}` names a class and a follow")
         for question, spec in decl.get("paths", {}).items():
             _check_path(name, question, spec)
         if decl.get("today") not in (None, True):
@@ -373,7 +377,12 @@ def _walk(store: Store, sight, ids: list[int], steps: list[dict]) -> dict[int, t
     known, for the walk past it to be known. They are what the next step
     joins on (a person's email, by which another source names them), so an
     item without them leaves the walk unknown, not empty: Nomos cannot say
-    nothing lies beyond it."""
+    nothing lies beyond it.
+
+    A step may name `through`: a kind of item that is not an end but stands
+    for others, walked on from (a group, to its members, and theirs). A
+    grant held by a group is held by each person in it (STACK 94). The
+    group's own members unread leave the walk unknown."""
     current = {i: ([i], True) for i in ids}
     for step in steps:
         starts = list({x for xs, _ in current.values() for x in xs})
@@ -385,6 +394,8 @@ def _walk(store: Store, sight, ids: list[int], steps: list[dict]) -> dict[int, t
             step.get("direction", "out"),
             int(step.get("depth", 1)),
         )
+        if step.get("through"):
+            found = _through(store, sight, found, step["through"])
         reached = {t for ts, _ in found.values() for t in ts}
         who = graph.describe(store, reached)
         joins = step.get("joins_on", [])
@@ -411,6 +422,31 @@ def _walk(store: Store, sight, ids: list[int], steps: list[dict]) -> dict[int, t
             nxt[i] = (targets, known)
         current = nxt
     return current
+
+
+def _through(store: Store, sight, found: dict, through: dict) -> dict:
+    """Items of `through`'s class reached by a step replaced by what lies
+    behind them along its own follow (nested, to its depth), keeping the
+    others: {start: (items, known)}."""
+    stand_ins = {t for ts, _ in found.values() for t in ts}
+    who = graph.describe(store, stand_ins)
+    groups = [t for t in stand_ins if who[t]["class"] == through["class"]]
+    behind = graph.follow(store, sight, groups, through["follow"],
+                          through.get("direction", "in"), int(through.get("depth", 6)))  # fmt: skip
+    inner = {t for ts, _ in behind.values() for t in ts}
+    who |= graph.describe(store, inner)
+    out = {}
+    for start, (ts, known) in found.items():
+        ends: list[int] = []
+        for t in ts:
+            if who[t]["class"] != through["class"]:
+                ends.append(t)
+                continue
+            members, k = behind[t]
+            known = known and k
+            ends += [m for m in members if who[m]["class"] != through["class"]]
+        out[start] = (list(dict.fromkeys(ends)), known)
+    return out
 
 
 def _person_behind(store: Store, sight, shown: dict) -> None:

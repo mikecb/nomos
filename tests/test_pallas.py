@@ -248,3 +248,29 @@ def test_pallas_is_read_with_a_client_token_or_else_the_static_one(monkeypatch):
     got = pallas.token_from_env()
     assert callable(got) and isinstance(got.__self__, auth.ClientCredentials)
     assert got.__self__.client_id == "reader"
+
+
+def test_a_grant_to_a_group_is_held_by_everyone_in_it(store, tmp_path, opa):  # noqa: F811
+    # admins holds lee directly and dana through ops, a group within it; ops
+    # holds dana alone; nobody has read who is in contractors.
+    people = [
+        thing("lee", "Person", verified_email="lee@example.org", member_of=("admins",)),
+        thing("dana", "Person", verified_email="dana@example.org", member_of=("ops",)),
+        thing("ops", "Team", member_of=("admins",)),
+        thing("admins", "Team"),
+        thing("contractors", "Team"),
+    ]
+    store.collect(G, ["s1"], estate(*people, grant("g-admins", "admins"), grant("g-ops", "ops"),
+                                    grant("g-contractors", "contractors")),
+                  uncovered_items={"contractors": ["^member_of"]})  # fmt: skip
+    lines = [json.loads(x) for x in ACKS.read_text().splitlines()]
+    for x in lines:
+        if x["type"] == "record":
+            x["required_since"] = "2026-11-01"
+    path = tmp_path / "acks.ndjson"
+    path.write_text("".join(json.dumps(x) + "\n" for x in lines))
+    pallas.collect(store, pallas.file_fetch(str(path)), "acknowledgements")
+    rules.adopt(store, rules.load_norms(NORMS, opa), "ana")
+    rules.evaluate(store, opa)
+    got = {k: r for n, k, r, _ in rules.results(store) if n == ACCESS}
+    assert got == {"g-admins": "deviates", "g-ops": "conforms", "g-contractors": "unknown"}
