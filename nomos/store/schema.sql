@@ -610,6 +610,28 @@ CREATE TABLE IF NOT EXISTS action_enabled (
     enabled_at timestamptz NOT NULL
 );
 
+-- An enabled action made automatic (DESIGN 9.3): a second, separate decision
+-- by Nomos's owners. Withdrawing the action withdraws this with it.
+CREATE TABLE IF NOT EXISTS action_automatic (
+    action  text PRIMARY KEY REFERENCES action_enabled ON DELETE CASCADE,
+    made_by bigint NOT NULL REFERENCES item,
+    made_at timestamptz NOT NULL
+);
+
+-- An owner's items kept from automatic remediation: all they own (item
+-- null), or one. Lifted, not deleted.
+CREATE TABLE IF NOT EXISTS auto_exclusion (
+    id        bigserial PRIMARY KEY,
+    person    bigint NOT NULL REFERENCES item,
+    item      bigint REFERENCES item,
+    by_item   bigint NOT NULL REFERENCES item,
+    at        timestamptz NOT NULL,
+    lifted_by bigint REFERENCES item,
+    lifted_at timestamptz
+);
+CREATE UNIQUE INDEX IF NOT EXISTS auto_exclusion_one ON auto_exclusion
+    (person, coalesce(item, 0)) WHERE lifted_at IS NULL;
+
 -- What stops actions: all of them (a Nomos owner), those on one person's
 -- items (that person), or one action on one item (two reversals).
 CREATE TABLE IF NOT EXISTS action_stop (
@@ -640,6 +662,8 @@ CREATE TABLE IF NOT EXISTS remediation (
     applied_at timestamptz,
     due_by     timestamptz
 );
+-- Approved by the automatic tier, not by the item's owner.
+ALTER TABLE remediation ADD COLUMN IF NOT EXISTS automatic boolean NOT NULL DEFAULT false;
 -- One at a time in flight for a finding.
 CREATE UNIQUE INDEX IF NOT EXISTS remediation_in_flight ON remediation (finding)
     WHERE state IN ('requested', 'approved', 'applied');

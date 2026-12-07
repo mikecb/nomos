@@ -75,6 +75,7 @@ from nomos.store import Store
 
 CAP = 512  # characters of any estate-derived string
 PAGE = 50
+AUTOMATIC_SHOWN = timedelta(days=14)  # automatic remediations an owner is shown
 NEIGHBOURS = 200  # relationships drawn around one item
 
 
@@ -281,7 +282,8 @@ def _proposals_for(store: Store, me: int | None) -> list[dict]:
     "list_my_actions",
     "Read",
     "Everything waiting on the caller: findings to answer, waivers and disputes to "
-    "decide, candidate systems to confirm, with deadlines.",
+    "decide, candidate systems to confirm, with deadlines; and what was remedied "
+    "automatically on their items in the last two weeks.",
 )
 def list_my_actions(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
     me = s.person
@@ -325,6 +327,18 @@ def list_my_actions(store: Store, p: auth.Principal, s: Scope, args: dict) -> di
             _remediation_out(store, s, rid)
             for (rid, f) in store.conn.execute(
                 "SELECT id, finding FROM remediation WHERE state = 'requested' ORDER BY id"
+            ).fetchall()
+            if me and answers.item_owner(store, f) == me
+        ],
+        # The digest's part (DESIGN 9.3): what was applied to their items
+        # without waiting for them, lately, so they always see it.
+        "applied_automatically": [
+            _remediation_out(store, s, rid)
+            for (rid, f) in store.conn.execute(
+                "SELECT r.id, r.finding FROM remediation r WHERE r.automatic AND EXISTS ("
+                "  SELECT 1 FROM remediation_step x WHERE x.remediation = r.id AND x.at >= %s) "
+                "ORDER BY r.id",
+                (store.clock() - AUTOMATIC_SHOWN,),
             ).fetchall()
             if me and answers.item_owner(store, f) == me
         ],
@@ -1217,6 +1231,7 @@ def _remediation_out(store: Store, s: Scope, rid: int) -> dict:
         "finding": _fnd(r["finding"]),
         "item": r["item_key"],
         "state": r["state"],
+        "automatic": r["automatic"],
         "params": r["params"],
         "blast_radius": _blast_seen(store, s, r["blast"]),
         "change_record": r["change_ref"],
@@ -1242,12 +1257,12 @@ def _visible_remediation(store: Store, s: Scope, rid: int) -> int:
     "list_actions",
     "Read",
     "The actions Nomos can take to remedy a finding: what each changes, how it is undone, "
-    "and whether Nomos's owners have enabled it; the stops in force; and the remediations "
-    "of findings the caller may see. Nothing is applied without the item's owner "
-    "approving that one change.",
+    "whether Nomos's owners have enabled it and made it automatic, and its record of runs; "
+    "the stops in force; the caller's exclusions from automatic remediation; and the "
+    "remediations of findings the caller may see.",
 )
 def list_actions(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
-    on = actuate.enabled(store)
+    on, auto = actuate.enabled(store), actuate.automatic(store)
     stops = actuate.stops(store)
     # The remediations of findings the caller may see, latest first.
     remediations = [
@@ -1264,9 +1279,22 @@ def list_actions(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
     who = _summaries(store, {r[4] for r in remediations})
     return {
         "actions": [
-            a.describe() | {"norms": actuate.norms_for(store, a), "enabled": a.name in on}
+            a.describe()
+            | {
+                "norms": actuate.norms_for(store, a),
+                "enabled": a.name in on,
+                "automatic": a.name in auto,
+                "record": actuate.record(store, a.name),
+            }
             for a in actuate.ACTIONS.values()
         ],
+        "my_exclusions": [
+            {
+                "item": _summaries(store, [x["item"]])[x["item"]] if x["item"] else "all",
+                "since": _t(x["at"]),
+            }
+            for x in (actuate.exclusions(store, p.person) if p.person else [])
+        ],  # fmt: skip
         "stopped_everywhere": any(x["scope"] == "all" for x in stops),
         "my_stops": [
             {"stop": x["id"], "why": x["why"], "at": _t(x["at"])}
@@ -1317,7 +1345,10 @@ def plan_remediation(store: Store, p: auth.Principal, s: Scope, args: dict) -> d
     "request_remediation",
     "Write",
     "Ask for an enabled action to remedy a finding. It waits for the item's owner to "
-    "approve it, and only then may the actuator apply it.",
+    "approve it, unless the action is automatic and every condition holds (the norm names "
+    "the action, it can be undone, the owner has not excluded the item, the item is not "
+    "built from a declaration, its blast radius and the run are within limits); then it is "
+    "approved for the actuator at once. `not_automatic` in the first step says why not.",
     required=("finding", "action"),
     finding={"type": "string"},
     action={"type": "string"},
@@ -1359,16 +1390,64 @@ def get_remediation(store: Store, p: auth.Principal, s: Scope, args: dict) -> di
 @tool(
     "enable_action",
     "Decide",
-    "A Nomos owner enables an action for the whole estate, or withdraws it at once. "
-    "Human-only. Enabled, it may be applied to a finding its item's owner approves.",
-    required=("action", "enabled"),
+    "A Nomos owner enables an action for the whole estate, or withdraws it at once; or, "
+    "as a separate decision, makes an enabled action automatic, or withdraws that. "
+    "Human-only. Enabled, it may be applied to a finding its item's owner approves; "
+    f"automatic, without waiting for them where every condition holds. Automatic needs "
+    f"{actuate.AUTO_RECORD} verified runs approved by owners and none undone or reverted "
+    "lately. Withdrawing an action withdraws its being automatic too.",
+    required=("action",),
     action={"type": "string"},
     enabled={"type": "boolean"},
+    automatic={"type": "boolean"},
 )
 def enable_action(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
     a = _action(args["action"])
-    actuate.enable(store, p, a.name, args["enabled"])
-    return {"action": a.name, "enabled": a.name in actuate.enabled(store)}
+    if ("enabled" in args) == ("automatic" in args):
+        raise InvalidInput("enabled", "one of enabled or automatic: they are separate decisions")
+    if "enabled" in args:
+        actuate.enable(store, p, a.name, args["enabled"])
+    else:
+        try:
+            actuate.make_automatic(store, p, a.name, args["automatic"])
+        except ValueError as e:
+            raise InvalidInput("automatic", str(e)) from e
+    return {
+        "action": a.name,
+        "enabled": a.name in actuate.enabled(store),
+        "automatic": a.name in actuate.automatic(store),
+        "record": actuate.record(store, a.name),
+    }
+
+
+@tool(
+    "set_auto_exclusion",
+    "Decide",
+    "An owner keeps their items from automatic remediation, or lifts that: one item they "
+    "own, or, with no item, everything they own now and later. Remediations of excluded "
+    "items wait for the owner's approval, as any not automatic do. Anyone acting for the "
+    "owner may exclude; only the owner may lift an exclusion.",
+    required=("excluded",),
+    item={"type": "string", "description": "an itm_ identifier; none for all you own"},
+    excluded={"type": "boolean"},
+)
+def set_auto_exclusion(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    item = authority.item(store, s, args["item"]) if args.get("item") else None
+    changed = actuate.exclude(store, p, item, args["excluded"])
+    if not changed and not args["excluded"]:
+        raise InvalidInput("item", "no exclusion of yours in force for that")
+    return {
+        "outcome": "applied" if changed else "unchanged",
+        "item": args.get("item") or "all",
+        "excluded": args["excluded"],
+        "exclusions": [
+            {
+                "item": _summaries(store, [x["item"]])[x["item"]] if x["item"] else "all",
+                "since": _t(x["at"]),
+            }
+            for x in actuate.exclusions(store, p.person)
+        ],  # fmt: skip
+    }
 
 
 @tool(

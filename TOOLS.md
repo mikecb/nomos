@@ -5,8 +5,8 @@ Status: draft v0.3 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md),
 
 The tool interface is how every agent, a person's or the platform's, works
 with Nomos. It is served over the Model Context Protocol. There are 61
-tools, each named for a task someone actually has. Sixty are built
-(STACK 25, 27, 32, 52, 54, 64, 66, 68, 77, 80, 82, 83, 84, 85, 86, 87): `whoami`, `list_my_actions`, `search_items`, `get_item`,
+tools, each named for a task someone actually has. All 61 are built
+(STACK 25, 27, 32, 52, 54, 64, 66, 68, 77, 80, 82, 83, 84, 85, 86, 87, 88): `whoami`, `list_my_actions`, `search_items`, `get_item`,
 `explain_view`, `get_history`, `diff`, `find_path`, `evaluate`, `get_system`
 and `assert_not_same` (STACK 85), `propose_system` and `assert_attribute`
 (STACK 86), `get_document`, `get_instances` and `propose_mapping` (STACK 87),
@@ -23,8 +23,9 @@ is not yet), `list_leads`, `get_run` and `request_run` (STACK 82), and
 `accept_ownership` (STACK 80; an owner is proposed only for an item that
 has none, and accepted or declined, not handed on, so far), and for
 remediation `list_actions`, `plan_remediation`, `request_remediation`,
-`approve_remediation`, `get_remediation` and `suspend_actions`, with
-`enable_action` standing in for `draft_action_enablement` until the web
+`approve_remediation`, `get_remediation`, `suspend_actions` and
+`set_auto_exclusion` (STACK 88), with `enable_action`, which also makes an
+action automatic (STACK 88), standing in for `draft_action_enablement` until the web
 view's Approvals page commits drafts. For platform agents (STACK 77): `get_job`,
 `group_findings`, `post_briefing`, `complete_job` and `list_jobs`. `draft_human_action` drafts any
 human-only action, in place of the separate draft tools of 2.9 for now.
@@ -183,10 +184,10 @@ effective severity, then age.
 |---|---|---|
 | `list_actions` | Read | The actions that exist, what each applies to, whether each is enabled and whether automatic, with its record of runs. |
 | `plan_remediation` | Read | For a finding: the action that applies, the parameters it would take from the facts, its preconditions as they stand, its blast radius from the graph, whether it can be undone, and the dry-run result where the target supports one. Records nothing. |
-| `request_remediation` | Write | Ask for an enabled action to be applied to a finding. Applied if the action is automatic and every condition of DESIGN 9.3 holds; otherwise it waits for the item's owner. See 3.4. |
+| `request_remediation` | Write | Ask for an enabled action to be applied to a finding. Applied if the action is automatic and every condition of DESIGN 9.3 holds; otherwise it waits for the item's owner. See 3.4. Built; the automatic tier is STACK 88. |
 | `approve_remediation` | Decide | The item's owner approves or refuses one prepared remediation, having been shown the exact change. |
 | `get_remediation` | Read | One remediation: its change record, what was done, the verifying observation, and whether it held. |
-| `set_auto_exclusion` | Decide | An owner excludes their items from automatic remediation, or lifts the exclusion. |
+| `set_auto_exclusion` | Decide | An owner excludes their items from automatic remediation, or lifts the exclusion. Built (STACK 88): one item or all they own; their agent may exclude, only they may lift. |
 | `suspend_actions` | Decide | Stop actions at once: an owner for their own items, Nomos's owners for everything. Stopping needs no fresh sign-in. Resuming is a Draft. |
 
 ### 2.9 Human-only actions
