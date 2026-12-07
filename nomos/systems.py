@@ -18,6 +18,7 @@ A rule is one of:
 from __future__ import annotations
 
 import json
+import re
 
 from psycopg.types.json import Jsonb
 
@@ -46,6 +47,35 @@ def tiers(store: Store) -> dict[str, dict]:
             one = {p: (v[0] if v else None) for p, v in f.items() if p not in ("tier", "rule")}
             out[f["tier"][0]] = one | {"rules": sorted(f["rule"])}
     return dict(sorted(out.items(), key=lambda t: t[1]["rank"] or 9))
+
+
+_COUNTRY = re.compile(r"^[A-Z]{2}$")
+_KIND = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+
+
+def check_value(attr: str, value) -> None:
+    """A catalog attribute's value, in the form the catalog feed publishes
+    (FEEDS 3): `data_kinds` a set of lower-case names (open to more than the
+    four FEEDS names), `hosted_in` and `serves` sets of ISO 3166-1 alpha-2
+    codes, `customer_facing` and `contains_ai` true or false, `criticality`
+    a tier."""
+    if attr in ("customer_facing", "contains_ai"):
+        if not isinstance(value, bool):
+            raise ValueError(f"{attr}: true or false")
+    elif attr == "criticality":
+        if value not in TIERS:
+            raise ValueError(f"criticality: one of {', '.join(TIERS)}")
+    elif attr in ("data_kinds", "hosted_in", "serves"):
+        form = _KIND if attr == "data_kinds" else _COUNTRY
+        what = "lower-case names" if attr == "data_kinds" else "ISO 3166-1 alpha-2 codes, as DE"
+        if not isinstance(value, list) or not all(
+            isinstance(v, str) and form.match(v) for v in value
+        ):
+            raise ValueError(f"{attr}: a list of {what}")
+        if len(set(value)) != len(value):
+            raise ValueError(f"{attr}: each once")
+    else:
+        raise ValueError(f"{attr}: not a catalog attribute; one of {', '.join(ATTRIBUTES)}")
 
 
 def _stamp(store: Store, attributes: dict | None, by: str) -> dict:
@@ -158,6 +188,12 @@ def amend(
     if rule is not None:
         _check(rule)
     attributes = _stamp(store, attributes, by)
+    held = store.conn.execute("SELECT attributes FROM system WHERE id = %s", (id_,)).fetchone()
+    for attr, v in attributes.items():
+        # An assertion is a source, and outranks what is observed or inferred.
+        was = ((held or [{}])[0] or {}).get(attr) or {}
+        if was.get("basis") == "asserted" and v["basis"] != "asserted":
+            raise ValueError(f"{attr} is asserted by the owner; only an assertion replaces it")
     done = store.conn.execute(
         "UPDATE system SET owner = coalesce(%s, owner), name = coalesce(%s, name), "
         "rule = coalesce(%s, rule), attributes = attributes || %s, "

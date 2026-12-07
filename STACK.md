@@ -5414,3 +5414,55 @@ Short of the design, and known to be:
   that records changes (an audit log read for changes) is read.
 - `evaluate` cannot evaluate a proposed norm; `what_if` does that.
 - `find_path` from a kind to a kind is refused.
+
+## 86. Proposing a system, and an owner's word on what it is, 2026-12-07
+
+Two tools from TOOLS 2.4, for the two ends of a system's life in the
+catalog: how it is first put forward, and how its owner says what it is.
+
+**`propose_system`** (Write). A name, a membership rule, the evidence that
+the items belong together, and, if the proposer knows one, the person
+likely to own it. It is `decide.propose_system`, which DESIGN 6.5's stand-in
+(`systems.suggest`) has always used, now open to any caller and to agents:
+proposing places nothing. The rule is given in the caller's terms and kept
+in Nomos's:
+
+- `{"under": "itm_…"}`: everything part of that item, as `suggest`
+  proposes for a repository. The item is kept as its oldest source record,
+  so the rule outlives links being made and undone.
+- `{"class", "type"?, "where"?}`: every item of a kind with those facts.
+- `{"any": [rules]}`: any of several.
+
+The caller must see what `under` names, and the owner, which must be a
+person. A rule that is already a system's or a candidate's is refused,
+naming which, and so is one that holds nothing. The answer says how many
+items the system would hold, how many of those are in no system now (each
+an open `placed` finding that confirming would close), and how many the
+caller may not see. The candidate is then shown to the person named, among
+`list_systems` and `list_my_actions`, until they confirm or correct it.
+With no one named it is unclaimed, and whoever confirms it owns it.
+
+**`assert_attribute`** (Decide). The owner of a confirmed system, or one of
+Nomos's owners, states one catalog attribute: `data_kinds`, `hosted_in`,
+`serves`, `customer_facing`, `criticality` or `contains_ai`. Each is checked
+against FEEDS 3's form for it (`systems.check_value`): lists of lower-case
+names or of ISO 3166-1 alpha-2 codes, each once; true or false; a tier. A
+tier records the version of Pallas's wording it was chosen against, as at
+confirmation. It is a person's act (`auth.PERSON_ONLY`), recorded in the
+decision ledger with what it replaced, and the catalog feed publishes it as
+`asserted` at once.
+
+"An assertion is a source and outranks inference" (DESIGN 11.1) is now held
+by `systems.amend` itself: an inferred or observed value does not replace
+an asserted one, whoever writes it. Only another assertion does. A
+candidate's attributes are given as it is confirmed (`confirm_system`), so
+`assert_attribute` refuses a candidate.
+
+Short of the design, and known to be:
+
+- No agent is given `propose_system` yet. TOOLS 4 gives it to the
+  interpretation agent, whose jobs are things with no owner. Proposing
+  systems wants a job of its own (items in no system, grouped by what they
+  share) and evaluation scenarios before an agent holds it.
+- An asserted attribute cannot be withdrawn back to absent, only replaced.
+- `hosted_in` is asserted only: nothing observes it yet.
