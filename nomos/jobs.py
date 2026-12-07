@@ -505,14 +505,32 @@ def norm_reasons(store: Store) -> tuple[dict[int, str], dict[int, str]]:
     return disputed, items
 
 
+def _queue_releases(store: Store) -> list[int]:
+    """A norm job for each benchmark release not yet given, that adopted
+    norms cite an earlier version of."""
+    from nomos import benchmarks
+
+    out = []
+    for r in benchmarks.releases(store):
+        if r["job"] is not None:
+            continue
+        norms = benchmarks.citing(store, r)
+        if not norms:
+            continue
+        job = queue(store, "norm", benchmarks.describe(r, norms), [])
+        store.conn.execute("UPDATE benchmark_release SET job = %s WHERE id = %s", (job, r["id"]))
+        out.append(job)
+    return out
+
+
 def queue_norm(store: Store, batch: int = BATCH) -> list[int]:
-    """A job for each batch of disputes, unbound expectations and usual
-    settings, each given once per reason."""
+    """A job for each benchmark release, and for each batch of disputes,
+    unbound expectations and usual settings, each given once per reason."""
+    out = _queue_releases(store)
     findings_why, items_why = norm_reasons(store)
     given_f, given_i = _given(store, "norm"), _given_items(store, "norm")
     work = [("f", f, w) for f, w in findings_why.items() if (f, w) not in given_f]
     work += [("i", i, w) for i, w in items_why.items() if (i, w) not in given_i]
-    out = []
     for n in range(0, len(work), batch):
         chunk = work[n : n + batch]
         fs = {x: w for k, x, w in chunk if k == "f"}

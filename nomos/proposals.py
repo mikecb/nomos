@@ -45,7 +45,9 @@ INFERRED = "inferred/agents"
 ASSERTED = "asserted/ownership"
 INFERRED_RANK = 2_000_000_000  # below every collected source
 ASSERTED_RANK = 0  # above every collected source
-KINDS = ("identity_link", "inferred_fact", "owner", "source_scope", "norm", "baseline")
+KINDS = ("identity_link", "inferred_fact", "owner", "source_scope", "norm", "baseline",
+         "retirement")  # fmt: skip
+NORM_KINDS = ("norm", "baseline", "retirement")
 NORM_PACKAGE = "nomos.norms."
 SEVERITIES = ("critical", "high", "medium", "low")
 # A baseline is what most items of a kind already do: at least this many
@@ -309,6 +311,102 @@ def _opa_test(rego: str, tests: str, opa: str) -> dict:
     return {"passed": len(results) - len(failed), "failed": len(failed), "failing": failed}
 
 
+def _term(t: dict):
+    """A literal Rego term as JSON; anything that is not a literal raises."""
+    kind, v = t["type"], t.get("value")
+    if kind in ("null", "boolean", "number", "string"):
+        return v
+    if kind in ("array", "set"):
+        return [_term(x) for x in v or []]
+    if kind == "object":
+        return {_term(k): _term(x) for k, x in v or []}
+    raise ValueError(kind)
+
+
+def _inputs(tests: str, opa: str) -> list[dict]:
+    """Every literal `with input as {...}` in a test module."""
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "norm_test.rego"
+        path.write_text(tests)
+        p = subprocess.run([opa, "parse", "--format", "json", str(path)], capture_output=True,
+                           text=True)  # fmt: skip
+    if p.returncode:
+        return []
+    out: list[dict] = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            for w in node.get("with") or []:
+                target = w.get("target", {}).get("value") or []
+                if [x.get("value") for x in target] == ["input"]:
+                    try:
+                        value = _term(w["value"])
+                    except (KeyError, ValueError):
+                        continue
+                    if isinstance(value, dict):
+                        out.append(value)
+            for x in node.values():
+                walk(x)
+        elif isinstance(node, list):
+            for x in node:
+                walk(x)
+
+    walk(json.loads(p.stdout))
+    return out
+
+
+def cases(n, tests: str, opa: str) -> dict:
+    """Which kinds of case a norm's tests show, judged as Nomos would judge
+    each test's input (DESIGN 7.4): it deviates; it conforms, every fact the
+    norm reads present; or it is unknown, a fact it reads missing and the
+    rule not deviating. An input the norm's `select ... where` would not
+    select is not counted."""
+    from nomos import rules
+
+    where = (n.meta.get("select") or {}).get("where") or {}
+    selected = []
+    for i in _inputs(tests, opa):
+        attrs = ((i.get("item") or {}).get("attrs")) or {}
+        if isinstance(attrs, dict) and all(
+            k not in attrs or attrs[k] == v for k, v in where.items()
+        ):
+            selected.append(i)
+    answers = rules._ask_opa(opa, n, selected) if selected else []
+    kinds = {"deviating": 0, "conforming": 0, "unknown": 0}
+    for i, (devs, undecided) in zip(selected, answers, strict=True):
+        attrs = ((i.get("item") or {}).get("attrs")) or {}
+        missing = [r for r in n.meta.get("reads", {}) if r not in attrs]
+        if devs:
+            kinds["deviating"] += 1
+        elif missing or undecided:
+            kinds["unknown"] += 1
+        else:
+            kinds["conforming"] += 1
+    return {f"has_{k}": bool(v) for k, v in kinds.items()} | {"cases": kinds}
+
+
+def _check_action(store: Store, n) -> str | None:
+    """A norm may name the action that remedies it: one Nomos has, for the
+    type of item the norm selects."""
+    from nomos import actuate
+
+    name = n.meta.get("action")
+    if name is None:
+        return None
+    if name not in actuate.ACTIONS:
+        raise ProposalError(f"rego: no action {name}; one of {', '.join(sorted(actuate.ACTIONS))}")
+    types = (n.meta.get("select") or {}).get("type")
+    types = types if isinstance(types, list) else [types]
+    if actuate.ACTIONS[name].item_type not in types:
+        raise ProposalError(
+            f"rego: {name} changes {actuate.ACTIONS[name].item_type} items; the norm must "
+            "select that type and no other"
+        )
+    if len(types) != 1:
+        raise ProposalError(f"rego: {name} changes one type of item; the norm selects {types}")
+    return name
+
+
 def _person_item(store: Store, view: int | None) -> int | None:
     if view is None:
         return None
@@ -346,16 +444,27 @@ def norm(
         raise ProposalError(f"rego: a norm's package is under {NORM_PACKAGE}")
     if n.severity not in SEVERITIES:
         raise ProposalError(f"rego: severity is one of {', '.join(SEVERITIES)}")
+    action = _check_action(store, n)
     checks = {"parses": True, "declarations_valid": True, "tests": _opa_test(rego, tests, opa)}
     if checks["tests"]["failed"]:
         raise ProposalError(f"tests: {', '.join(checks['tests']['failing'])} fail")
+    checks["tests"] |= cases(n, tests, opa)
+    lacking = [k.removeprefix("has_") for k in ("has_deviating", "has_conforming", "has_unknown")
+               if not checks["tests"][k]]  # fmt: skip
+    if lacking:
+        raise ProposalError(
+            f"tests: none shows a case that is {', '.join(lacking)}. Give a literal input that "
+            "deviates, one with every fact the norm reads that conforms, and one missing a fact "
+            "it reads, on which it does not deviate"
+        )
     current = store.conn.execute(
         "SELECT version FROM norm WHERE name = %s AND retired_at IS NULL", (n.name,)
     ).fetchone()
     if current and current[0] == n.version:
         raise ProposalError(f"{n.name} is adopted as written already")
     if store.conn.execute(
-        "SELECT 1 FROM proposal WHERE kind IN ('norm', 'baseline') AND state = 'open' "
+        "SELECT 1 FROM proposal WHERE kind IN ('norm', 'baseline', 'retirement') "
+        "AND state = 'open' "
         "AND payload->>'norm' = %s",
         (n.name,),
     ).fetchone():
@@ -377,9 +486,32 @@ def norm(
         "tests": tests,
         "checks": checks,
         "owner": to if not current else None,
+        "action": action,
     } | (extra or {})
     return _create(store, kind, p, to, subject or [], payload, evidence or rationale, rationale,
                    e)  # fmt: skip
+
+
+def retirement(store: Store, p: Principal, name: str, evidence: str, rationale: str) -> int:
+    """That an adopted norm be retired: a proposal to its owner, shown with
+    the findings it would close. Retiring is Nomos's owners' act, as adopting
+    is, so accepting prepares their draft."""
+    if not evidence or not rationale:
+        raise ProposalError("a retirement says what shows the norm is no longer needed, and why")
+    row = store.conn.execute(
+        "SELECT version FROM norm WHERE name = %s AND retired_at IS NULL", (name,)
+    ).fetchone()
+    if not row:
+        raise ProposalError(f"no adopted norm {name}")
+    if store.conn.execute(
+        "SELECT 1 FROM proposal WHERE kind IN ('norm', 'baseline', 'retirement') "
+        "AND state = 'open' AND payload->>'norm' = %s",
+        (name,),
+    ).fetchone():
+        raise ProposalError(f"a change to {name} is already proposed")
+    e = effect(store, [{"type": "retire_norm", "norm": name}])
+    return _create(store, "retirement", p, answers.norm_owner(store, name), [],
+                   {"norm": name, "version": row[0]}, evidence, rationale, e)  # fmt: skip
 
 
 _NAME = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
@@ -458,6 +590,10 @@ test_usual if {{
 
 test_exception if {{
 	count({name.rsplit(".", 1)[-1]}.deviation) == 1 with input as {{"item": {{"attrs": {{"{predicate}": {other}}}}}}}
+}}
+
+test_not_known if {{
+	count({name.rsplit(".", 1)[-1]}.deviation) == 0 with input as {{"item": {{"attrs": {{}}}}}}
 }}
 """
     return rego, tests
@@ -606,6 +742,8 @@ def decide_on(store: Store, p: Principal, pid: int, accept: bool, note: str | No
                                 via=ident(pid))  # fmt: skip
             elif prop["kind"] in ("norm", "baseline"):
                 _adopt_draft(store, p, pid, prop)
+            elif prop["kind"] == "retirement":
+                _retire_draft(store, p, pid, prop)
             elif prop["kind"] == "owner":
                 (view,) = prop["subject"]
                 if _owner(store, view) is not None:
@@ -636,6 +774,20 @@ def _adopt_draft(store: Store, p: Principal, pid: int, prop: dict) -> None:
         n = drafts.prepare(store, p, "adopt_norms", args, why[:2000])
     except ValueError as e:
         raise ProposalError(f"the norm cannot be drafted for adoption now: {e}") from e
+    store.conn.execute(
+        "UPDATE proposal SET payload = payload || %s WHERE id = %s",
+        (Jsonb({"draft": drafts.ident(n)}), pid),
+    )
+
+
+def _retire_draft(store: Store, p: Principal, pid: int, prop: dict) -> None:
+    from nomos import drafts
+
+    why = f"retirement {ident(pid)}, accepted by the norm's owner: {prop['rationale']}"
+    try:
+        n = drafts.prepare(store, p, "retire_norm", {"norm": prop["payload"]["norm"]}, why[:2000])
+    except ValueError as e:
+        raise ProposalError(f"the retirement cannot be drafted now: {e}") from e
     store.conn.execute(
         "UPDATE proposal SET payload = payload || %s WHERE id = %s",
         (Jsonb({"draft": drafts.ident(n)}), pid),

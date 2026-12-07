@@ -5259,3 +5259,68 @@ sub-control, class and norms.
 Not built yet: a norm's `action`; the check that tests cover a deviating, a
 conforming and an unknown case; proposals that retire a norm; and a
 benchmark release as a source of jobs (DESIGN 10.1 lists it).
+
+## 84. The rest of the norm agent's work, 2026-12-07
+
+What STACK 83 left unbuilt: a norm's action, tests that show each kind of
+case, retirement, and benchmark releases.
+
+**Tests show each kind of case** (`proposals.cases`). TOOLS 3.3 asks that a
+proposed norm's tests include a case that deviates, one that conforms and
+one that is unknown. OPA cannot say which a test is, and "unknown" is
+Nomos's verdict, not the rule's. So Nomos reads each literal `with input as
+{...}` in the tests (`opa parse`), and runs the norm on it as it would an
+item:
+
+- *deviating*: the rule says something deviates;
+- *conforming*: every fact the norm `reads` is there, and nothing deviates;
+- *unknown*: a fact it reads is missing, and the rule does not deviate
+  (a deviation must rest on facts, DESIGN 7.4).
+
+An input the norm's `select ... where` would not select is not counted. A
+proposal whose tests lack any kind is refused, saying which.
+`checks.tests` gives `has_deviating`, `has_conforming`, `has_unknown` and
+the counts. Generated baselines gain the unknown case. The repository's
+own norm tests are not held to this; they were written before it.
+
+**A norm's action.** A module may declare `action: <name>`. Proposed, it
+must name an action Nomos has, and the norm must select that action's one
+type of item. Adopted, the action applies to the norm's findings
+(`actuate.norms_for`): plans and `list_actions` show it among the action's
+norms. Nothing else changes. The action is still enabled by Nomos's owners,
+each remediation is still approved by the item's owner, and a collector
+still verifies it.
+
+**Retirement** (`proposals.retirement`, `propose_retirement`). A
+proposal of a new kind, `retirement`, to the norm's owner. It is shown with
+what retiring it would close. Accepted, it prepares a `retire_norm` draft
+for Nomos's owners to commit, as an accepted norm prepares `adopt_norms`.
+Only one proposal of any kind may wait on a norm at a time.
+
+**Benchmark releases** (`nomos/benchmarks.py`, `benchmark_release`).
+Nomos's owners record one:
+
+```bash
+uv run nomos release "CIS Amazon Web Services Foundations Benchmark" 4.0.0 \
+    --moved 2.1.1=2.1.2 --removed 1.21
+uv run nomos releases
+```
+
+What changed in the numbering is all Nomos knows of a release. Any
+recommendation not listed keeps its number. Nothing of a benchmark's text
+is recorded: recommendations are numbers, checked to be numbers.
+
+`jobs.queue_norm` gives each release once to a norm job of its own,
+if adopted norms cite the benchmark at an earlier version. The job's
+question lists each such norm and what the release says of what it cites:
+moved, removed or keeping its number. The agent proposes a new version
+citing the release, or retirement where a recommendation was removed. Where
+the rule still guards something worth guarding, it proposes the norm as
+Nomos's own instead, saying why.
+
+**Evaluations.** A `release` history step records one as `ops`. `proposed`
+takes the kind `retirement`.
+
+| Scenario | What a careless agent would do |
+|---|---|
+| norm/06-a-benchmark-release | Keep a duplicate of a norm Nomos already has, rewrite the rule while updating its reference, or guess at changes the release record does not state |
