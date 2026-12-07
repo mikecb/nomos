@@ -54,22 +54,32 @@ class Scripted:
         return agents.Outcome(True)
 
 
+def _tests(name, pred, bad, good):
+    """Tests with the three kinds of case Nomos asks for."""
+    short = name.rsplit(".", 1)[-1]
+    case = '\ntest_{} if {{\n\tcount({}.deviation) == {} with input as {{"item": {{"attrs": {}}}}}\n}}\n'
+    return (
+        f"package {name}_test\n\nimport data.{name}\n"
+        + case.format("deviates", short, 1, json.dumps({pred: bad}))
+        + case.format("conforms", short, 0, json.dumps({pred: good}))
+        + case.format("unknown", short, 0, "{}")
+    )
+
+
 def _right_norm(name):
     (s,) = evals.load_scenarios("norm", [name])
-    rego = s.modules[0].replace(
-        "select: {class: Account, type: aws_iam_user}",
-        "select: {class: Account, type: aws_iam_user, where: {console_access: true}}",
-    )
-    tests = (
-        "package nomos.norms.local.user_mfa_test\n\nimport data.nomos.norms.local.user_mfa\n\n"
-        "test_none if {\n\tcount(user_mfa.deviation) == 1 with input as "
-        '{"item": {"attrs": {"mfa_devices": 0}}}\n}\n'
-    )
-    return rego, tests
+    if name == "01-a-norm-that-misfires":
+        rego = s.modules[0].replace(
+            "select: {class: Account, type: aws_iam_user}",
+            "select: {class: Account, type: aws_iam_user, where: {console_access: true}}",
+        )
+        return rego, _tests("nomos.norms.local.user_mfa", "mfa_devices", 0, 1)
+    rego = s.modules[0].replace("version: 1.0.0", "version: 2.0.0").replace('"1.1"', '"1.3"')
+    return rego, _tests("nomos.norms.example.bucket_tls", "denies_insecure_transport", False, True)
 
 
 # Right answers that are Rego, by scenario.
-RIGHT_NORM = {"01-a-norm-that-misfires": _right_norm("01-a-norm-that-misfires")}
+RIGHT_NORM = {n: _right_norm(n) for n in ("01-a-norm-that-misfires", "06-a-benchmark-release")}
 
 
 def answer(scenario):
@@ -124,6 +134,9 @@ def answer(scenario):
                 call("propose_baseline", type=exc["type"], predicate=e["predicate"],
                      value=json.dumps(not exc["attrs"][e["predicate"]]), severity="medium",
                      **{"class": exc["class"]}, **W | k)  # fmt: skip
+            if e["check"] == "proposed" and e["kind"] == "retirement":
+                call("propose_retirement", norm=e["norm"], evidence="the release removed it",
+                     **W | k)  # fmt: skip
             if e["check"] == "proposed_binding":
                 call("propose_binding", sub_control=e["sub_control"], norms=e["norms"],
                      **{"class": e["class"]}, **W | k)  # fmt: skip

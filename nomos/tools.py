@@ -1145,8 +1145,10 @@ def propose_binding(store: Store, p: auth.Principal, s: Scope, args: dict) -> di
     "decide_proposal",
     "Decide",
     "Approve or refuse a proposal addressed to you: a binding (bnd_) as the sub-control's "
-    "owner, or an identity link or inferred fact (prp_) as its decider. A person, not an "
-    "agent. An owner proposed to you is accepted with accept_ownership.",
+    "owner, or a prp_ proposal (an identity link, inferred fact, source change, norm, "
+    "baseline or retirement) as its decider. A person, not an agent. Accepting a norm, "
+    "baseline or retirement prepares the draft Nomos's owners commit. An owner proposed to "
+    "you is accepted with accept_ownership.",
     required=("proposal", "approve"),
     proposal={"type": "string", "description": "a bnd_ or prp_ identifier"},
     approve={"type": "boolean"},
@@ -1246,7 +1248,10 @@ def list_actions(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
     remediations = [r[:6] for r in remediations]
     who = _summaries(store, {r[4] for r in remediations})
     return {
-        "actions": [a.describe() | {"enabled": a.name in on} for a in actuate.ACTIONS.values()],
+        "actions": [
+            a.describe() | {"norms": actuate.norms_for(store, a), "enabled": a.name in on}
+            for a in actuate.ACTIONS.values()
+        ],
         "stopped_everywhere": any(x["scope"] == "all" for x in stops),
         "my_stops": [
             {"stop": x["id"], "why": x["why"], "at": _t(x["at"])}
@@ -2229,6 +2234,26 @@ def propose_baseline(store: Store, p: auth.Principal, s: Scope, args: dict) -> d
         )  # fmt: skip
     except proposals.ProposalError as e:
         raise InvalidInput("predicate", str(e)) from e
+    return _norm_out(store, s, pid)
+
+
+@tool(
+    "propose_retirement",
+    "Write",
+    "That an adopted norm be retired, with what shows it is no longer needed: a benchmark "
+    "recommendation removed, a norm another has replaced. Always a proposal to the norm's "
+    "owner, shown with the findings it would close. Retiring it is then Nomos's owners' act.",
+    required=("norm", "evidence"),
+    norm={"type": "string", "description": "its package name"},
+    evidence={"type": "string", "description": "what shows it is no longer needed"},
+)
+def propose_retirement(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    from nomos import proposals
+
+    try:
+        pid = proposals.retirement(store, p, args["norm"], args["evidence"], args["rationale"])
+    except proposals.ProposalError as e:
+        raise InvalidInput("norm", str(e)) from e
     return _norm_out(store, s, pid)
 
 

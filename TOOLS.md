@@ -5,14 +5,15 @@ Status: draft v0.3 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md),
 
 The tool interface is how every agent, a person's or the platform's, works
 with Nomos. It is served over the Model Context Protocol. There are 61
-tools, each named for a task someone actually has. Forty-seven are built
-(STACK 25, 27, 32, 52, 54, 64, 66, 68, 77, 80, 82, 83): `whoami`, `list_my_actions`, `search_items`, `get_item`,
-`list_norms`, `get_norm`, `propose_norm` and `propose_baseline` (STACK 83), `get_neighbourhood`, `draft_human_action`, `get_approval`, `reach`, `what_if`,
+tools, each named for a task someone actually has. Forty-eight are built
+(STACK 25, 27, 32, 52, 54, 64, 66, 68, 77, 80, 82, 83, 84): `whoami`, `list_my_actions`, `search_items`, `get_item`,
+`list_norms`, `get_norm`, `propose_norm` and `propose_baseline` (STACK 83),
+`propose_retirement` (STACK 84), `get_neighbourhood`, `draft_human_action`, `get_approval`, `reach`, `what_if`,
 `list_systems`, `list_findings`, `get_finding`, `acknowledge_finding`,
 `request_waiver`, `dispute_norm`, `decide_waiver`, `confirm_system`,
 `list_bindings`, `get_control_result`, `propose_binding`,
 `decide_proposal` (for bindings, identity links, inferred facts, source
-changes, norms and baselines),
+changes, norms, baselines and retirements),
 `propose_identity_link`, `record_inferred_fact`, `propose_owner` and
 `list_sources`, `get_coverage` (for an item or a source; a selector or norm
 is not yet), `list_leads`, `get_run` and `request_run` (STACK 82), and
@@ -156,6 +157,7 @@ effective severity, then age.
 | `what_if` | Read | The effect of a hypothetical: a new or changed norm, a binding, a changed fact, an identity link. Returns the findings and control results that would open, close or change, and whose they are. Records nothing. See 3.2. |
 | `propose_norm` | Write | A new norm or a change to one: the Rego module with its declarations, its tests, owner, rationale and base severity. Always a proposal to the norm's owner, shown with its what-if. See 3.3. |
 | `propose_baseline` | Write | A norm drafted from what is observed to be usual, with the share that already conforms and the exceptions listed. Always a proposal. |
+| `propose_retirement` | Write | That an adopted norm be retired, with what shows it is no longer needed. Always a proposal to the norm's owner, shown with the findings it would close. |
 | `dispute_norm` | Write | An item's owner objects to a norm as it applies to them, with reasons. Opens a proposal for the norm's owner. |
 | `list_bindings` | Read | Bindings by sub-control and class, and the sub-controls that have none, with why. |
 | `propose_binding` | Write | Which norms together show that a Pallas sub-control is in place for a class of item. Refused if any norm in it cannot be evaluated. Always a proposal to the sub-control's owner. |
@@ -363,16 +365,23 @@ Built (STACK 83), with these differences so far:
 - It is refused if the module does not parse, its declaration is not one
   Nomos can read, its package is not under `nomos.norms.`, it calls a
   builtin a norm may not (the network, the host, the clock, randomness:
-  `rules.UNCONTAINED`), or its tests are missing or fail. Which kinds of
-  case the tests cover is not checked yet: OPA does not say, and "unknown"
-  is decided by Nomos, not the rule, so a test cannot show it.
-- `checks.tests` gives passed and failed; `effect` gives `opens`, `closes`
-  and `changes`, as the other proposals do.
+  `rules.UNCONTAINED`), or its tests are missing or fail, or they do not
+  show a case of each kind (STACK 84). Nomos reads each literal `with input
+  as` in the tests and runs the norm on it, judging it as it would an item:
+  it deviates; it conforms, with every fact the norm `reads`; or it is
+  unknown, missing a fact the norm reads and not deviating. An input the
+  norm's `select ... where` would not select is not counted.
+- `checks.tests` gives passed and failed, `has_deviating`,
+  `has_conforming`, `has_unknown`, and the count of each; `effect` gives
+  `opens`, `closes` and `changes`, as the other proposals do.
+- The module may declare `action:`, the action that remedies its findings
+  (STACK 84). It must be one Nomos has, for the one type of item the norm
+  selects. Adopted, the action applies to the norm's findings as it does
+  to those it was written for.
 - A change goes to the norm's owner. A new norm goes to the owner proposed;
   with none, to Nomos's owners. Accepting it prepares an `adopt_norms` draft
   (2.9) as the person who accepted, which Nomos's owners commit; for a new
-  norm the draft also makes the proposed owner its owner. `action` is not
-  taken yet.
+  norm the draft also makes the proposed owner its owner.
 - The effect is computed when the proposal is made; the draft computes it
   again when it is prepared, and refuses to commit once the norm has moved.
 
@@ -443,7 +452,7 @@ Rules
 | Coverage agent | job context, sources, coverage, leads | `request_run`, `propose_source_change` | no | no | yes |
 | Interpretation agent | job context | `record_inferred_fact`, `propose_mapping`, `propose_system`, `propose_owner` | no | no | yes |
 | Identity agent | job context | `propose_identity_link` | no | no | yes |
-| Norm agent | job context, norms, bindings | `propose_norm`, `propose_baseline`, `propose_binding` | no | no | yes |
+| Norm agent | job context, norms, bindings | `propose_norm`, `propose_baseline`, `propose_retirement`, `propose_binding` | no | no | yes |
 | Triage agent | job context, findings | `group_findings`, `propose_owner`, `post_briefing` | no | no | yes |
 | Remediation agent | job context, actions | `request_remediation` | no | no | yes |
 | Briefing agent | job context | `post_briefing` | no | no | yes |

@@ -43,6 +43,10 @@ test_none if {
 test_one if {
 	count(user_mfa.deviation) == 0 with input as {"item": {"attrs": {"mfa_devices": 1}}}
 }
+
+test_not_known if {
+	count(user_mfa.deviation) == 0 with input as {"item": {"attrs": {}}}
+}
 """
 USERS = [
     {"key": "deploy", "class": "Account", "type": "aws_iam_user", "owned_by": ["bob"],
@@ -94,7 +98,10 @@ def test_a_changed_norm_goes_to_its_owner_and_is_adopted_by_nomoss(store, opa): 
     assert r["outcome"] == "proposed" and r["kind"] == "norm" and r["change"] == "change_norm"
     assert r["sent_to"] == "the person it is to" and r["owner"] is None
     assert r["effect"] == {"opens": 0, "closes": 1, "changes": 0}
-    assert r["checks"]["tests"] == {"passed": 2, "failed": 0, "failing": []}
+    assert r["checks"]["tests"] == {
+        "passed": 3, "failed": 0, "failing": [], "has_deviating": True, "has_conforming": True,
+        "has_unknown": True, "cases": {"deviating": 1, "conforming": 1, "unknown": 1},
+    }  # fmt: skip
     assert r["observed"]["untrusted_rego"] == NARROWER
     assert got["again"]["_failed"]  # one open proposal per norm
 
@@ -217,3 +224,167 @@ def test_get_norm_shows_the_module_and_counts_what_the_caller_sees(store, opa): 
     assert got["owner"]["observed"]["untrusted_label"] == "ana" and not got["owned_by_caller"]
     with pytest.raises(tools.ToolError):
         call(store, "bob", "get_norm", norm="nomos.norms.nope")
+
+
+def test_tests_must_show_a_case_of_each_kind(store, opa):  # noqa: F811
+    got = {}
+    no_unknown = TESTS.split("test_not_known")[0]
+    # A missing fact the rule deviates on is not an unknown case.
+    deviates_on_missing = TESTS.replace(
+        'count(user_mfa.deviation) == 0 with input as {"item": {"attrs": {}}}',
+        'count(user_mfa.deviation) == 0 with input as {"item": {"attrs": {"x": 1}}}',
+    )
+
+    def act(call, fnd, per):
+        got["a"] = call("propose_norm", rego=NARROWER, tests=no_unknown, **W)
+        got["b"] = call("propose_norm", rego=NARROWER, tests=deviates_on_missing,
+                        **W | {"idempotency_key": "k2"})  # fmt: skip
+
+    run(store, opa, USERS, act, [{"do": "dispute", "finding": "deploy", "why": "x"}])
+    assert got["a"]["_failed"] and "unknown" in got["a"]["message"]
+    assert not got["b"].get("_failed")  # {"x": 1} lacks mfa_devices: unknown, not deviating
+    n = whatif._norm(NARROWER, opa)
+    # An input the norm's `where` would not select is not counted.
+    unselected = TESTS.replace('{"mfa_devices": 0}', '{"mfa_devices": 0, "console_access": false}')
+    assert proposals.cases(n, unselected, opa)["cases"] == {
+        "deviating": 0, "conforming": 1, "unknown": 1,
+    }  # fmt: skip
+
+
+BUCKET_NORM = """# METADATA
+# title: Buckets block public access
+# custom:
+#   nomos:
+#     select: {class: Datastore, type: aws_s3_bucket}
+#     reads:
+#       public: one
+#     severity: high
+#     action: ACTION
+package nomos.norms.local.bucket_public
+
+deviation contains d if {
+	input.item.attrs.public == true
+	d := {"reason": "public", "cites": ["public"]}
+}
+"""
+BUCKET_TESTS = """package nomos.norms.local.bucket_public_test
+
+import data.nomos.norms.local.bucket_public
+
+test_public if {
+	count(bucket_public.deviation) == 1 with input as {"item": {"attrs": {"public": true}}}
+}
+
+test_private if {
+	count(bucket_public.deviation) == 0 with input as {"item": {"attrs": {"public": false}}}
+}
+
+test_not_known if {
+	count(bucket_public.deviation) == 0 with input as {"item": {"attrs": {}}}
+}
+"""
+
+
+def test_a_norm_may_name_the_action_that_remedies_it(store, opa):  # noqa: F811
+    from nomos import actuate
+
+    (s3,) = actuate.ACTIONS
+    got = {}
+
+    def act(call, fnd, per):
+        got["none"] = call("propose_norm", rego=BUCKET_NORM.replace("ACTION", "act_nope"),
+                           tests=BUCKET_TESTS, **W)  # fmt: skip
+        wrong = BUCKET_NORM.replace("ACTION", s3).replace("aws_s3_bucket", "gcp_storage_bucket")
+        got["type"] = call("propose_norm", rego=wrong, tests=BUCKET_TESTS,
+                           **W | {"idempotency_key": "k2"})  # fmt: skip
+        got["ok"] = call("propose_norm", rego=BUCKET_NORM.replace("ACTION", s3),
+                         tests=BUCKET_TESTS, owner=per["ana"],
+                         **W | {"idempotency_key": "k3"})  # fmt: skip
+
+    items = [{"key": "pub", "class": "Datastore", "type": "aws_s3_bucket", "owned_by": ["bob"],
+              "attrs": {"public": True}}]  # fmt: skip
+    run(store, opa, items + USERS, act, [{"do": "dispute", "finding": "deploy", "why": "x"}])
+    assert "no action act_nope" in got["none"]["message"]
+    assert "aws_s3_bucket" in got["type"]["message"]
+    assert got["ok"]["action"] == s3
+
+    # Adopted, its findings can be remedied by the action it names.
+    rules.adopt(store, [whatif._norm(BUCKET_NORM.replace("ACTION", s3), opa)], "test")
+    rules.evaluate(store, opa)
+    f = store.conn.execute(
+        "SELECT id FROM finding WHERE norm = 'nomos.norms.local.bucket_public'"
+    ).fetchone()[0]
+    assert [a.name for a in actuate.applicable(store, f)] == [s3]
+    assert "nomos.norms.local.bucket_public" in actuate.norms_for(store, actuate.ACTIONS[s3])
+
+
+def test_a_retirement_goes_to_the_norms_owner_and_nomoss_owners_retire_it(store, opa):  # noqa: F811
+    got = {}
+
+    def act(call, fnd, per):
+        got["r"] = call("propose_retirement", norm="nomos.norms.local.user_mfa",
+                        evidence="replaced", **W)  # fmt: skip
+        got["again"] = call("propose_norm", rego=NARROWER, tests=TESTS,
+                            **W | {"idempotency_key": "k2"})  # fmt: skip
+        got["nope"] = call("propose_retirement", norm="nomos.norms.nope", evidence="x",
+                           **W | {"idempotency_key": "k3"})  # fmt: skip
+
+    run(store, opa, USERS, act, [{"do": "dispute", "finding": "deploy", "why": "x"}])
+    r = got["r"]
+    assert r["kind"] == "retirement" and r["effect"] == {"opens": 0, "closes": 2, "changes": 0}
+    assert got["again"]["_failed"] and got["nope"]["_failed"]  # one change at a time
+    call(store, "ana", "decide_proposal", proposal=r["proposal"], approve=True)
+    d = proposals.get(store, proposals.number(r["proposal"]))["payload"]["draft"]
+    decide.bootstrap(store, store.item_id(evals.GRAPH, "ops"), by="test")
+    drafts.commit(store, as_(store, "ops"), drafts.number(d))
+    assert rules.adopted(store) == []
+
+
+CITING = """# METADATA
+# title: T
+# custom:
+#   nomos:
+#     select: {class: Account, type: aws_iam_user}
+#     reads:
+#       mfa_devices: one
+#     severity: high
+#     references:
+#       - {benchmark: Example Benchmark, version: VERSION, recommendation: "REC"}
+package nomos.norms.local.NAME
+
+deviation contains d if {
+	input.item.attrs.mfa_devices == 0
+	d := {"reason": "no MFA device", "cites": ["mfa_devices"]}
+}
+"""
+
+
+def _citing(name, version, rec):
+    return CITING.replace("NAME", name).replace("VERSION", version).replace("REC", rec)
+
+
+def test_a_benchmark_release_gives_a_norm_job_the_norms_citing_older_versions(store, opa):  # noqa: F811
+    from nomos import benchmarks
+
+    modules = [_citing("a", "1.0.0", "1.1"), _citing("b", "1.0.0", "1.2"),
+               _citing("c", "2.0.0", "1.4"), _citing("d", "1.0.0", "1.5")]  # fmt: skip
+    history = [{"do": "release", "benchmark": "Example Benchmark", "version": "2.0.0",
+                "moved": {"1.1": "1.3"}, "removed": ["1.2"]}]  # fmt: skip
+    world = run(store, opa, USERS, lambda c, f, p: None, history, modules=modules)
+    q = jobs.get(store, world.job)["question"]
+    assert "Example Benchmark 2.0.0 is published" in q
+    assert "- nomos.norms.local.a: 1.1 is now 1.3" in q
+    assert "- nomos.norms.local.b: 1.2 is removed" in q
+    assert "- nomos.norms.local.d: 1.5 keeps its number" in q
+    assert "local.c" not in q  # cites the release already
+    assert jobs.queue_norm(store) == []  # given once
+    (r,) = benchmarks.releases(store)
+    assert r["job"] == world.job
+
+    # Recorded by Nomos's owners only, and named by number.
+    with pytest.raises(auth.Forbidden):
+        benchmarks.record(store, as_(store, "bob"), "Example Benchmark", "3.0.0")
+    with pytest.raises(ValueError):
+        benchmarks.record(store, as_(store, "ops"), "Example Benchmark", "3.0.0",
+                          removed=["Ensure buckets are private"])  # fmt: skip
+    assert benchmarks.order("3.0.0") > benchmarks.order("2.10") > benchmarks.order("2.9.1")

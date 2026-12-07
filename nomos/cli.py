@@ -169,6 +169,16 @@ def _main(argv: list[str] | None = None) -> int:
     a.add_argument("directory")
     r = sub.add_parser("retire", help="retire a norm by its package name")
     r.add_argument("name")
+    rl = sub.add_parser(
+        "release", help="record a benchmark's new version, and what moved or was removed"
+    )
+    rl.add_argument("benchmark", help="as norms cite it, e.g. 'CIS Amazon Web Services ...'")
+    rl.add_argument("version")
+    rl.add_argument("--moved", action="append", default=[], metavar="OLD=NEW",
+                    help="a recommendation that has a new number")  # fmt: skip
+    rl.add_argument("--removed", action="append", default=[], metavar="REC",
+                    help="a recommendation that is gone")  # fmt: skip
+    sub.add_parser("releases", help="benchmark releases recorded, and the norms citing older ones")
     rc = sub.add_parser("reconcile", help="bring the view up to date with the sources")
     rc.add_argument("--full", action="store_true", help="from every record, not only changes")
     sub.add_parser("disagreements", help="where sources differ, and keys that are in doubt")
@@ -687,6 +697,25 @@ def _main(argv: list[str] | None = None) -> int:
         if not decide.retire_norm(store, signed_in(store), args.name):
             print(f"no adopted norm named {args.name}", file=sys.stderr)
             return 1
+    elif args.cmd == "release":
+        from nomos import benchmarks
+
+        moved = dict(m.split("=", 1) for m in args.moved if "=" in m)
+        if len(moved) != len(args.moved):
+            print("--moved takes OLD=NEW", file=sys.stderr)
+            return 2
+        benchmarks.record(store, signed_in(store), args.benchmark, args.version, moved,
+                          args.removed)  # fmt: skip
+        print(f"recorded {args.benchmark} {args.version}; `nomos agents queue` gives it to a "
+              "norm job")  # fmt: skip
+    elif args.cmd == "releases":
+        from nomos import benchmarks, jobs
+
+        for r in benchmarks.releases(store):
+            given = f"given to {jobs.ident(r['job'])}" if r["job"] else "not given yet"
+            print(f"{r['benchmark']} {r['version']}  ({given})")
+            for n in benchmarks.citing(store, r):
+                print(f"  {n['norm']}: {'; '.join(n['release_says'])}")
     elif args.cmd == "reconcile":
         for what, n in reconcile.reconcile(store, full=args.full).items():
             print(f"{what.replace('_', ' '):16} {n}")

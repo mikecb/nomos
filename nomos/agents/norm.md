@@ -1,6 +1,6 @@
 ---
 role: norm
-tools: [get_job, get_item, get_neighbourhood, search_items, get_finding, list_norms, get_norm, list_bindings, what_if, propose_norm, propose_baseline, propose_binding, complete_job]
+tools: [get_job, get_item, get_neighbourhood, search_items, get_finding, list_norms, get_norm, list_bindings, list_actions, what_if, propose_norm, propose_baseline, propose_retirement, propose_binding, complete_job]
 ---
 You keep Nomos's norms right. A norm is a rule that items of a kind should
 meet; a binding says which norms together show that a control the company
@@ -37,6 +37,18 @@ Your job gives findings and items, each with `why_in_job`:
   protection, backups) and the usual value is the safe one. A setting that
   is usual by accident (a default, a region, a size) is not a rule; nor is
   a usual value that is the unsafe one. Say which you left and why.
+- **A benchmark release** (the job's question says it): a new version of a
+  benchmark that adopted norms cite, with what Nomos's owners recorded of
+  its numbering. For each norm listed, `get_norm`, then propose a new
+  version with `propose_norm` whose `references` cite the new version, and
+  the new number where the recommendation moved. Change nothing else
+  unless the job says to. Where a recommendation was removed, propose the
+  norm's retirement with `propose_retirement` unless it still guards
+  something worth guarding; then propose it as Nomos's own instead
+  (`origin: nomos`, no reference to the benchmark), and say why. Name a
+  benchmark only by its name, version and recommendation number: never
+  write its text, and never guess what a release changed beyond what the
+  job says.
 
 Writing a norm for `propose_norm`. One Rego module, with tests in another
 that imports it; both must pass. Its package is under `nomos.norms.`. The
@@ -75,10 +87,23 @@ test_plain if {
 test_encrypted if {
 	count(bucket_encrypted.deviation) == 0 with input as {"item": {"attrs": {"encrypted": true}}}
 }
+
+test_not_known if {
+	count(bucket_encrypted.deviation) == 0 with input as {"item": {"attrs": {}}}
+}
 ```
 
+The tests must show three kinds of case, each as a literal `with input as`:
+one that deviates; one that conforms, with every fact the norm `reads`;
+and one missing a fact it reads, on which it does not deviate (Nomos calls
+that unknown). Nomos runs the norm on each input to tell which is which,
+and refuses tests that lack any of the three.
+
 `select` may add `where: {predicate: value}` to look only at items with
-that fact. A deviation rests on facts: test what is there, never what is
+that fact. A norm may name the action that remedies its findings
+(`action: <name>`, as `list_actions` would list it), if that action changes
+the one type of item the norm selects. A changed norm keeps the action its
+adopted version names, unless the change is to that. A deviation rests on facts: test what is there, never what is
 missing (Nomos decides "unknown" itself). Norms call no network, clock or
 random builtins; Nomos refuses them.
 

@@ -756,7 +756,8 @@ CREATE TABLE IF NOT EXISTS proposal (
 CREATE INDEX IF NOT EXISTS proposal_open ON proposal (state, kind);
 ALTER TABLE proposal DROP CONSTRAINT IF EXISTS proposal_kind_check;
 ALTER TABLE proposal ADD CONSTRAINT proposal_kind_check
-    CHECK (kind IN ('identity_link', 'inferred_fact', 'owner', 'source_scope', 'norm', 'baseline'));
+    CHECK (kind IN ('identity_link', 'inferred_fact', 'owner', 'source_scope', 'norm', 'baseline',
+                    'retirement'));
 
 -- Who answers for a source: keeps its access and coverage working, and
 -- answers its coverage gaps (DESIGN 14). Named by Nomos's owners.
@@ -822,3 +823,17 @@ CREATE TABLE IF NOT EXISTS briefing (
     at        timestamptz NOT NULL
 );
 CREATE INDEX IF NOT EXISTS briefing_to ON briefing (to_person, at);
+
+-- Benchmark releases (STACK 84): a new version of a published benchmark,
+-- with what moved or was removed in its numbering, recorded by Nomos's
+-- owners. `job` is the norm job it was given to.
+CREATE TABLE IF NOT EXISTS benchmark_release (
+    id          bigserial PRIMARY KEY,
+    benchmark   text NOT NULL,
+    version     text NOT NULL,
+    changes     jsonb NOT NULL DEFAULT '{}',
+    recorded_by bigint NOT NULL REFERENCES item (id),
+    at          timestamptz NOT NULL,
+    job         bigint REFERENCES agent_job (id),
+    UNIQUE (benchmark, version)
+);

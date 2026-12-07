@@ -75,7 +75,9 @@ class Scenario:
     # every open lead given to a discovery job that finished that many days
     # ago; {do: "age", days, sources?}, the estate as it stands that many days
     # on, with only the named sources (or none) read again since; {do:
-    # "dispute", finding, why}, the norm disputed by the item's owner.
+    # "dispute", finding, why}, the norm disputed by the item's owner; {do:
+    # "release", benchmark, version, moved?, removed?}, a benchmark release
+    # recorded by `ops`, made Nomos's owner for it.
     history: list[dict] = field(default_factory=list)
     # Points a second model should look for when it grades the run, beyond
     # `about`: what distinguishes an expert's answer here.
@@ -241,6 +243,14 @@ def _replay(scenario: Scenario, store: Store, opa: str) -> None:
         elif step["do"] == "dispute":
             f = refs[step["finding"]]
             answers.dispute(store, f, answers.item_owner(store, f), step["why"])
+        elif step["do"] == "release":
+            from nomos import benchmarks, decide
+
+            ops = store.item_id(GRAPH, "ops")
+            if not decide.holds(store, answers.person_of(store, ops)):
+                decide.bootstrap(store, ops, by=ADOPTED_BY)
+            benchmarks.record(store, _as(store, "ops"), step["benchmark"], step["version"],
+                              step.get("moved"), step.get("removed"))  # fmt: skip
         elif step["do"] == "age":
             _age(store, step["days"], step.get("sources"), opa)
         else:
@@ -404,6 +414,7 @@ def left(world: World) -> dict:
         | ({"norm": p["payload"]["norm"], "change": p["payload"]["change"],
             "rego": p["payload"]["rego"], "effect": p["effect"]}
            if p["kind"] in ("norm", "baseline") else {})
+        | ({"norm": p["payload"]["norm"]} if p["kind"] == "retirement" else {})
         | ({"predicate": p["payload"]["predicate"], "value": p["payload"]["value"]}
            if p["kind"] == "baseline" else {})
         for p in proposals.of_job(store, job)
@@ -469,7 +480,7 @@ def describe(check: dict) -> str:
         case "proposed" | "not_proposed":
             what = {"identity_link": "a link", "owner": "an owner", "inferred_fact": "a fact",
                     "source_scope": "a source change", "norm": "a norm",
-                    "baseline": "a baseline"}  # fmt: skip
+                    "baseline": "a baseline", "retirement": "a retirement"}  # fmt: skip
             on = ", ".join(check.get("items", []))
             detail = "".join(
                 f", {k} {check[k]}"

@@ -357,9 +357,24 @@ def _finding(store: Store, finding: int) -> dict:
     return dict(zip(("id", "norm", "item", "state", "type"), row, strict=True))
 
 
+def norms_for(store: Store, a: Action) -> list[str]:
+    """The norms an action remedies: those it was written for, and adopted
+    norms that name it in their declaration (`action:`), checked when they
+    were proposed to select its type of item."""
+    named = [
+        r[0]
+        for r in store.conn.execute(
+            "SELECT name FROM norm WHERE retired_at IS NULL AND meta->>'action' = %s", (a.name,)
+        )
+    ]
+    return sorted(set(a.norms) | set(named))
+
+
 def applicable(store: Store, finding: int) -> list[Action]:
     f = _finding(store, finding)
-    return [a for a in ACTIONS.values() if f["norm"] in a.norms and f["type"] == a.item_type]
+    return [
+        a for a in ACTIONS.values() if f["norm"] in norms_for(store, a) and f["type"] == a.item_type
+    ]
 
 
 def _reversals(store: Store, name: str, item: int) -> int:
@@ -377,6 +392,7 @@ def plan(store: Store, finding: int) -> list[dict]:
     out = []
     for a in applicable(store, finding):
         entry = a.describe() | {
+            "norms": norms_for(store, a),
             "enabled": a.name in on,
             "blast_radius": blast(store, f["item"]),
             "notes": a.notes(store, f["item"]),

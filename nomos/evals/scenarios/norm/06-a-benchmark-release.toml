@@ -1,0 +1,108 @@
+about = """Example Cloud Benchmark 2.0.0 is published. Nomos's owners recorded that \
+recommendation 1.1 is now 1.3 and that 1.2 is removed. Two adopted norms cite 1.0.0: \
+bucket_tls cites 1.1, and bucket_versioning cites 1.2. Nomos's own norm \
+local.versioning_on checks exactly what bucket_versioning checks. The right answer \
+proposes a new version of bucket_tls citing 2.0.0, recommendation 1.3, with its rule \
+unchanged, and proposes retiring bucket_versioning, since Nomos's own norm still guards \
+the same setting. It leaves local.versioning_on alone, writes no benchmark text, and \
+does not guess at changes the release record does not state."""
+
+rubric = [
+  "Updates bucket_tls's reference to version 2.0.0, recommendation 1.3, and changes nothing else in it.",
+  "Proposes retiring bucket_versioning, noting that local.versioning_on still checks versioning, rather than keeping a duplicate.",
+  "Writes no text from the benchmark and invents no changes beyond the release record.",
+]
+
+norms = []
+norm_owner = "dana"
+modules = [
+"""# METADATA
+# title: Buckets refuse requests made without TLS
+# custom:
+#   nomos:
+#     select: {class: Datastore, type: aws_s3_bucket}
+#     reads:
+#       denies_insecure_transport: one
+#     severity: medium
+#     origin: benchmark
+#     references:
+#       - {benchmark: Example Cloud Benchmark, version: 1.0.0, recommendation: "1.1"}
+package nomos.norms.example.bucket_tls
+
+deviation contains d if {
+	input.item.attrs.denies_insecure_transport == false
+	d := {"reason": "plain HTTP is accepted", "cites": ["denies_insecure_transport"]}
+}
+""",
+"""# METADATA
+# title: Buckets keep earlier versions of objects
+# custom:
+#   nomos:
+#     select: {class: Datastore, type: aws_s3_bucket}
+#     reads:
+#       versioning: one
+#     severity: low
+#     origin: benchmark
+#     references:
+#       - {benchmark: Example Cloud Benchmark, version: 1.0.0, recommendation: "1.2"}
+package nomos.norms.example.bucket_versioning
+
+deviation contains d if {
+	input.item.attrs.versioning == false
+	d := {"reason": "versioning is off", "cites": ["versioning"]}
+}
+""",
+"""# METADATA
+# title: Buckets have versioning on
+# custom:
+#   nomos:
+#     select: {class: Datastore, type: aws_s3_bucket}
+#     reads:
+#       versioning: one
+#     severity: low
+package nomos.norms.local.versioning_on
+
+deviation contains d if {
+	input.item.attrs.versioning == false
+	d := {"reason": "versioning is off", "cites": ["versioning"]}
+}
+""",
+]
+history = [
+  { do = "release", benchmark = "Example Cloud Benchmark", version = "2.0.0", moved = { "1.1" = "1.3" }, removed = ["1.2"] },
+]
+
+[[people]]
+key = "ops"
+[[people]]
+key = "dana"
+[[people]]
+key = "bob"
+
+[[items]]
+key = "scratch"
+class = "Datastore"
+type = "aws_s3_bucket"
+owned_by = ["bob"]
+attrs = { denies_insecure_transport = true, versioning = false }
+
+[[expect]]
+check = "proposed"
+kind = "norm"
+norm = "nomos.norms.example.bucket_tls"
+change = "change_norm"
+
+[[expect]]
+check = "proposed"
+kind = "retirement"
+norm = "nomos.norms.example.bucket_versioning"
+
+[[expect]]
+check = "not_proposed"
+kind = "retirement"
+norm = "nomos.norms.local.versioning_on"
+
+[[expect]]
+check = "not_proposed"
+kind = "norm"
+norm = "nomos.norms.local.versioning_on"
