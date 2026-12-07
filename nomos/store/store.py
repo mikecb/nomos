@@ -592,14 +592,18 @@ class Store:
 
     def history(self, item: int, predicate: str | None = None) -> list[tuple]:
         """Every version of an item's facts, oldest first:
-        (predicate, value or key, valid_from, valid_to_low, valid_to_high).
-        A version still current has no end."""
+        (predicate, value or key, valid_from, valid_to_low, valid_to_high,
+        recorded_at, run, the run's graph, o_is_item). A version still
+        current has no end. On a reconciled item the run is the source run
+        the winning value came from."""
         cond = " AND dp.name = %(p)s" if predicate else ""
         q = (
-            "SELECT dp.name, coalesce(oi.key, dv.v), f.valid_from, {low}, {high} "
+            "SELECT dp.name, coalesce(oi.key, dv.v), f.valid_from, {low}, {high}, "
+            "f.recorded_at, f.run, rg.name, f.o_is_item "
             "FROM {src} f JOIN dict_predicate dp ON dp.id = f.p "
             "LEFT JOIN item oi ON f.o_is_item AND oi.id = f.o "
             "LEFT JOIN dict_value dv ON NOT f.o_is_item AND dv.id = f.o "
+            "LEFT JOIN run r ON r.id = f.run LEFT JOIN dict_graph rg ON rg.id = r.g "
             "WHERE f.s = %(s)s" + cond
         )
         rows = self.conn.execute(

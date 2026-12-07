@@ -24,7 +24,7 @@ import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -586,6 +586,132 @@ def _paths(store: Store, sight, norm: Norm, ids: list[int], proj) -> dict[str, d
     return out
 
 
+def _input(norm: Norm, item: tuple, facts: dict, knows, around: dict, asked: dict, now):
+    """What the rule is shown of one item, and what of it is not known; None
+    if the item is known not to be in the norm's scope. `facts` is
+    {predicate: [(value, is_item, ...)]}; `knows(item, predicate)` says
+    whether the predicate was seen."""
+    id_, key, class_, type_ = item
+    reads, sel = norm.reads, norm.select
+    shown, unknown = {}, []
+    for pred, mode in reads.items():
+        values = [_decode(v, is_item) for v, is_item, *_ in facts.get(pred, [])]
+        if mode == "many":
+            shown[pred] = values
+        else:
+            shown[pred] = values[0] if len(values) == 1 else None
+        # Not known: never read, read too long ago, refused, or more than
+        # one value where the rule expects one.
+        if not knows(id_, pred) or (mode == "one" and len(values) > 1):
+            unknown.append(pred)
+    where = sel.get("where", {})
+    # A list in `where` is any of its values.
+    if any(
+        p not in unknown and shown[p] not in (v if isinstance(v, list) else [v])
+        for p, v in where.items()
+    ):
+        return None
+    needs = {}
+    for name, shown_for in around.items():
+        needs[name], known = shown_for[id_]
+        if not known:
+            unknown.append(f"needs.{name}")
+    paths = {}
+    for name, shown_for in asked.items():
+        paths[name], known = shown_for[id_]
+        if not known:
+            unknown.append(f"paths.{name}")
+    doc = {
+        "item": {"key": key, "class": class_, "type": type_, "attrs": shown},
+        "needs": needs,
+        "known": {
+            "attrs": {p: p not in unknown for p in reads},
+            "needs": {n: f"needs.{n}" not in unknown for n in around},
+        },
+    }
+    if asked:
+        doc["paths"] = paths
+        doc["known"]["paths"] = {n: f"paths.{n}" not in unknown for n in asked}
+    if norm.meta.get("today"):
+        # Only a norm that declares it is shown the date, and only it is
+        # evaluated afresh each day.
+        doc["today"] = now.date().isoformat()
+    return doc, unknown
+
+
+def _outcome(norm: Norm, deviations: list, undecided: list, unknown: list):
+    """(result, the deviations that stand, what was not known)."""
+    # What the rule could not decide is unknown, as an unknown fact is.
+    unknown = unknown + [f"undecided: {u.get('reason', u)}" for u in undecided]
+    # A deviation rests on what it cites, or failing that on everything
+    # the rule was shown.
+    everything = [*norm.reads, *(f"needs.{n}" for n in norm.needs)]
+    everything += [f"paths.{n}" for n in norm.paths]
+    standing = [
+        d for d in deviations if not set(d.get("cites") or everything).intersection(unknown)
+    ]
+    if standing:
+        return "deviates", standing, unknown
+    return ("unknown" if unknown else "conforms"), standing, unknown
+
+
+def trial(
+    store: Store, opa: str, norm: Norm, ids: list[int], at: datetime | None = None
+) -> list[dict]:
+    """Evaluate a norm against these view items, now or as the view held
+    them at `at`, and record nothing. Items the norm does not select are
+    left out. As of a past instant a fact is known if it was held then; a
+    norm shown more than the item's own facts is evaluated only now."""
+    now = store.clock()
+    if at is not None and (norm.needs or norm.paths):
+        raise ValueError("a norm shown more than the item's own facts is evaluated only now")
+    classes, types = norm.select.get("class"), norm.select.get("type")
+    classes = set(classes if isinstance(classes, list) else [classes])
+    types = types if isinstance(types, list) else [types]
+    rows = store.conn.execute(
+        "SELECT id, key, class, type FROM item WHERE id = ANY(%s) ORDER BY id", (list(ids),)
+    ).fetchall()
+    rows = [r for r in rows if r[2] in classes and (types == [None] or r[3] in types)]
+    picked = [r[0] for r in rows]
+    if at is None:
+        sight = graph.Sight(store, now)
+        sight.load(picked)
+        attrs = store.attributes(picked, list(norm.reads))
+        knows = sight.knows
+        around = _neighbourhoods(store, sight, norm, picked)
+        asked = {}
+        if norm.paths:
+            proj = Projection.build(store.conn, store.graph(reconcile.VIEW))
+            asked = _paths(store, sight, norm, picked, proj)
+    else:
+        attrs = {}
+        for id_ in picked:
+            for f in store.facts(id_, valid_at=at):
+                if f.predicate in norm.reads:
+                    attrs.setdefault(id_, {}).setdefault(f.predicate, []).append(
+                        (f.o, f.o_is_item, None, f.valid_from)
+                    )
+
+        def knows(item, predicate):
+            return predicate in attrs.get(item, {})
+
+        around, asked = {}, {}
+    made = []
+    for row in rows:
+        got = _input(norm, row, attrs.get(row[0], {}), knows, around, asked, at or now)
+        if got is not None:
+            made.append((row, got))
+    answers = _ask_opa(opa, norm, [doc for _, (doc, _u) in made]) if made else []
+    out = []
+    for (row, (doc, unknown)), (deviations, undecided) in zip(made, answers, strict=True):
+        result, standing, unknown = _outcome(norm, deviations, undecided, unknown)
+        out.append(
+            {"item": row[0], "result": result, "deviations": standing,
+             "unknown": sorted(unknown), "input": doc}
+        )  # fmt: skip
+    return out
+
+
 def _evaluate_norm(
     store: Store, opa: str, norm: Norm, sight, now, counts, proj: Projection | None = None
 ) -> None:
@@ -614,50 +740,11 @@ def _evaluate_norm(
     selected = set()
     for id_, key, class_, type_, _scope, _g in items:
         facts = attrs.get(id_, {})
-        shown, unknown = {}, []
-        for pred, mode in reads.items():
-            values = [_decode(v, is_item) for v, is_item, _, _ in facts.get(pred, [])]
-            if mode == "many":
-                shown[pred] = values
-            else:
-                shown[pred] = values[0] if len(values) == 1 else None
-            # Not known: never read, read too long ago, refused, or more than
-            # one value where the rule expects one.
-            if not sight.knows(id_, pred) or (mode == "one" and len(values) > 1):
-                unknown.append(pred)
-        where = sel.get("where", {})
-        # A list in `where` is any of its values.
-        if any(
-            p not in unknown and shown[p] not in (v if isinstance(v, list) else [v])
-            for p, v in where.items()
-        ):
+        made = _input(norm, (id_, key, class_, type_), facts, sight.knows, around, asked, now)
+        if made is None:
             continue  # known not to be in the norm's scope
         selected.add(id_)
-        needs = {}
-        for name, shown_for in around.items():
-            needs[name], known = shown_for[id_]
-            if not known:
-                unknown.append(f"needs.{name}")
-        paths = {}
-        for name, shown_for in asked.items():
-            paths[name], known = shown_for[id_]
-            if not known:
-                unknown.append(f"paths.{name}")
-        doc = {
-            "item": {"key": key, "class": class_, "type": type_, "attrs": shown},
-            "needs": needs,
-            "known": {
-                "attrs": {p: p not in unknown for p in reads},
-                "needs": {n: f"needs.{n}" not in unknown for n in around},
-            },
-        }
-        if asked:
-            doc["paths"] = paths
-            doc["known"]["paths"] = {n: f"paths.{n}" not in unknown for n in asked}
-        if norm.meta.get("today"):
-            # Only a norm that declares it is shown the date, and only it is
-            # evaluated afresh each day.
-            doc["today"] = now.date().isoformat()
+        doc, unknown = made
         digest = hashlib.sha256(
             (norm.version + json.dumps(doc, sort_keys=True)).encode()
         ).hexdigest()
@@ -671,21 +758,7 @@ def _evaluate_norm(
         for (id_, _doc, digest, unknown, facts), (deviations, undecided) in zip(
             pending, answers, strict=True
         ):
-            # What the rule could not decide is unknown, as an unknown fact is.
-            unknown = unknown + [f"undecided: {u.get('reason', u)}" for u in undecided]
-            # A deviation rests on what it cites, or failing that on everything
-            # the rule was shown.
-            everything = [*reads, *(f"needs.{n}" for n in norm.needs)]
-            everything += [f"paths.{n}" for n in norm.paths]
-            standing = [
-                d for d in deviations if not set(d.get("cites") or everything).intersection(unknown)
-            ]
-            if standing:
-                result = "deviates"
-            elif unknown:
-                result = "unknown"
-            else:
-                result = "conforms"
+            result, standing, unknown = _outcome(norm, deviations, undecided, unknown)
             counts[result] += 1
             before = old.get(id_)
             if before is None:

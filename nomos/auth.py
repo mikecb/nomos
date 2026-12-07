@@ -261,6 +261,7 @@ HUMAN_ONLY = {
 }
 # An owner's own act: a person, not an agent, but no fresh sign-in needed.
 PERSON_ONLY = {
+    "assert_not_same",
     "confirm_system",
     "amend_system",
     "retire_system",

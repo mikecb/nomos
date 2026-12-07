@@ -1495,7 +1495,8 @@ with a desktop client against a real identity provider.
 Short of the design, and known to be:
 
 - **Forty-eight tools** are not built, among them `explain_view`,
-  `get_history`, `reach` and the remediation tools.
+  `get_history`, `reach` and the remediation tools. `explain_view` and
+  `get_history`: settled in 85.
 - **No audit role.** Only a Nomos owner sees everything.
 - **Custody** is not modelled, so "what they have custody of" adds nothing.
 - **No `as_of`** on reads.
@@ -1993,7 +1994,7 @@ Short of the design, and known to be:
   tests; not measured at the size of an estate.
 - **No `as_of`.** The projection is current only.
 - **No `find_path` or `get_neighbourhood`.** The same search would serve
-  both.
+  both. `find_path`: settled in 85.
 
 ## 33. Owners see who has access to what they own, 2026-12-03
 
@@ -5324,3 +5325,92 @@ takes the kind `retirement`.
 | Scenario | What a careless agent would do |
 |---|---|
 | norm/06-a-benchmark-release | Keep a duplicate of a norm Nomos already has, rewrite the rule while updating its reference, or guess at changes the release record does not state |
+
+## 85. Looking closer: where a value came from, what changed, how things join, 2026-12-07
+
+Seven tools from TOOLS 2.2 to 2.6, six to read and one to decide. Together
+they answer the sequences of TOOLS 5 that stopped short: "what changed since
+Tuesday?" (`get_system`, `diff`, `get_history`) and "why does this reach
+that?" (`find_path`, `explain_view` on a hop).
+
+**`explain_view`.** For one item: each source record behind it, named
+`rec_…`; for each attribute, every record's claim, which won, and why. The
+reasons are the reconciler's own (STACK 16): `precedence` where a
+precedence is set for that attribute of the class and names the winner,
+`source_rank` where rank decided it, `only_source` where one source said
+it. `tied` is the reconciler's tie: the best sources rank equally and
+disagree, so the view holds every value they gave. The identity links
+touching the records are listed, rule-made or a person's, same or not, with
+`blocked` where a standing not-same keeps a link from joining anything.
+Relationships are not explained: the view takes one from every source, so
+none wins.
+
+**`get_history`.** The view item's versions of each fact, oldest first:
+when each held (an end is the range the history keeps, last seen and first
+not seen), when Nomos recorded it, and the run of the source whose value
+won. `store.history` now gives these too; its older callers read only the
+first five columns. The newest 200 versions are shown.
+
+**`diff`.** For an item, a system's members, or the items of a kind
+(`{class, type?, where?}`, as `reach`'s far end): what the view held at
+`since` beside what it held at `until` or now, as Nomos believes now about
+each instant. Per item, attributes and relationships added, removed and
+changed; at most 500 items compared and 50 shown. No source Nomos reads
+names who made a change (CloudTrail is read for use, not for changes), so
+no actor is given, and the tool says so. A system is the members it holds
+now: one that left before `until` is not compared.
+
+**`find_path`.** The search of `reach` (STACK 32, the projection), between
+an item and an item or the items of a kind; a kind at the `from` end is
+searched for backwards and shown forwards. Without `along` it walks every
+relationship both ways, six steps deep at most by default. Each further
+path asked for (`paths`, up to 5) may not pass through an item an earlier
+one did, so a second path is a second way, not the first one again with
+a detour. The search stops at what the caller may not see, as `reach` does,
+and where nothing is found the gaps say whether "no path" can be believed.
+`reach`'s mask and hop description are shared (`_out_of_sight`, `_hops`).
+
+**`evaluate`.** `rules.trial`: an adopted norm run on chosen items, as the
+evaluator runs it, recording nothing. The evaluator's own loop now builds
+each input with `rules._input` and settles each result with
+`rules._outcome`, the two halves `trial` shares, so the tool cannot judge
+an item differently from the evaluator. As of a date, the item's facts are
+those the view held then, and a fact not held then is not known (the
+coverage of a past instant is not kept). A norm shown more than the item's
+own facts (`needs`, `paths`) is refused as of a date: what was around an
+item is not rebuilt for the past. At most 500 items; an item the norm does
+not select is counted, not run.
+
+**`get_system`.** One system, or a candidate proposed to the caller (or to
+no one) by its number. The catalog record the system-catalog feed publishes
+(FEEDS 3): composition by class, each attribute with its basis, and where
+its members sit, which is what Nomos has as evidence of who operates it.
+Then the system's result for each sub-control Pallas expects of it,
+from `controls.results`. Its name, rule and the evidence it was proposed on
+are `untrusted_`. The owner, held as a source record, is shown as its item.
+
+**`assert_not_same`.** A person states that two records are different
+things: two items, or two `rec_` records that Nomos has joined into one. It
+is `reconcile.separate`, which the reconciler has always honoured: no
+rule's link, and no later link of anyone's, joins across a standing
+not-same. It is a person's act (`auth.PERSON_ONLY`), not an agent's, by
+someone who answers for one of the two or by Nomos's owners. It is recorded
+in the decision ledger and applied at once. An item is named by its oldest
+record; the not-same holds between the two groups, so every record of one
+stays apart from every record of the other. A proposal to join two items
+where a person has said that is now refused (`proposals.identity_link`),
+rather than waiting for an owner to accept a link that would be blocked.
+
+**Agents.** The identity agent holds `explain_view`, to see which records
+are behind an item and how they were joined. The norm agent holds
+`evaluate`, to see what facts an adopted norm judged items on.
+
+**The input check** takes a parameter that may be one of several types
+(`find_path`'s ends are an identifier or a kind).
+
+Short of the design, and known to be:
+
+- `diff` gives no actor, and `get_history` no actor either, until a source
+  that records changes (an audit log read for changes) is read.
+- `evaluate` cannot evaluate a proposed norm; `what_if` does that.
+- `find_path` from a kind to a kind is refused.

@@ -658,6 +658,34 @@ def _step(proj, steps, a: int, b: int) -> tuple[str, str]:
     raise AssertionError("a path step that is no edge")
 
 
+def _hops(store: Store, proj, steps, path: list[int], coverage: dict, now) -> list[dict]:
+    """Each step of a path as `_hop` describes it, in the order walked."""
+    hops = []
+    for x, y in zip(path, path[1:], strict=False):
+        verb, walked = _step(proj, steps, x, y)
+        # A hop is stated by its subject: where it was walked from, or to if backwards.
+        subj, obj = (x, y) if walked == "out" else (y, x)
+        hops.append(_hop(store, coverage, subj, verb, obj, now))
+    return hops
+
+
+def _out_of_sight(s: Scope, proj, start: int):
+    """A mask of what a search on the caller's behalf may not enter, or None."""
+    stop = None
+    if not s.everything:
+        stop = np.ones(proj.n, dtype=bool)
+        seen = np.asarray(
+            [x for x in s.visible | {s.person, start} if x is not None and x < proj.n],
+            dtype=np.int64,
+        )
+        stop[seen] = False
+    hidden = [x for x in s.personal_items if x < proj.n and not s.sees(x)]
+    if hidden:
+        stop = np.zeros(proj.n, dtype=bool) if stop is None else stop
+        stop[np.asarray(hidden, dtype=np.int64)] = True
+    return stop
+
+
 @tool(
     "reach",
     "Read",
@@ -710,15 +738,7 @@ def reach(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
     mask = rules.avoided(store, proj, rules._listed(avoid.get("class", [])), sys_ids)
     if mask is not None and i < proj.n:
         mask[i] = False
-    stop = None
-    if not s.everything:
-        stop = np.ones(proj.n, dtype=bool)
-        seen = np.asarray([x for x in s.visible | {s.person, i} if x < proj.n], dtype=np.int64)
-        stop[seen] = False
-    hidden = [x for x in s.personal_items if x < proj.n and not s.sees(x)]
-    if hidden:
-        stop = np.zeros(proj.n, dtype=bool) if stop is None else stop
-        stop[np.asarray(hidden, dtype=np.int64)] = True
+    stop = _out_of_sight(s, proj, i)
     got, visited, stopped = proj.paths(i, steps, goals, mask, int(args.get("max_depth") or 8), stop)
     gaps = rules.path_gaps(store, sight, steps, visited.tolist(), unsure)
 
@@ -728,12 +748,7 @@ def reach(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
     coverage = store.coverage()
     shown, worst = [], "current"
     for g, path in order[:want]:
-        hops = []
-        for x, y in zip(path, path[1:], strict=False):
-            verb, walked = _step(proj, steps, x, y)
-            # A hop is stated by its subject: where it was walked from, or to if backwards.
-            subj, obj = (x, y) if walked == "out" else (y, x)
-            hops.append(_hop(store, coverage, subj, verb, obj, now))
+        hops = _hops(store, proj, steps, path, coverage, now)
         for h in hops:
             if _STATES.index(h["known"]) > _STATES.index(worst):
                 worst = h["known"]
@@ -1904,13 +1919,13 @@ def _check(t: Tool, args: dict) -> None:
         spec = schema["properties"].get(name)
         if spec is None:
             raise InvalidInput(name, "not an input of this tool")
-        want = {"string": str, "integer": int, "boolean": bool, "array": list, "object": dict}[
-            spec["type"]
-        ]
-        if not isinstance(v, want) or (want is int and isinstance(v, bool)):
-            raise InvalidInput(name, f"must be a {spec['type']}")
+        kinds = {"string": str, "integer": int, "boolean": bool, "array": list, "object": dict}
+        types = spec["type"] if isinstance(spec["type"], list) else [spec["type"]]
+        want = tuple(kinds[t] for t in types)
+        if not isinstance(v, want) or (int in want and bool not in want and isinstance(v, bool)):
+            raise InvalidInput(name, f"must be a {' or '.join(types)}")
         strings = spec.get("items", {"type": "string"}).get("type") == "string"
-        if want is list and strings and not all(isinstance(x, str) and x for x in v):
+        if want == (list,) and strings and not all(isinstance(x, str) and x for x in v):
             raise InvalidInput(name, "must be a list of strings")
         if "enum" in spec and v not in spec["enum"]:
             raise InvalidInput(name, f"one of {', '.join(spec['enum'])}")
@@ -2294,4 +2309,601 @@ def get_norm(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
         "owner": _summaries(store, [owner]).popitem()[1] if owner else None,
         "owned_by_caller": name in s.norms,
         "results": counts,
+    }
+
+
+# -- looking closer: where a value came from, what changed, how things join -------------
+
+DIFF_ITEMS = 500  # items compared by one diff
+EVALUATED = 500  # items one evaluate runs a norm on
+HISTORY = 200  # versions shown by one get_history
+
+
+def _when(field_: str, text: str | None) -> datetime | None:
+    """An instant from a date or timestamp; a date is its midnight UTC."""
+    if text is None:
+        return None
+    try:
+        at = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except (TypeError, ValueError) as e:
+        raise InvalidInput(
+            field_, "a date or timestamp, as 2026-12-01 or 2026-12-01T09:00:00Z"
+        ) from e
+    return at if at.tzinfo else at.replace(tzinfo=UTC)
+
+
+def _decoded(value: str, is_item: bool):
+    if is_item:
+        return value
+    try:
+        return json.loads(value)
+    except ValueError:
+        return value
+
+
+def _one(values: list | None):
+    """A value as get_item shows it: itself if there is one, else them all."""
+    return values[0] if values and len(values) == 1 else values
+
+
+def _rec(record: int) -> str:
+    """A source record's identifier, as explain_view names it."""
+    return f"rec_{b32(record)}"
+
+
+def _record_of(store: Store, s: Scope, ident: str) -> tuple[int, int]:
+    """(source record, the view item it is part of) for a rec_ identifier, or
+    for an item, its oldest record; only if the caller may see the item."""
+    if ident.startswith("rec_"):
+        from nomos.feeds import unb32
+
+        try:
+            record = unb32(ident[4:])
+        except ValueError as e:
+            raise NotFound(f"no record {ident}") from e
+        view = reconcile.view_of_record(store, record)
+        if view is None or not s.sees(view):
+            raise NotFound(f"no record {ident}")
+        return record, view
+    view = authority.item(store, s, ident)
+    row = store.conn.execute("SELECT anchor FROM view_anchor WHERE view = %s", (view,)).fetchone()
+    if not row:
+        raise NotFound(f"no item {ident}")
+    return row[0], view
+
+
+def _visible_keys(store: Store, s: Scope, keys) -> dict[str, str | None]:
+    """Each view item key, or None where the caller may not see it."""
+    found = _keys_to_items(store, {"": list(keys)})
+    return {k: (k if k in found and s.sees(found[k]) else None) for k in keys}
+
+
+@tool(
+    "explain_view",
+    "Read",
+    "For one item, where each attribute's value came from: every source record behind it "
+    "(rec_ identifiers), what each claims, which claim won and by which rule (a precedence "
+    "set for that attribute of the class, the sources' rank, or the only source), where "
+    "the best sources tie, and the identity links that joined its records or keep others "
+    "apart.",
+    required=("item",),
+    item={"type": "string", "description": "the item's itm_, per_ or sys_ identifier"},
+    attribute={"type": "string", "description": "only this attribute"},
+)
+def explain_view(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    i = authority.item(store, s, args["item"])
+    who = _summaries(store, [i])[i]
+    records = reconcile.records(store, [i]).get(i, [])
+    ids = [r[0] for r in records]
+    class_ = who["class"]
+    preferred = dict(
+        store.conn.execute("SELECT predicate, graphs FROM precedence WHERE class = %s", (class_,))
+    )
+    standing = {
+        name: (rank, inferred)
+        for name, rank, inferred in store.conn.execute(
+            "SELECT dg.name, s.rank, s.inferred FROM source s JOIN dict_graph dg ON dg.id = s.g"
+        )
+    }
+    want = args.get("attribute")
+    rows = store.conn.execute(
+        "SELECT f.s, dp.name, dv.v, f.valid_from, f.run FROM fact_current f "
+        "JOIN dict_predicate dp ON dp.id = f.p JOIN dict_value dv ON dv.id = f.o "
+        "WHERE f.s = ANY(%s) AND NOT f.o_is_item AND (%s::text IS NULL OR dp.name = %s) "
+        "ORDER BY 2, 1, 3",
+        (ids, want, want),
+    ).fetchall()
+    graph_of = {r[0]: r[1] for r in records}
+    held = store.conn.execute(
+        "SELECT dp.name, dv.v FROM fact_current f JOIN dict_predicate dp ON dp.id = f.p "
+        "JOIN dict_value dv ON dv.id = f.o WHERE f.s = %s AND f.g = %s AND NOT f.o_is_item",
+        (i, store.graph(reconcile.VIEW)),
+    ).fetchall()
+    in_view: dict[str, list] = {}
+    for pred, v in held:
+        in_view.setdefault(pred, []).append(_decoded(v, False))
+
+    def rank(pred: str, graph_name: str) -> int:
+        order = preferred.get(pred) or []
+        if graph_name in order:
+            return order.index(graph_name) + 1
+        return 1000 + standing.get(graph_name, (1000000, False))[0]
+
+    claims: dict[str, list] = {}
+    for rec, pred, v, since, run in rows:
+        claims.setdefault(pred, []).append((rec, _decoded(v, False), since, run))
+    attributes = {}
+    for pred, said in sorted(claims.items()):
+        best = min(rank(pred, graph_of[r]) for r, *_ in said)
+        graphs = {graph_of[r] for r, *_ in said}
+        winners = {graph_of[r] for r, *_ in said if rank(pred, graph_of[r]) == best}
+        if winners & set(preferred.get(pred) or []):
+            basis = "precedence"
+        elif len(graphs) == 1:
+            basis = "only_source"
+        else:
+            basis = "source_rank"
+        best_values = {json.dumps(v, sort_keys=True) for r, v, *_ in said
+                       if rank(pred, graph_of[r]) == best}  # fmt: skip
+        attributes[pred] = {
+            "decided_by": basis,
+            "tied": len(best_values) > 1,
+            "precedence": preferred.get(pred),
+            "claims": [
+                {
+                    "record": _rec(r),
+                    "source": graph_of[r],
+                    "won": rank(pred, graph_of[r]) == best,
+                    "source_rank": standing.get(graph_of[r], (None, False))[0],
+                    "inferred": standing.get(graph_of[r], (None, False))[1],
+                    "since": _t(since),
+                    "run": run,
+                }
+                | _observed(value=v)
+                for r, v, since, run in said
+            ],
+        } | _observed(value=_one(in_view.get(pred)))
+    links = store.conn.execute(
+        "SELECT l.a, l.b, l.same, r.name, l.made_by, l.made_at, l.blocked, l.evidence "
+        "FROM identity_link l LEFT JOIN identity_rule r ON r.id = l.rule "
+        "WHERE l.withdrawn_at IS NULL AND (l.a = ANY(%s) OR l.b = ANY(%s)) ORDER BY l.id",
+        (ids, ids),
+    ).fetchall()
+    return {
+        "item": who["id"],
+        "class": class_,
+        "records": [
+            {"record": _rec(r), "source": g, "scope": scope} | _observed(key=key)
+            for r, g, key, scope, _g in records
+        ],
+        "attributes": attributes,
+        "links": [
+            {
+                "a": _rec(a),
+                "b": _rec(b),
+                "same": same,
+                "by_rule": rule,
+                "made_by": None if rule else made_by,
+                "made_at": _t(at),
+                # A link that a standing not-same keeps from joining anything.
+                "blocked": blocked,
+                "joins_this_item": a in ids and b in ids,
+            }
+            | _observed(evidence=json.dumps(evidence, sort_keys=True) if evidence else None)
+            for a, b, same, rule, made_by, at, blocked, evidence in links
+        ],
+    }
+
+
+@tool(
+    "get_history",
+    "Read",
+    "The timeline of an item, or of one of its attributes or relationships: each value, "
+    "when it held (an end is a range: last seen, first not seen), when Nomos learned it, "
+    "and which run of which source saw it. Newest last; the newest versions if there are "
+    "many.",
+    required=("item",),
+    item={"type": "string", "description": "the item's itm_, per_ or sys_ identifier"},
+    predicate={"type": "string", "description": "only this attribute or relationship"},
+)
+def get_history(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    i = authority.item(store, s, args["item"])
+    rows = store.history(i, args.get("predicate"))
+    shown = rows[-HISTORY:]
+    named = _visible_keys(store, s, {r[1] for r in shown if r[8]})
+    versions = []
+    for pred, v, start, low, high, learned, run, source, is_item in shown:
+        out = {
+            "predicate": pred,
+            "held_from": _t(start),
+            "held_until": None if low is None else {"after": _t(low), "by": _t(high)},
+            "current": low is None,
+            "learned_at": _t(learned),
+            "run": {"id": run, "source": source},
+        }
+        if is_item:
+            out["item"] = named[v] or "not_visible"
+        else:
+            out |= _observed(value=_decoded(v, False))
+        versions.append(out)
+    return {
+        "item": args["item"],
+        "versions": versions,
+        "truncated": len(rows) > len(shown),
+    }
+
+
+def _system_row(store: Store, s: Scope, ident: str) -> tuple[dict, int | None]:
+    """A system the caller may see, by its sys_ identifier, or a candidate
+    proposed to them (or proposed to no one) by its number."""
+    rows = systems.listing(store)
+    if ident.isdigit():
+        mine = {c["id"] for c in (_candidates_for(store, s.person) if s.person else [])}
+        mine |= {c["id"] for c in _unclaimed(store)} if s.person else set()
+        row = next((r for r in rows if r["id"] == int(ident) and r["state"] == "candidate"), None)
+        if row is None or not (s.everything or row["id"] in mine):
+            raise NotFound(f"no candidate system {ident}")
+        return row, None
+    view = authority.item(store, s, ident)
+    row = next((r for r in rows if r["identifier"] == ident), None)
+    if row is None:
+        raise NotFound(f"no system {ident}")
+    return row, view
+
+
+@tool(
+    "diff",
+    "Read",
+    "What changed between two times for an item, a system's members, or the items of a "
+    "kind (`items`: {class, type?, where?}): attributes and relationships added, removed "
+    "and changed. No source Nomos reads names who made a change, so no actor is given.",
+    required=("since",),
+    item={"type": "string", "description": "an itm_, per_ or sys_ identifier"},
+    system={"type": "string", "description": "a sys_ identifier: every member it holds now"},
+    items={"type": "object", "description": "{class, type?, where?}, as reach's far end"},
+    since={"type": "string", "description": "a date or timestamp"},
+    until={"type": "string", "description": "a date or timestamp; now without it"},
+)
+def diff(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    from nomos import rules
+
+    given = [k for k in ("item", "system", "items") if args.get(k) is not None]
+    if len(given) != 1:
+        raise InvalidInput("item", "one of item, system or items")
+    since, until = _when("since", args["since"]), _when("until", args.get("until"))
+    now = store.clock()
+    if since > (until or now):
+        raise InvalidInput("since", "before `until`")
+    if args.get("item"):
+        ids = [authority.item(store, s, args["item"])]
+    elif args.get("system"):
+        row, _view = _system_row(store, s, args["system"])
+        ids = [
+            r[0]
+            for r in store.conn.execute(
+                "SELECT view FROM system_member WHERE system = %s ORDER BY view", (row["id"],)
+            )
+        ]
+    else:
+        spec = args["items"]
+        if not (isinstance(spec.get("class"), str) and spec["class"]):
+            raise InvalidInput("items", "names a class")
+        goals, _unsure = rules.far_end(store, graph.Sight(store, now), spec)
+        ids = sorted(goals)
+    seen = [x for x in ids if s.sees(x)]
+    compared = seen[:DIFF_ITEMS]
+    changes = []
+    for x in compared:
+        before: dict[str, set] = {}
+        after: dict[str, set] = {}
+        for into, facts in (
+            (before, store.facts(x, valid_at=since)),
+            (after, store.facts(x, valid_at=until) if until else store.facts(x)),
+        ):
+            for f in facts:
+                into.setdefault(f.predicate, set()).add((f.o_is_item, f.o))
+        if before == after:
+            continue
+        keys = {o for vs in (*before.values(), *after.values()) for is_item, o in vs if is_item}
+        named = _visible_keys(store, s, keys)
+
+        def show(vs, named=named):
+            out = [
+                (named[o] or "not_visible") if is_item else _decoded(o, False)
+                for is_item, o in sorted(vs)
+            ]
+            return out[0] if len(out) == 1 else out
+
+        added, removed, changed = {}, {}, {}
+        for pred in sorted(set(before) | set(after)):
+            b, a = before.get(pred, set()), after.get(pred, set())
+            if b == a:
+                continue
+            if not b:
+                added[pred] = show(a)
+            elif not a:
+                removed[pred] = show(b)
+            else:
+                changed[pred] = {"before": show(b), "after": show(a)}
+        changes.append(
+            {"item": _summaries(store, [x])[x]}
+            | {"observed": {f"untrusted_{k}": {pred: _cap(v) for pred, v in d.items()}
+                            for k, d in (("added", added), ("removed", removed),
+                                         ("changed", changed))}}
+        )  # fmt: skip
+        if len(changes) >= PAGE:
+            break
+    return {
+        "since": _t(since),
+        "until": _t(until or now),
+        "items_compared": len(compared),
+        "changed": changes,
+        "not_visible": len(ids) - len(seen),
+        "truncated": len(seen) > len(compared) or len(changes) >= PAGE,
+    }
+
+
+_END = {
+    "type": ["string", "object"],
+    "description": "an item's identifier, or the items of a kind: {class, type?, where?}",
+}
+
+
+@tool(
+    "find_path",
+    "Read",
+    "Paths between two items, or between an item and items of a kind, along any "
+    "relationship either way or only those named (`^verb` walks one backwards). Each "
+    "further path shares no item with those before it, but its ends. Each hop gives the "
+    "relationship, the sources that state it and how well it is known. The search stops "
+    "at what the caller may not see, and says that it stopped.",
+    required=("from", "to"),
+    **{"from": _END, "to": _END},
+    along={"type": "array", "items": {"type": "string"}},
+    max_depth={"type": "integer", "minimum": 1, "maximum": 12},
+    paths={"type": "integer", "minimum": 1, "maximum": 5},
+)
+def find_path(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    from nomos import rules
+    from nomos.projection import Projection
+
+    a, b = args["from"], args["to"]
+    if not isinstance(a, str) and not isinstance(b, str):
+        raise InvalidInput("from", "at least one end is an item")
+    for side, end in (("from", a), ("to", b)):
+        if isinstance(end, dict) and not (isinstance(end.get("class"), str) and end["class"]):
+            raise InvalidInput(side, "names a class")
+    # The search starts from an item; a kind at the start is searched for backwards.
+    backwards = not isinstance(a, str)
+    start_id, far = (b, a) if backwards else (a, b)
+    start = authority.item(store, s, start_id)
+    now = store.clock()
+    sight = graph.Sight(store, now)
+    proj = Projection.build(store.conn, store.graph(reconcile.VIEW))
+    if args.get("along"):
+        if not all(v.lstrip("^") for v in args["along"]):
+            raise InvalidInput("along", "each names a relationship")
+        steps = rules.path_steps(args["along"], backwards)
+    else:
+        steps = [(v, d) for v in sorted(proj.verbs) for d in ("out", "in")]
+    if isinstance(far, str):
+        goal = authority.item(store, s, far)
+        if goal == start:
+            raise InvalidInput("to", "a different item from `from`")
+        goals, unsure = {goal}, set()
+    else:
+        goals, unsure = rules.far_end(store, sight, far)
+    stop = _out_of_sight(s, proj, start)
+    depth = int(args.get("max_depth") or 6)
+    want = int(args.get("paths") or 1)
+    mask = None
+    found, stopped_any, visited_all = [], False, set()
+    for _ in range(want):
+        got, visited, stopped = proj.paths(start, steps, goals, mask, depth, stop)
+        stopped_any |= stopped
+        visited_all.update(visited.tolist())
+        if not got:
+            break
+        path = min(got.values(), key=lambda x: (len(x), x[-1]))
+        found.append(path)
+        # The next path may not pass through this one.
+        mask = np.zeros(proj.n, dtype=bool) if mask is None else mask
+        if len(path) > 2:
+            mask[np.asarray(path[1:-1], dtype=np.int64)] = True
+        if len(path) == 2 and len(goals) == 1:
+            break  # joined directly: no other path can avoid nothing
+    coverage = store.coverage()
+    who = _summaries(store, {n for path in found for n in path})
+    shown = []
+    for path in found:
+        hops = _hops(store, proj, steps, path, coverage, now)
+        items = [who[n]["id"] for n in path]
+        for h, x, y in zip(hops, items[:-1], items[1:], strict=True):
+            h["between"] = [x, y]
+        if backwards:
+            items, hops = items[::-1], hops[::-1]
+        known = max((h["known"] for h in hops), key=_STATES.index, default="current")
+        shown.append({"items": items, "hops": hops, "length": len(hops), "known": known})
+    gaps = [] if found else rules.path_gaps(store, sight, steps, visited_all, unsure)
+    return {
+        "from": a if isinstance(a, str) else "kind",
+        "to": b if isinstance(b, str) else "kind",
+        "paths": shown,
+        # No path is believed only where nothing searched was out of sight.
+        "known": shown[0]["known"] if shown else ("current" if not gaps else "unknown"),
+        "complete": bool(shown) or not gaps,
+        "gaps": gaps[:PAGE],
+        "stopped_at_authority": stopped_any,
+    }
+
+
+@tool(
+    "evaluate",
+    "Read",
+    "Run an adopted norm on an item, or on the items of a kind ({class, type?, where?}), "
+    "now or as the view held them at a date, and return each result with the facts the "
+    "norm was shown and what it could not know. Records nothing and opens no finding. As "
+    "of a date, only a norm that reads the item's own facts, and a fact not held then is "
+    "not known.",
+    required=("norm",),
+    norm={"type": "string", "description": "its package name"},
+    item={"type": "string", "description": "an itm_, per_ or sys_ identifier"},
+    items={"type": "object", "description": "{class, type?, where?}"},
+    as_of={"type": "string", "description": "a date or timestamp; now without it"},
+)
+def evaluate(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    from nomos import rules
+
+    norm = next((n for n in rules.adopted(store) if n.name == args["norm"]), None)
+    if norm is None:
+        raise NotFound(f"no adopted norm {args['norm']}")
+    if (args.get("item") is None) == (args.get("items") is None):
+        raise InvalidInput("item", "one of item or items")
+    at = _when("as_of", args.get("as_of"))
+    if at is not None and at > store.clock():
+        raise InvalidInput("as_of", "not in the future")
+    if args.get("item"):
+        ids = [authority.item(store, s, args["item"])]
+    else:
+        spec = args["items"]
+        if not (isinstance(spec.get("class"), str) and spec["class"]):
+            raise InvalidInput("items", "names a class")
+        goals, _unsure = rules.far_end(store, graph.Sight(store, store.clock()), spec)
+        ids = sorted(x for x in goals if s.sees(x))
+    try:
+        got = rules.trial(store, rules.find_opa(), norm, ids[:EVALUATED], at)
+    except ValueError as e:
+        raise InvalidInput("as_of", str(e)) from e
+    who = _summaries(store, [g["item"] for g in got[:PAGE]])
+    counts = {"conforms": 0, "deviates": 0, "unknown": 0}
+    for g in got:
+        counts[g["result"]] += 1
+    return {
+        "norm": norm.name,
+        "version": norm.version,
+        "as_of": _t(at) if at else None,
+        "results": [
+            {
+                "item": who[g["item"]],
+                "result": g["result"],
+                "unknown": g["unknown"],
+                "cites": sorted({c for d in g["deviations"] for c in d.get("cites") or []}),
+            }
+            | _observed(
+                reasons=[d.get("reason", "") for d in g["deviations"]],
+                facts=json.dumps(g["input"]["item"]["attrs"], sort_keys=True),
+            )
+            for g in got[:PAGE]
+        ],
+        "counts": counts,
+        "not_selected": min(len(ids), EVALUATED) - len(got),
+        "truncated": len(ids) > EVALUATED or len(got) > PAGE,
+    }
+
+
+@tool(
+    "get_system",
+    "Read",
+    "One system: its state, owner, membership rule, composition by class, each catalog "
+    "attribute with its basis, the accounts and organisations its members sit in (who "
+    "operates it), the evidence it was proposed on, and its result for each sub-control "
+    "Pallas expects of it. A candidate proposed to the caller is named by its number.",
+    required=("system",),
+    system={"type": "string", "description": "a sys_ identifier, or a candidate's number"},
+)
+def get_system(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    from nomos import feeds
+
+    row, view = _system_row(store, s, args["system"])
+    full = store.conn.execute(
+        "SELECT owner, evidence, proposed_by, proposed_at, confirmed_by, confirmed_at, "
+        "retired_at FROM system WHERE id = %s",
+        (row["id"],),
+    ).fetchone()
+    record, evidence, proposed_by, proposed_at, confirmed_by, confirmed_at, retired_at = full
+    # The owner is held as a source record; it is shown as the item it is part of.
+    o = reconcile.view_of_record(store, record) if record else None
+    owner = _summaries(store, [o])[o] if o else None
+    out = {
+        "system": row["identifier"] or str(row["id"]),
+        "state": row["state"],
+        "owner": owner,
+        "owned_by_caller": view is not None and s.answers_for(view),
+        "proposed_by": proposed_by,
+        "proposed_at": _t(proposed_at),
+        "confirmed_by": confirmed_by,
+        "confirmed_at": _t(confirmed_at),
+        "retired_at": _t(retired_at),
+        "members": row["members"],
+    } | {
+        "observed": {
+            "untrusted_name": _cap(row["name"]),
+            "untrusted_rule": _cap(json.dumps(row["rule"], sort_keys=True)),
+            "untrusted_evidence": _cap(json.dumps(evidence, sort_keys=True)),
+        }
+    }
+    if view is None:
+        out["criticality_tiers"] = _tiers(store)
+        return out
+    entry = feeds._catalog(store).get(row["identifier"], (None, {}))[1]
+    out["composition"] = entry.get("composition", [])
+    out["attributes"] = {
+        a: {k: v for k, v in got.items() if k != "value"} | _observed(value=got.get("value"))
+        for a, got in (entry.get("attributes") or {}).items()
+    }
+    out["operated_from"] = [
+        {"kind": e["kind"], "members": e["items"]} | _observed(id=e["id"])
+        for e in entry.get("operator_evidence", [])
+    ]
+    results = controls.results(store)
+    out["controls"] = [
+        {"sub_control": sub, "result": r["result"], "exception": bool(r["exception"]),
+         "coverage": r["coverage"], "bindings": r["bindings"],
+         "unbound_classes": r["unbound_classes"]}
+        for (sys_, sub), r in sorted(results.items())
+        if sys_ == row["identifier"]
+    ]  # fmt: skip
+    return out
+
+
+@tool(
+    "assert_not_same",
+    "Decide",
+    "A person states that two records are different things: two items, or two source "
+    "records (rec_, from explain_view) that Nomos has joined into one item. No identity "
+    "rule and no agent's proposal joins them while it stands. The caller must answer for "
+    "one of them. A person, not an agent.",
+    required=("a", "b", "evidence"),
+    a={"type": "string", "description": "an itm_ or per_ identifier, or a rec_ record"},
+    b={"type": "string", "description": "an itm_ or per_ identifier, or a rec_ record"},
+    evidence={"type": "string", "description": "what shows they differ"},
+)
+def assert_not_same(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    me = auth.require_person(p, "assert_not_same")
+    (ra, va), (rb, vb) = _record_of(store, s, args["a"]), _record_of(store, s, args["b"])
+    if ra == rb:
+        raise InvalidInput("b", "a different record from `a`")
+    if not (s.answers_for(va) or s.answers_for(vb)):
+        raise auth.Forbidden("only someone who answers for one of them can say what it is")
+    lo, hi = sorted((ra, rb))
+    if store.conn.execute(
+        "SELECT 1 FROM identity_link WHERE a = %s AND b = %s AND NOT same AND withdrawn_at IS NULL",
+        (lo, hi),
+    ).fetchone():
+        raise InvalidInput("b", "already stated to be different")
+    by = store.conn.execute("SELECT key FROM item WHERE id = %s", (me,)).fetchone()[0]
+    with store.conn.transaction():
+        link = reconcile.separate(
+            store, ra, rb, by, {"asserted": True, "evidence": args["evidence"]}
+        )
+        decide._record(store, "assert_not_same", f"{_rec(lo)}|{_rec(hi)}", me, p.record(),
+                       link=link)  # fmt: skip
+    reconcile.reconcile(store)
+    views = _summaries(store, [x for x in {reconcile.view_of_record(store, ra),
+                                           reconcile.view_of_record(store, rb)} if x])  # fmt: skip
+    return {
+        "outcome": "applied",
+        "a": {"record": _rec(ra), "item": views[reconcile.view_of_record(store, ra)]["id"]},
+        "b": {"record": _rec(rb), "item": views[reconcile.view_of_record(store, rb)]["id"]},
+        "separate": reconcile.view_of_record(store, ra) != reconcile.view_of_record(store, rb),
     }
