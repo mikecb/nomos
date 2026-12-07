@@ -2907,3 +2907,141 @@ def assert_not_same(store: Store, p: auth.Principal, s: Scope, args: dict) -> di
         "b": {"record": _rec(rb), "item": views[reconcile.view_of_record(store, rb)]["id"]},
         "separate": reconcile.view_of_record(store, ra) != reconcile.view_of_record(store, rb),
     }
+
+
+# -- systems: proposing one, and an owner's word on what it is ---------------------------
+
+
+def _rule_from(store: Store, s: Scope, rule, depth: int = 0) -> dict:
+    """A membership rule as the caller gives it, with `under` naming an item,
+    as Nomos keeps it, with `under` naming that item's oldest source record."""
+    if not isinstance(rule, dict) or depth > 4:
+        raise InvalidInput("rule", "an object: {under}, {class, type?, where?} or {any: [...]}")
+    if "any" in rule:
+        if set(rule) != {"any"} or not isinstance(rule["any"], list) or not rule["any"]:
+            raise InvalidInput("rule", "`any` is a list of rules, alone")
+        return {"any": [_rule_from(store, s, r, depth + 1) for r in rule["any"]]}
+    if "under" in rule:
+        if set(rule) != {"under"} or not isinstance(rule["under"], str):
+            raise InvalidInput("rule", "`under` names one item, alone")
+        view = authority.item(store, s, rule["under"])
+        g, key = store.conn.execute(
+            "SELECT dg.name, i.key FROM view_anchor a JOIN item i ON i.id = a.anchor "
+            "JOIN dict_graph dg ON dg.id = i.g WHERE a.view = %s",
+            (view,),
+        ).fetchone()
+        return {"under": {"graph": g, "key": key}}
+    if set(rule) - {"class", "type", "where"}:
+        raise InvalidInput("rule", "by class, type and where, `under` an item, or `any`")
+    if "where" in rule and not isinstance(rule["where"], dict):
+        raise InvalidInput("rule", "`where` is {predicate: value}")
+    if not all(isinstance(rule.get(k, ""), str) for k in ("class", "type")):
+        raise InvalidInput("rule", "a class and a type are each one name")
+    return dict(rule)
+
+
+@tool(
+    "propose_system",
+    "Write",
+    "A candidate system: a name, a membership rule ({under: an item}, everything part of "
+    "it; {class, type?, where?}; or {any: [rules]}), the evidence that its items belong "
+    "together, and the person likely to own it. Always a proposal to that person, who "
+    "confirms or corrects it; with no likely owner, whoever confirms it takes it. Places "
+    "nothing until then.",
+    required=("name", "rule", "evidence"),
+    name={"type": "string"},
+    rule={"type": "object"},
+    owner={"type": "string", "description": "a per_ identifier: the likely owner"},
+    evidence={"type": "string", "description": "the facts that show the items belong together"},
+)
+def propose_system(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    rule = _rule_from(store, s, args["rule"])
+    try:
+        systems._check(rule)
+    except ValueError as e:
+        raise InvalidInput("rule", str(e)) from e
+    record = None
+    if args.get("owner"):
+        person = authority.item(store, s, args["owner"])
+        if graph.describe(store, [person])[person]["class"] != "Person":
+            raise InvalidInput("owner", "a person")
+        record = store.conn.execute(
+            "SELECT anchor FROM view_anchor WHERE view = %s", (person,)
+        ).fetchone()[0]
+    same = store.conn.execute(
+        "SELECT id, state FROM system WHERE state <> 'retired' AND rule = %s ORDER BY id LIMIT 1",
+        (Jsonb(rule),),
+    ).fetchone()
+    if same:
+        ident = systems.identifier(store, same[0]) if same[1] != "candidate" else None
+        raise InvalidInput("rule", f"already the rule of {ident or f'candidate {same[0]}'}")
+    members = systems._members(store, rule)
+    if not members:
+        raise InvalidInput("rule", "holds nothing Nomos has")
+    placed = {
+        r[0]
+        for r in store.conn.execute(
+            "SELECT DISTINCT view FROM system_member WHERE view = ANY(%s)", (list(members),)
+        )
+    }
+    id_ = decide.propose_system(
+        store, p, args["name"], rule, owner=record,
+        evidence={"evidence": args["evidence"], "rationale": args.get("rationale")},
+    )  # fmt: skip
+    to = reconcile.view_of_record(store, record) if record else None
+    return {
+        "outcome": "proposed",
+        "system": str(id_),
+        "to": _summaries(store, [to])[to] if to else None,
+        "unclaimed": record is None,
+        "would_hold": len(members),
+        "in_no_system_now": len(members - placed),
+        "not_visible": len([m for m in members if not s.sees(m)]),
+    }
+
+
+@tool(
+    "assert_attribute",
+    "Decide",
+    "The system's owner states one of its catalog attributes: data_kinds (a list of names, "
+    'as ["personal", "cardholder"]), hosted_in or serves (lists of ISO 3166-1 alpha-2 '
+    "codes), customer_facing or contains_ai (true or false), or criticality (tier_1, "
+    "tier_2 or tier_3, as list_my_actions shows Pallas's wording of each). An assertion is "
+    "a source: it replaces what was inferred or observed, and nothing but another "
+    "assertion replaces it. Published in the system catalog. A person, not an agent.",
+    required=("system", "attribute", "value"),
+    system={"type": "string", "description": "its sys_ identifier"},
+    attribute={"type": "string", "enum": list(systems.ATTRIBUTES)},
+    value={"type": "string", "description": 'a JSON value: ["personal"], ["DE", "IE"], true, '
+           '"tier_1"'},
+)  # fmt: skip
+def assert_attribute(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    from nomos import proposals
+
+    row, _view = _system_row(store, s, args["system"])
+    if row["state"] == "candidate":
+        raise InvalidInput("system", "a candidate's attributes are given as it is confirmed")
+    value = proposals.value(args["value"])
+    try:
+        systems.check_value(args["attribute"], value)
+    except ValueError as e:
+        raise InvalidInput("value", str(e)) from e
+    got = decide.assert_attribute(store, p, row["id"], args["attribute"], value)
+    after = got["after"]
+    out = {
+        "outcome": "applied",
+        "system": row["identifier"],
+        "attribute": args["attribute"],
+        "basis": after["basis"],
+        "value": after["value"],
+        "since": after["since"],
+        "before": (
+            {"basis": got["before"].get("basis"), "by": got["before"].get("by")}
+            | _observed(value=got["before"].get("value"))
+            if got["before"]
+            else None
+        ),
+    }
+    if "tier_version" in after:
+        out["tier_version"] = after["tier_version"]
+    return out

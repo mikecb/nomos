@@ -324,6 +324,40 @@ def amend_system(store: Store, p: Principal, id_: int, **changes) -> None:
         )
 
 
+def assert_attribute(store: Store, p: Principal, id_: int, attribute: str, value) -> dict:
+    """The system's owner, or a Nomos owner, states one catalog attribute.
+    It replaces whatever was held, asserted or not. Returns what was held
+    before and what is held now."""
+    me = _owner_or_nomos_owner(store, p, id_, "assert_attribute")
+    state, _ = _system(store, id_)
+    if state != "confirmed":
+        raise ValueError(
+            f"system {id_} is {state}: only a confirmed system's attributes are stated"
+        )
+    systems.check_value(attribute, value)
+    before = (
+        store.conn.execute("SELECT attributes FROM system WHERE id = %s", (id_,)).fetchone()[0]
+        or {}
+    ).get(attribute)
+    with store.conn.transaction():
+        systems.amend(
+            store, id_, _key(store, me),
+            attributes={attribute: {"value": value, "basis": "asserted"}},
+        )  # fmt: skip
+        _record(
+            store,
+            "assert_attribute",
+            systems.identifier(store, id_) or f"system:{id_}",
+            me,
+            p.record(),
+            attribute=attribute,
+            value=value,
+            before=before,
+        )
+    after = store.conn.execute("SELECT attributes FROM system WHERE id = %s", (id_,)).fetchone()
+    return {"before": before, "after": after[0][attribute]}
+
+
 def retire_system(store: Store, p: Principal, id_: int) -> None:
     me = _owner_or_nomos_owner(store, p, id_, "retire_system")
     with store.conn.transaction():
