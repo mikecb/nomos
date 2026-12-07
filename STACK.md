@@ -4812,7 +4812,9 @@ uv run nomos eval --instructions try.md --grade        # other wording, graded
 Results go to `.nomos/evals/<time>/results.json`, and a summary is printed.
 The default backend is Claude Code under the machine's login, with no
 built-in tools. `--backend claude-api` drives the Messages API loop instead.
-Runs to date are recorded in `docs/agent-evals.md`.
+Runs to date are recorded in `docs/agent-evals.md`. The first pass, one run
+of each scenario, passed all seven, and the grader called all seven sound
+once its own rule on severity was corrected.
 
 **Tests** (`tests/test_evals.py`) call no model. A scripted agent plays each
 scenario's own right answer through the job's real tools, and must pass
