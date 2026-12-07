@@ -151,7 +151,7 @@ Runs at full design size are written up in STACK 13, with the raw results
 in `docs/loadtest/`. The slice from GitHub to findings is STACK 15, with
 what it leaves out; the reconciler is STACK 16, ownership and systems STACK 17,
 the feeds STACK 18, routing STACK 19,
-answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24, reads and tools STACK 25, control results STACK 26, severity STACK 27, Pallas's feeds STACK 28, access against acknowledgements STACK 29, OSCAL and OCSF exports STACK 30, IAM's account of use STACK 49, Google's STACK 50, last sign-in STACK 51, what-if STACK 52, Kubernetes STACK 53, the actuator STACK 54, UniFi STACK 69, a UniFi site's system STACK 70, the agent runtime STACK 77, agent evaluations STACK 78, the remediation and briefing agents STACK 79, proposals and the identity and interpretation agents STACK 80, service tokens for the feeds STACK 81, sources, leads and the discovery and coverage agents STACK 82, norms proposed and the norm agent STACK 83, norm actions, retirement and benchmark releases STACK 84, the tools that look closer (where a value came from, what changed, paths, evaluating a norm, a system, not the same) STACK 85, proposing a system and asserting its attributes STACK 86, documents, instances and mappings STACK 87, the automatic tier and owners' exclusions from it STACK 88, notifications and the digest STACK 89, pull requests against declarations STACK 90, the interpretation agent's systems and mappings STACK 91.
+answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24, reads and tools STACK 25, control results STACK 26, severity STACK 27, Pallas's feeds STACK 28, access against acknowledgements STACK 29, OSCAL and OCSF exports STACK 30, IAM's account of use STACK 49, Google's STACK 50, last sign-in STACK 51, what-if STACK 52, Kubernetes STACK 53, the actuator STACK 54, UniFi STACK 69, a UniFi site's system STACK 70, the agent runtime STACK 77, agent evaluations STACK 78, the remediation and briefing agents STACK 79, proposals and the identity and interpretation agents STACK 80, service tokens for the feeds STACK 81, sources, leads and the discovery and coverage agents STACK 82, norms proposed and the norm agent STACK 83, norm actions, retirement and benchmark releases STACK 84, the tools that look closer (where a value came from, what changed, paths, evaluating a norm, a system, not the same) STACK 85, proposing a system and asserting its attributes STACK 86, documents, instances and mappings STACK 87, the automatic tier and owners' exclusions from it STACK 88, notifications and the digest STACK 89, pull requests against declarations STACK 90, the interpretation agent's systems and mappings STACK 91, the scheduler STACK 92.
 
 Not yet: the other collectors, most of the tools; automatic remediation.
 
@@ -369,6 +369,48 @@ as a person in the inventory, such as the one in `me.json` above, at
 http://localhost:8480/. Without the secret, `nomos serve` serves everything
 but the web view and says why.
 
+Running on its own (STACK 92). Everything above is a command, and the
+scheduler runs them from a file: each source on its own cadence, and the
+cycle (reconcile, evaluate, route, notify, the agents, the actuator) when
+it is due or as soon as a source has been read:
+
+```toml
+[[source]]
+name = "github"
+every = "6h"
+run = ["collect", "github", "OWNER/REPOSITORY"]
+
+[[source]]
+name = "aws"
+every = "1d"
+run = ["collect", "aws", "--profile", "nomos-read"]
+timeout = "30m"
+
+[cycle]
+every = "15m"
+steps = [
+  ["reconcile"],
+  ["evaluate"],
+  ["route", "--channel", "github-issues", "--repo", "OWNER/REPOSITORY"],
+  ["notify", "--channel", "github-issues", "--repo", "OWNER/REPOSITORY"],
+  ["agents", "queue"],
+  ["agents", "run", "--backend", "claude-api", "--limit", "10"],
+  ["actuate", "--aws-profile", "nomos-write"],
+]
+```
+
+```bash
+uv run nomos schedule check schedule.toml    # what it would run
+uv run nomos schedule run schedule.toml      # keep running what is due
+uv run nomos schedule once schedule.toml     # or: what is due now, from cron or a timer
+uv run nomos schedule status
+```
+
+Each step runs as its own process with a timeout (an hour unless the task
+says otherwise), with the scheduler's environment, so a step that fails or
+hangs stops nothing else. Every run is kept. A step that fails three times
+in a row is a message to Nomos's owners. One scheduler runs at a time.
+
 ### Running with Docker
 
 `compose.yaml` runs PostgreSQL, the schema (`init-db`, on every start),
@@ -387,12 +429,11 @@ docker compose run --rm -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY \
   -e AWS_DEFAULT_REGION server collect aws    # a source's credential, for that run only
 ```
 
-The scheduler runs the commands in `NOMOS_SCHEDULE`, separated by `;`,
-every `NOMOS_SCHEDULE_INTERVAL` seconds (by default `reconcile; evaluate;
-route`, hourly). Put collectors first, for example
-`NOMOS_SCHEDULE="collect github ORG; reconcile; evaluate; route"`. A command
-that fails is logged and the rest still run. The actuator is not in the
-compose file; it is given its own write identity and run on its own.
+The scheduler runs `nomos schedule run` on the file `NOMOS_SCHEDULE_FILE`
+(by default `schedule.example.toml`, which reconciles, evaluates, routes
+and notifies hourly and reads no source). Add your sources to a copy, as
+above. The actuator is not in the example; it is given its own write
+identity, and added to the cycle once it has one.
 
 The load test, at one hundredth of full size:
 

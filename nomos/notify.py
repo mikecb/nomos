@@ -12,6 +12,8 @@ message, from what Nomos has already recorded:
       automatically
     an action stopped on an item    to the owner of the item
       by its reversals
+    a scheduled task failing        to each of Nomos's owners
+      several times in a row
 
 Each event is one message to each person, once. How it reaches them is
 theirs to choose (`notify_pref`): a channel, and whether each message goes
@@ -150,7 +152,26 @@ def gather(store: Store) -> int:
                 add(owner, "stopped", f"stop:{sid}", f"{action} stopped on {_label(store, item)}",
                     f"{action} will not be applied to {_label(store, item)} again until you "
                     f"lift stop {sid}: {why}.", at)  # fmt: skip
+        _failing(store, add)
     return made
+
+
+def _failing(store: Store, add) -> None:
+    """A scheduled task that keeps failing means Nomos has stopped reading,
+    judging or telling something: its owners hear of it (schedule.py)."""
+    from nomos import decide, schedule
+
+    owners = decide.holders(store)
+    for f in schedule.failing(store):
+        command = "nomos " + " ".join(f["argv"])
+        tail = f["output"].strip()[-1500:] or "(it printed nothing)"
+        body = (f"`{command}` ({f['task']}) has not worked the last {schedule.FAILING} times "
+                f"it ran; the last {f['outcome'].replace('_', ' ')} at {f['at']:%Y-%m-%d %H:%M} "
+                f"UTC. Until it works, what it does is not being done. The end of what it "
+                f"printed:\n\n{tail}")  # fmt: skip
+        for person in owners:
+            add(person, "schedule_failing", f"schedule:{f['since']}",
+                f"Nomos: {f['task']} is failing", body, f["at"])  # fmt: skip
 
 
 # -- what is waiting -----------------------------------------------------------------

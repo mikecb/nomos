@@ -1116,7 +1116,7 @@ Short of DESIGN 8.3, and known to be:
   assigned: which member answers for a team is not decided.
 - **The path shown names a system by its record** (`system:2`), not its
   name.
-- **Nothing runs it on a schedule.**
+- **Nothing runs it on a schedule.** Built in §92.
 
 ## 20. Answers, waivers and escalation, 2026-12-03
 
@@ -5671,7 +5671,7 @@ Short of the design, and known to be:
   for grouping (§77's triage) to reach routing.
 - **Answers still come back only through Nomos** (tools, web view, command
   line), not from the channel.
-- **Nothing runs it on a schedule**, as for routing.
+- **Nothing runs it on a schedule**, as for routing. Built in §92.
 
 ## 90. Fixing at the source: pull requests against declarations, 2026-12-07
 
@@ -5797,3 +5797,75 @@ Short of the design, and known to be:
 - Grouping by something other than a parent (one application's tag across
   accounts) is not given to the agent as a reason. It may still propose
   such a system from a thing it was given.
+
+## 92. Running on its own: the scheduler, 2026-12-07
+
+Until now everything Nomos does was a command someone ran: reading each
+source, reconciling, evaluating, routing, `notify`, the agents' jobs, the
+actuator. §19 and §89 each said nothing runs them on a schedule. Nomos that
+runs only while someone drives it does not watch anything.
+
+**The schedule** is a file (TOML), read by `nomos schedule`:
+
+- `[[source]]`: a name, a cadence (`every`, as `6h`), the command (`run`,
+  the words after `nomos`) and a `timeout` (an hour by default). Each
+  source has its own cadence, as each changes and costs differently.
+- `[cycle]`: a cadence and its `steps`, each a command, run in order. The
+  usual cycle is reconcile, evaluate, route, notify, queue and run the
+  agents' jobs, and actuate.
+
+The scheduler (`nomos/schedule.py`) runs each source whose cadence has
+passed since it last *started* (so a long read does not push the next one
+later), then the cycle if its cadence has passed or a source has been read
+since the cycle last ran. What is read is judged and told on the same
+tick.
+
+**Each step is its own process** (`python -m nomos.cli ...`), with the
+scheduler's environment and the task's timeout. A step that fails, hangs
+or cannot be started is recorded and the next step runs: no step depends
+on the last having worked. A failed reconcile still leaves the view it had,
+and evaluating it is no worse than not. Running a step as a process,
+not a call, means one that hangs is stopped at its timeout, and one that
+leaks memory or connections is gone when it ends. `serve`, `mcp-job` and
+`schedule` itself are refused as steps.
+
+**Every run is kept** (`schedule_run`): the task, the command, when it
+started and finished, how it ended (`ok`, `failed`, `timed_out`, or
+`abandoned` when the scheduler stopped while it ran) and the last 4,000
+characters it printed. `nomos schedule status` gives each task's last run,
+how many in a row did not end well, and when it is next due.
+
+**A task that keeps failing is told.** A command that fails three times in
+a row (`FAILING`) means Nomos has stopped reading, judging or telling
+something, and nothing else would say so. It is a message to each of
+Nomos's owners (`schedule_failing`, through notify.py, so by their own
+channel and cadence) with the end of what it printed. It is told once for
+each run of failures: one that works and then fails three times again is
+told again.
+
+**One at a time.** `run` and `once` take a database advisory lock, held
+while the scheduler's connection lasts; a second is refused. On starting,
+`run` marks what an earlier scheduler left `running` as `abandoned`.
+
+`nomos schedule once FILE` runs what is due and stops, for cron or a timer;
+`run` keeps going, looking every thirty seconds; `check` reads the file
+and says what it would run.
+
+The compose file's scheduler was a shell loop over `NOMOS_SCHEDULE`, one
+interval for everything, keeping nothing. It is now `nomos schedule run`
+on `NOMOS_SCHEDULE_FILE`, by default `schedule.example.toml`: the cycle
+hourly, and no source until one is added.
+
+Short of the design, and known to be:
+
+- **Steps run one after another.** A slow source holds up the others and
+  the cycle. Sources could be read side by side; the store takes
+  concurrent collections, but the scheduler does not yet.
+- **The cycle runs whole.** Evaluating after one source's read re-evaluates
+  what that source did not change; §14 item 6's incremental evaluation is
+  still open.
+- **No backoff.** A failing source is tried again at its cadence, not
+  later, however often it has failed.
+- **The scheduler itself is not watched.** If it stops, nothing says so.
+  `schedule status` shows the last run, and a process supervisor (systemd,
+  a container's restart policy) is expected to keep it running.

@@ -500,6 +500,20 @@ CREATE TABLE IF NOT EXISTS digest (
 );
 CREATE INDEX IF NOT EXISTS digest_person ON digest (person, at);
 
+-- The scheduler (STACK 92): every run of every task, and how it ended.
+CREATE TABLE IF NOT EXISTS schedule_run (
+    id        bigserial PRIMARY KEY,
+    task      text NOT NULL,
+    argv      jsonb NOT NULL,
+    started   timestamptz NOT NULL,
+    finished  timestamptz,
+    outcome   text NOT NULL
+              CHECK (outcome IN ('running', 'ok', 'failed', 'timed_out', 'abandoned')),
+    exit_code int,
+    output    text
+);
+CREATE INDEX IF NOT EXISTS schedule_run_task ON schedule_run (task, id);
+
 CREATE OR REPLACE FUNCTION route_log_append_only() RETURNS trigger AS $$
 BEGIN
     RAISE EXCEPTION 'route_log is append-only';
