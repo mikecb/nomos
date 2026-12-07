@@ -280,6 +280,14 @@ def _main(argv: list[str] | None = None) -> int:
     )
     ac.add_argument("--aws-file", help="instead, a file standing in for AWS, for trying it out")
     sub.add_parser("remediations", help="every remediation, its state and its change record")
+    sc = sub.add_parser("schedule", help="run Nomos on its own, from a schedule file")
+    sc.add_argument(
+        "action",
+        choices=["run", "once", "status", "check"],
+        help="run: keep running what is due; once: run what is due now and stop (for cron or "
+        "a timer); status: each task's last run; check: read the file and say what it runs",
+    )
+    sc.add_argument("file", nargs="?", help="the schedule (TOML); status may go without it")
     ex = sub.add_parser("export", help="control results as OSCAL, or findings as OCSF")
     ex.add_argument("format", choices=["oscal", "ocsf"])
     ex.add_argument("--as-of", help="a recorded time, ISO 8601")
@@ -1024,6 +1032,8 @@ def _main(argv: list[str] | None = None) -> int:
             why = last["detail"].get("why") or last["detail"].get("waiting") or ""
             print(f"#{rid} {r['state']:10} {r['action']} on {r['item_key']} "
                   f"({r['change_ref'] or 'no change record'}) {why}".rstrip())  # fmt: skip
+    elif args.cmd == "schedule":
+        return _schedule(store, args)
     elif args.cmd == "routing":
         for r in route.routing(store):
             print(
@@ -1104,6 +1114,36 @@ def _agents(store: Store, args) -> int:
             )
         for done in agents.run_queued(store, runner, args.limit):
             print(json.dumps(done))
+    return 0
+
+
+def _schedule(store: Store, args) -> int:
+    from nomos import schedule
+
+    if args.action != "status" and not args.file:
+        print(f"schedule {args.action} needs the schedule file", file=sys.stderr)
+        return 2
+    plan = schedule.load(args.file) if args.file else None
+    if args.action == "check":
+        for t in [*plan.sources, *([plan.cycle] if plan.cycle else [])]:
+            for argv in t.steps:
+                print(f"{t.name:20} every {t.every}  nomos {' '.join(argv)}")
+    elif args.action == "status":
+        for t in schedule.status(store, plan):
+            last = f"{t['last']:%Y-%m-%d %H:%M}" if t["last"] else "never run"
+            nxt = f", next {t['next']:%Y-%m-%d %H:%M}" if t["next"] else ""
+            failing = f", failed {t['failing']} in a row" if t["failing"] else ""
+            print(f"{t['task']:20} {last} {t['outcome'] or ''}{failing}{nxt}")
+    elif args.action == "once":
+        if not schedule.lock(store):
+            print("another scheduler is running on this database", file=sys.stderr)
+            return 1
+        ran = schedule.once(store, plan)
+        for r in ran:
+            print(f"{r['task']}: nomos {' '.join(r['argv'])}: {r['outcome']}")
+        return 1 if any(r["outcome"] != "ok" for r in ran) else 0
+    else:
+        schedule.forever(store, plan, report=lambda line: print(line, flush=True))
     return 0
 
 

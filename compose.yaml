@@ -1,7 +1,7 @@
 # Nomos as a compose app: PostgreSQL, the schema, the server (feeds, answers
 # and the tools over MCP) and a scheduler. Collecting, reconciling, evaluating
-# and routing are commands; the scheduler runs the ones in NOMOS_SCHEDULE on
-# an interval, and any can be run by hand:
+# and routing are commands; the scheduler runs them from a schedule file
+# (NOMOS_SCHEDULE_FILE), and any can be run by hand:
 #
 #   docker compose run --rm server collect aws
 #   docker compose run --rm server evaluate
@@ -77,28 +77,14 @@ services:
       - "${NOMOS_PORT:-8480}:8480"
     restart: unless-stopped
 
-  # Runs each command in NOMOS_SCHEDULE (separated by `;`) in turn, then waits
-  # NOMOS_SCHEDULE_INTERVAL seconds. A failing command is logged and the rest
-  # still run. Collectors go first, e.g.
-  #   NOMOS_SCHEDULE="collect github ORG; reconcile; evaluate; route"
+  # Runs the schedule (STACK 92): each source on its own cadence, then the
+  # cycle (reconcile, evaluate, route, notify, ...). The file is
+  # NOMOS_SCHEDULE_FILE, by default the example, which reads no source.
   scheduler:
     <<: *nomos
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - |
-        set -f
-        while :; do
-          echo "$$NOMOS_SCHEDULE" | tr ';' '\n' | while read -r cmd; do
-            [ -n "$$cmd" ] || continue
-            echo "$$(date -u +%FT%TZ) nomos $$cmd"
-            nomos $$cmd < /dev/null || echo "$$(date -u +%FT%TZ) failed: nomos $$cmd"
-          done
-          sleep "$$NOMOS_SCHEDULE_INTERVAL"
-        done
-    environment:
-      <<: *env
-      NOMOS_SCHEDULE: ${NOMOS_SCHEDULE:-reconcile; evaluate; route}
-      NOMOS_SCHEDULE_INTERVAL: ${NOMOS_SCHEDULE_INTERVAL:-3600}
+    command: ["schedule", "run", "/etc/nomos/schedule.toml"]
+    volumes:
+      - ${NOMOS_SCHEDULE_FILE:-./schedule.example.toml}:/etc/nomos/schedule.toml:ro
     restart: unless-stopped
 
 volumes:

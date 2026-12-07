@@ -1,0 +1,27 @@
+# What `nomos schedule` runs (STACK 92). Copy it, add your sources, and
+# point the scheduler at the copy (compose: NOMOS_SCHEDULE_FILE).
+#
+# A source is read when its cadence (`every`) has passed since it last
+# started. The cycle runs when its cadence has passed, or as soon as a
+# source has been read. Each command is the words after `nomos`, run as its
+# own process with a timeout (an hour unless one is given).
+
+# [[source]]
+# name = "github"
+# every = "6h"
+# run = ["collect", "github", "OWNER/REPOSITORY"]
+
+# [[source]]
+# name = "aws"
+# every = "1d"
+# run = ["collect", "aws"]
+# timeout = "30m"
+
+[cycle]
+every = "1h"
+steps = [
+  ["reconcile"],
+  ["evaluate"],
+  ["route"],
+  ["notify"],
+]
