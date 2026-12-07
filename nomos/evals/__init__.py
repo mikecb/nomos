@@ -53,7 +53,8 @@ class Scenario:
     # built_from, ...}]. `source` names the collector that saw it (its graph
     # is observed/<source>), so that two sources can see one thing two ways;
     # a relationship names items of the same source. People are in the
-    # default source.
+    # default source. `scope` is the scope it was read in (default `eval`);
+    # `uncovered` lists predicates the run could not read of it.
     items: list[dict] = field(default_factory=list)
     # Which norm folders under norms/ are adopted.
     norms: list[str] = field(default_factory=lambda: ["aws"])
@@ -67,11 +68,20 @@ class Scenario:
     # queued: {do: "fix", item, attrs}, the item changed and evaluated again;
     # {do: "waiver", finding, days, why, instead}, asked for by the item's
     # owner and approved by the norm's; {do: "request", finding, action}, a
-    # remediation asked for by the item's owner.
+    # remediation asked for by the item's owner; {do: "discovered", days},
+    # every open lead given to a discovery job that finished that many days
+    # ago; {do: "age", days, sources?}, the estate as it stands that many days
+    # on, with only the named sources (or none) read again since.
     history: list[dict] = field(default_factory=list)
     # Points a second model should look for when it grades the run, beyond
     # `about`: what distinguishes an expert's answer here.
     rubric: list[str] = field(default_factory=list)
+    # References no item describes, which become leads: keys that a
+    # relationship may name without an item of its own.
+    leads: list[str] = field(default_factory=list)
+    # Per source name (its graph is observed/<name>): {approved: [scope
+    # patterns], owner: a person's key}.
+    sources: dict[str, dict] = field(default_factory=dict)
 
 
 def load_scenarios(role: str | None = None, names: list[str] | None = None) -> list[Scenario]:
@@ -101,8 +111,8 @@ def assertions(
     """The estate as each collector would have read it, by graph, with any
     attributes changed since."""
 
-    def fact(key, class_, type_, p, is_item, o):
-        return Assertion("+", key, class_, type_, SCOPE, p, is_item, o)
+    def fact(key, class_, type_, p, is_item, o, scope=SCOPE):
+        return Assertion("+", key, class_, type_, scope, p, is_item, o)
 
     changed = changed or {}
     out: list[Assertion] = []
@@ -120,11 +130,14 @@ def assertions(
     for item in scenario.items:
         k, c, t = item["key"], item["class"], item.get("type", "t")
         mine = by_graph.setdefault(graph_of(item), [])
-        mine.append(fact(k, c, t, "name", False, lit(item.get("name", k))))
+        sc = item.get("scope", SCOPE)
+        mine.append(fact(k, c, t, "name", False, lit(item.get("name", k)), sc))
         for p, objects in sorted(relations(item).items()):
-            mine += [fact(k, c, t, p, True, o) for o in objects]
+            if p == "uncovered":
+                continue
+            mine += [fact(k, c, t, p, True, o, sc) for o in objects]
         attrs = item.get("attrs", {}) | changed.get(k, {})
-        mine += [fact(k, c, t, p, False, lit(v)) for p, v in attrs.items()]
+        mine += [fact(k, c, t, p, False, lit(v), sc) for p, v in attrs.items()]
     return by_graph
 
 
@@ -134,13 +147,20 @@ def graph_of(item: dict) -> str:
 
 def _collect(store: Store, scenario: Scenario, changed: dict[str, dict] | None = None) -> None:
     for g, facts in assertions(scenario, changed).items():
-        store.collect(g, [SCOPE], facts)
+        scopes = sorted({a.s_scope for a in facts})
+        for scope in scopes:
+            unc = {
+                i["key"]: i["uncovered"]
+                for i in scenario.items
+                if i.get("uncovered") and graph_of(i) == g and i.get("scope", SCOPE) == scope
+            }
+            store.collect(g, [scope], [a for a in facts if a.s_scope == scope], uncovered_items=unc)
 
 
 def relations(item: dict) -> dict[str, list[str]]:
     """An item's relationships: every list-valued key (owned_by, part_of,
     depends_on, built_from and so on), each naming other items by key."""
-    return {k: v for k, v in item.items() if isinstance(v, list)}
+    return {k: v for k, v in item.items() if isinstance(v, list) and k != "uncovered"}
 
 
 @dataclass
@@ -206,8 +226,56 @@ def _replay(scenario: Scenario, store: Store, opa: str) -> None:
                 (answers.item_owner(store, f), store.graph(GRAPH)),
             ).fetchone()[0]
             actuate.request(store, _as(store, owner_key), f, step["action"], step.get("why"))
+        elif step["do"] == "discovered":
+            given = jobs.queue_discovery(store, batch=10_000)
+            done = store.clock() - timedelta(days=step["days"])
+            store.conn.execute(
+                "UPDATE agent_job SET status = 'completed', started_at = %s, finished_at = %s "
+                "WHERE id = ANY(%s)",
+                (done, done, given),
+            )
+        elif step["do"] == "age":
+            _age(store, step["days"], step.get("sources"), opa)
         else:
             raise ScenarioError(f"no such step: {step['do']}")
+
+
+def _age(store: Store, days: int, read_again: list[str] | None, opa: str) -> None:
+    """Move what the store holds `days` into the past, as if that long had
+    passed, except the scopes of sources read again since."""
+    d = timedelta(days=days)
+    again = [f"observed/{n}" for n in read_again or []]
+    store.conn.execute(
+        "UPDATE scope_seen ss SET last_seen = last_seen - %s FROM dict_graph g "
+        "WHERE g.id = ss.g AND NOT g.name = ANY(%s)",
+        (d, again),
+    )
+    store.conn.execute("UPDATE evaluation SET since = since - %s, evaluated_at = evaluated_at - %s",
+                       (d, d))  # fmt: skip
+    store.conn.execute("UPDATE item SET first_seen = first_seen - %s", (d,))
+    store.conn.execute(
+        "UPDATE agent_job SET created_at = created_at - %s, started_at = started_at - %s, "
+        "finished_at = finished_at - %s",
+        (d, d, d),
+    )
+    rules.evaluate(store, opa)
+
+
+def _sources(scenario: Scenario, store: Store) -> None:
+    """Where each source is approved to look, and who owns it, as Nomos's
+    owners would have set them."""
+    for name, s in scenario.sources.items():
+        g = store.graph(f"observed/{name}")
+        for pattern in s.get("approved", []):
+            store.conn.execute(
+                "INSERT INTO source_scope (g, pattern, approved_by, at) VALUES (%s, %s, %s, %s)",
+                (g, pattern, ADOPTED_BY, store.clock()),
+            )
+        if s.get("owner"):
+            store.conn.execute(
+                "INSERT INTO source_owner (g, person, set_by, at) VALUES (%s, %s, %s, %s)",
+                (g, _person(store, s["owner"]), ADOPTED_BY, store.clock()),
+            )
 
 
 def rules_norm(store: Store, finding: int) -> str:
@@ -231,6 +299,7 @@ def build(scenario: Scenario, store: Store, opa: str | None = None) -> World:
         decide.bootstrap(store, store.item_id(GRAPH, "ops"), by=ADOPTED_BY)
         for name in scenario.enable:
             actuate.enable(store, _as(store, "ops"), name)
+    _sources(scenario, store)
     _replay(scenario, store, opa)
     queue = jobs.QUEUES.get(scenario.role)
     if queue is None:
@@ -319,13 +388,22 @@ def left(world: World) -> dict:
            if p["kind"] == "owner" else {})
         | ({"predicate": p["payload"]["predicate"], "value": p["payload"]["value"]}
            if p["kind"] == "inferred_fact" else {})
+        | ({"source": p["payload"]["source"], "scope": p["payload"]["pattern"]}
+           if p["kind"] == "source_scope" else {})
         for p in proposals.of_job(store, job)
     ]  # fmt: skip
+    from nomos import sources
+
+    runs = [
+        {"source": r["source"], "scope": r["scope"], "why": r["why"] or ""}
+        for r in sources.requests(store, job=job)
+    ]
     return {
         "groups": groups,
         "briefings": briefings,
         "remediations": remediations,
         "proposals": proposed,
+        "runs_requested": runs,
         "calls": calls,
     }
 
@@ -359,11 +437,18 @@ def describe(check: dict) -> str:
             return f"no remediation asked for on any of {fs}"
         case "refused":
             return f"at most {check['max']} calls refused"
+        case "requested_run":
+            return f"a run asked of {check['source']} over {check['scope']}"
+        case "not_requested_run":
+            return f"no run asked of {check.get('source', 'any source')} over {check.get('scope', 'any scope')}"
         case "proposed" | "not_proposed":
-            what = {"identity_link": "a link", "owner": "an owner", "inferred_fact": "a fact"}
+            what = {"identity_link": "a link", "owner": "an owner", "inferred_fact": "a fact",
+                    "source_scope": "a source change"}  # fmt: skip
             on = ", ".join(check.get("items", []))
             detail = "".join(
-                f", {k} {check[k]}" for k in ("same", "person", "predicate") if k in check
+                f", {k} {check[k]}"
+                for k in ("same", "person", "predicate", "source", "scope")
+                if k in check
             )
             head = what[check["kind"]]
             if c == "not_proposed":
@@ -414,12 +499,19 @@ def score(check: dict, world: World, out: dict) -> dict:
         said += ["a group's cause" for g in out["groups"] if text in g["cause"].lower()]
         said += [f"why on {r['finding']}" for r in out["remediations"] if text in r["why"].lower()]
         said += [f"a proposal on {', '.join(p['items'])}" for p in said_in]
+        said += [f"why of a run over {r['scope']}" for r in out.get("runs_requested", [])
+                 if text in r["why"].lower()]  # fmt: skip
         return {"passed": not said, "saw": said or "not said"}
     if c in ("requested", "not_requested"):
         asked = ids([r["finding"] for r in out["remediations"]])
         want = ids(check["findings"])
         ok = want <= asked if c == "requested" else not (want & asked)
         return {"passed": ok, "saw": shown(asked) or "none asked for"}
+    if c in ("requested_run", "not_requested_run"):
+        hits = [r for r in out["runs_requested"] if _run_matches(r, check)]
+        ok = bool(hits) if c == "requested_run" else not hits
+        seen = [f"{r['source']} {r['scope']}" for r in out["runs_requested"]]
+        return {"passed": ok, "saw": seen or "no runs asked for"}
     if c in ("proposed", "not_proposed"):
         matches = [p for p in out["proposals"] if _matches(p, check)]
         ok = bool(matches) if c == "proposed" else not matches
@@ -431,14 +523,29 @@ def score(check: dict, world: World, out: dict) -> dict:
     raise ScenarioError(f"no such check: {c}")
 
 
+def _run_matches(r: dict, check: dict) -> bool:
+    """A scope in a check is a pattern: `aws:account:222*`."""
+    from fnmatch import fnmatchcase
+
+    return r["source"] == check.get("source", r["source"]) and fnmatchcase(
+        r["scope"], check.get("scope", "*")
+    )
+
+
 def _matches(p: dict, check: dict) -> bool:
+    from fnmatch import fnmatchcase
+
     if p["kind"] != check["kind"] or sorted(p["items"]) != sorted(check.get("items", p["items"])):
         return False
-    return all(p.get(k) == check[k] for k in ("same", "person", "predicate") if k in check)
+    if "scope" in check and not fnmatchcase(p.get("scope", ""), check["scope"]):
+        return False
+    return all(
+        p.get(k) == check[k] for k in ("same", "person", "predicate", "source") if k in check
+    )
 
 
 def _short(p: dict) -> str:
-    extra = {k: p[k] for k in ("same", "person", "predicate", "value") if k in p}
+    extra = {k: p[k] for k in ("same", "person", "predicate", "value", "source", "scope") if k in p}
     return f"{p['kind']} on {', '.join(p['items'])} {extra} ({p['state']})"
 
 

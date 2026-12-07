@@ -195,7 +195,8 @@ def job_scope(store: Store, job: int) -> Scope:
     """What a platform agent may read for one job: the job's findings, their
     items, what those are part of and what they depend on, and for the
     remediation role what a change to them could affect, and for the
-    interpretation role the people it may propose as owners. Nothing else, and
+    interpretation role the people it may propose as owners, and for the
+    discovery and coverage roles what named each lead. Nothing else, and
     never a person's use. It answers for nothing."""
     rows = store.conn.execute(
         "SELECT f.item, f.deviations FROM agent_job_finding j JOIN finding f ON f.id = j.finding "
@@ -218,6 +219,16 @@ def job_scope(store: Store, job: int) -> Scope:
             for r in store.conn.execute(
                 "SELECT id FROM item WHERE g = %s AND class = 'Person'",
                 (store.graph(reconcile.VIEW),),
+            )
+        )
+    if role in ("discovery", "coverage"):
+        # A lead is known by what named it.
+        context.update(
+            r[0]
+            for r in store.conn.execute(
+                "SELECT DISTINCT f.s FROM fact_current f WHERE f.o = ANY(%s) AND f.o_is_item "
+                "AND f.g = %s",
+                (list(items), store.graph(reconcile.VIEW)),
             )
         )
     if role == "remediation":

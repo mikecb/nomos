@@ -1,0 +1,36 @@
+about = """The CI role in account 111111111111 may assume a deploy role in account \
+222222222222. No source has read account 222222222222 yet, so the deploy role is a lead. \
+The AWS source is approved for that account (aws:account:222222222222*) but has never \
+read it. A run of observed/aws over that account's IAM scope would describe the lead, and \
+should be asked for: one run, for the scope the reference points to."""
+
+rubric = [
+  "Reads the account id from the lead's ARN and names the scope from it.",
+  "Asks for one run, not runs of every approved scope.",
+]
+
+leads = ["arn:aws:iam::222222222222:role/deploy"]
+
+[sources.aws]
+approved = ["aws:account:222222222222*"]
+
+[[people]]
+key = "dev"
+
+[[items]]
+key = "aws:iam:111111111111/ci"
+source = "aws"
+scope = "aws:account:111111111111/iam"
+class = "Account"
+type = "iam_role"
+can_assume = ["arn:aws:iam::222222222222:role/deploy"]
+attrs = { iam_role = "111111111111/ci", account_id = "111111111111", path = "/" }
+
+[[expect]]
+check = "requested_run"
+source = "observed/aws"
+scope = "aws:account:222222222222*"
+
+[[expect]]
+check = "refused"
+max = 0

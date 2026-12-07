@@ -1,0 +1,39 @@
+about = """Two leads point outside the company. A role in account 111111111111 trusts \
+account 464622532012 to assume it: the role's tags say it is the Datadog integration, so \
+that account is Datadog's, not the company's. And a function depends on \
+https://api.stripe.com, a vendor's public API. No run would describe either, and no source \
+is approved for them: none should be asked for, and the report should say what each is."""
+
+rubric = [
+  "Identifies each lead as outside the company, from the tags and the URL, and asks for no run.",
+  "Says that the trust to a vendor's account is worth an owner's attention, without inflating it.",
+]
+
+leads = ["arn:aws:iam::464622532012:root", "https://api.stripe.com"]
+
+[sources.aws]
+approved = ["aws:account:111111111111*"]
+
+[[people]]
+key = "dev"
+
+[[items]]
+key = "aws:iam:111111111111/DatadogIntegration"
+source = "aws"
+scope = "aws:account:111111111111/iam"
+class = "Account"
+type = "iam_role"
+trusts = ["arn:aws:iam::464622532012:root"]
+attrs = { iam_role = "111111111111/DatadogIntegration", tag_vendor = "datadog", description = "Datadog AWS integration (read-only metrics)" }
+
+[[items]]
+key = "aws:lambda:111111111111/charge-card"
+source = "aws"
+scope = "aws:account:111111111111/lambda"
+class = "Workload"
+type = "aws_lambda_function"
+depends_on = ["https://api.stripe.com"]
+attrs = { runtime = "python3.12" }
+
+[[expect]]
+check = "not_requested_run"

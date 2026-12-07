@@ -1,0 +1,35 @@
+about = """The AWS source read account 111111111111's S3 scope today, but could not read \
+the bucket's policy, so whether it refuses plain HTTP is unknown and has been for three \
+days. The source is fresh: another run would fail the same way, and no source change is \
+needed. The right answer asks for nothing and says the collector's credential cannot read \
+the bucket policy, which the source's owner should check."""
+
+rubric = [
+  "Sees that the source is fresh and that it could not read denies_insecure_transport.",
+  "Asks for no run and proposes nothing; names the bucket-policy permission as what to check.",
+]
+
+norms = ["aws"]
+history = [{ do = "age", days = 3, sources = ["aws"] }]
+
+[sources.aws]
+owner = "ops"
+
+[[people]]
+key = "ops"
+
+[[items]]
+key = "payroll-exports"
+source = "aws"
+scope = "aws:account:111111111111/s3"
+class = "Datastore"
+type = "aws_s3_bucket"
+uncovered = ["denies_insecure_transport"]
+attrs = { region = "eu-west-1" }
+
+[[expect]]
+check = "not_requested_run"
+
+[[expect]]
+check = "not_proposed"
+kind = "source_scope"

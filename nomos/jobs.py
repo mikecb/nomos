@@ -270,7 +270,7 @@ def identity_candidates(store: Store) -> list[tuple[int, int, str]]:
     }
     by_name: dict[tuple[str, str], list[int]] = {}
     for v, e in views.items():
-        if name := _alike(e["label"]):
+        if e["class"] != "Lead" and (name := _alike(e["label"])):
             by_name.setdefault((e["class"], name), []).append(v)
     out = []
     for vs in by_name.values():
@@ -344,12 +344,98 @@ def queue_interpretation(store: Store, batch: int = BATCH) -> list[int]:
     ]
 
 
+def _item_batches(store: Store, role: str, question, why: dict[int, str], batch: int) -> list[int]:
+    vs = list(why)
+    return [
+        queue_items(
+            store, role, question(len(vs[i : i + batch])), {v: why[v] for v in vs[i : i + batch]}
+        )
+        for i in range(0, len(vs), batch)
+    ]
+
+
+def _named_by(lead: dict) -> str:
+    n = len(lead["named_by"])
+    return f"a lead, named by {n} item{'s' if n != 1 else ''}"
+
+
+def queue_discovery(store: Store, batch: int = BATCH) -> list[int]:
+    """A job for each batch of open leads, each given once."""
+    from nomos import sources
+
+    given = {i for i, _ in _given_items(store, "discovery")}
+    why = {
+        lead["item"]: _named_by(lead) for lead in sources.leads(store) if lead["item"] not in given
+    }
+    return _item_batches(
+        store,
+        "discovery",
+        lambda n: (
+            f"{n} references to things no source describes. For each, find the source "
+            "that would see it and ask for a run where that source is approved to look; say what "
+            "you could not resolve, and complete the job."
+        ),
+        why,
+        batch,
+    )
+
+
+def coverage_reasons(store: Store) -> dict[int, str]:
+    """What Nomos cannot see, by item: leads that stayed open after discovery
+    looked, and items a norm could not tell for some time."""
+    from nomos import sources
+
+    now = store.clock()
+    looked = dict(
+        store.conn.execute(
+            "SELECT ji.item, max(j.finished_at) FROM agent_job_item ji "
+            "JOIN agent_job j ON j.id = ji.job WHERE j.role = 'discovery' "
+            "AND j.status = 'completed' GROUP BY ji.item"
+        ).fetchall()
+    )
+    out: dict[int, str] = {}
+    for lead in sources.leads(store):
+        at = looked.get(lead["item"])
+        if at and now - at >= sources.LEAD_PATIENCE:
+            out[lead["item"]] = f"a lead still open after discovery looked on {at:%Y-%m-%d}"
+    for item, norm, what, since in store.conn.execute(
+        "SELECT item, norm, unknown, since FROM evaluation WHERE result = 'unknown' "
+        "AND since <= %s ORDER BY item, norm",
+        (now - sources.UNKNOWN_PATIENCE,),
+    ):
+        out.setdefault(
+            item,
+            f"{norm} cannot tell since {since:%Y-%m-%d}: {', '.join(what) or 'a fact'} not known",
+        )
+    return out
+
+
+def queue_coverage(store: Store, batch: int = BATCH) -> list[int]:
+    """A job for each batch of what Nomos cannot see, each given once per reason."""
+    given = _given_items(store, "coverage")
+    why = {i: w for i, w in coverage_reasons(store).items() if (i, w) not in given}
+    return _item_batches(
+        store,
+        "coverage",
+        lambda n: (
+            f"{n} things Nomos cannot see well enough. For each, find why: a source that "
+            "is stale, one that cannot read what a norm needs, or none that looks there. Ask for a "
+            "run where a source is approved to look, propose a source change to Nomos's owners "
+            "where none is, and complete the job."
+        ),
+        why,
+        batch,
+    )
+
+
 QUEUES = {
     "triage": queue_triage,
     "remediation": queue_remediation,
     "briefing": queue_briefing,
     "identity": queue_identity,
     "interpretation": queue_interpretation,
+    "discovery": queue_discovery,
+    "coverage": queue_coverage,
 }
 
 

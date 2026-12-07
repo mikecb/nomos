@@ -36,7 +36,7 @@ INFERRED = "inferred/agents"
 ASSERTED = "asserted/ownership"
 INFERRED_RANK = 2_000_000_000  # below every collected source
 ASSERTED_RANK = 0  # above every collected source
-KINDS = ("identity_link", "inferred_fact", "owner")
+KINDS = ("identity_link", "inferred_fact", "owner", "source_scope")
 
 
 class ProposalError(ValueError):
@@ -228,6 +228,47 @@ def owner(
                    None)  # fmt: skip
 
 
+def _narrow(pattern: str) -> bool:
+    """One scope, or one scope and its sub-scopes: a single `*`, at the end,
+    after a complete name."""
+    head, star, tail = pattern.partition("*")
+    if not head or tail or "?" in pattern or "[" in pattern:
+        return False
+    return not star or head[-1].isalnum() or head.endswith("/")
+
+
+def source_scope(
+    store: Store,
+    p: Principal,
+    source: str,
+    pattern: str,
+    evidence: str,
+    rationale: str | None = None,
+) -> int:
+    """That a source should look at a scope it is not approved for. A
+    proposal to Nomos's owners, who approve where a source looks."""
+    from nomos import sources
+
+    if not evidence:
+        raise ProposalError("a source change says what shows it is needed")
+    if not _narrow(pattern):
+        raise ProposalError(
+            "name one scope, or one scope and what is under it (`aws:account:123456789012*`); "
+            "a pattern over many scopes is Nomos's owners' to write"
+        )
+    sources.require_source(store, p, source)
+    if sources.approved(store, source, pattern):
+        raise ProposalError(f"{source} is approved to read {pattern} already; ask for a run")
+    if store.conn.execute(
+        "SELECT 1 FROM proposal WHERE kind = 'source_scope' AND state = 'open' "
+        "AND payload->>'source' = %s AND payload->>'pattern' = %s",
+        (source, pattern),
+    ).fetchone():
+        raise ProposalError("this source change is already proposed")
+    return _create(store, "source_scope", p, None, [], {"source": source, "pattern": pattern},
+                   evidence, rationale, None)  # fmt: skip
+
+
 # -- applying them ------------------------------------------------------------------------
 
 
@@ -320,6 +361,11 @@ def decide_on(store: Store, p: Principal, pid: int, accept: bool, note: str | No
                 (view,) = prop["subject"]
                 _write_fact(store, pid, view, prop["payload"]["predicate"],
                             prop["payload"]["value"])  # fmt: skip
+            elif prop["kind"] == "source_scope":
+                from nomos import sources
+
+                sources.approve(store, p, prop["payload"]["source"], prop["payload"]["pattern"],
+                                via=ident(pid))  # fmt: skip
             elif prop["kind"] == "owner":
                 (view,) = prop["subject"]
                 if _owner(store, view) is not None:

@@ -66,6 +66,7 @@ from nomos import (
     reconcile,
     route,
     severity,
+    sources,
     systems,
 )
 from nomos.authority import NotFound, Scope
@@ -1373,6 +1374,8 @@ def suspend_actions(store: Store, p: auth.Principal, s: Scope, args: dict) -> di
 
 ERRORS = {
     NotFound: "not_found",
+    sources.UnknownSource: "not_found",
+    sources.OutsideScope: "outside_scope",
     InvalidInput: "invalid_input",
     auth.Forbidden: "not_permitted_for_tier",
     answers.NotAllowed: "not_permitted_for_tier",
@@ -1971,3 +1974,176 @@ def call(store: Store, p: auth.Principal, name: str, args: dict | None) -> dict:
                 Jsonb(result) if t.records and outcome == "ok" else None,
             ),
         )
+
+
+# -- sources, coverage and leads (STACK 82) ------------------------------------------------
+
+
+def _hours(d: timedelta | None) -> float | None:
+    return round(d.total_seconds() / 3600, 1) if d is not None else None
+
+
+def _person_out(store: Store, person: int | None) -> dict | None:
+    return _summaries(store, [person])[person] if person else None
+
+
+def _source_out(store: Store, d: dict) -> dict:
+    last = d["last_complete_run"]
+    return {
+        "source": d["source"],
+        "owner": _person_out(store, d["owner"]),
+        "rank": d["rank"],
+        "approved_patterns": d["approved"],
+        "scopes": [
+            {"scope": sc, "last_seen": _t(v["last_seen"]), "stale": v["stale"],
+             "could_not_read": v["uncovered"]}
+            for sc, v in d["scopes"].items()
+        ],
+        "last_complete_run": {"run": last[0], "finished_at": _t(last[1])} if last else None,
+        "lag_hours": _hours(d["lag"]),
+        "open_requests": [_req_out(r) for r in d["requests"] if r["state"] == "requested"],
+    }  # fmt: skip
+
+
+def _req_out(r: dict) -> dict:
+    return {
+        "request": r["id"],
+        "source": r["source"],
+        "scope": r["scope"],
+        "state": r["state"],
+        "at": _t(r["at"]),
+        "requested_by": r["requested_by"],
+        "job": jobs.ident(r["job"]) if r["job"] else None,
+    } | _observed(why=r["why"])
+
+
+@tool(
+    "list_sources",
+    "Read",
+    "Each source the caller may see: where it is approved to look, each scope it has read "
+    "and when, what it could not read, its last complete run, its lag, its owner, and runs "
+    "asked of it. Nomos's owners and audit see every source; a source's owner their own.",
+)
+def list_sources(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    return {
+        "sources": [
+            _source_out(store, sources.describe(store, n))
+            for n in sources.names(store)
+            if sources.may_see(store, p, n)
+        ]
+    }
+
+
+@tool(
+    "get_coverage",
+    "Read",
+    "For an item: which sources describe it, how freshly, what they could not read of it, "
+    "and which norms cannot tell for want of a fact. For a source: its scopes, as "
+    "list_sources gives them.",
+    item={"type": "string", "description": "an itm_ identifier"},
+    source={"type": "string", "description": "a source, e.g. observed/aws"},
+)
+def get_coverage(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    if bool(args.get("item")) == bool(args.get("source")):
+        raise InvalidInput("item", "name an item or a source")
+    if args.get("source"):
+        src = sources.require_source(store, p, args["source"])
+        return _source_out(store, sources.describe(store, src))
+    view = authority.item(store, s, args["item"])
+    c = sources.coverage_of(store, view)
+    return {
+        "item": _summaries(store, [view])[view],
+        "sources": [
+            {"source": x["source"], "scope": x["scope"], "last_seen": _t(x["last_seen"]),
+             "stale": x["stale"], "could_not_read": x["could_not_read"]}
+            for x in c["sources"]
+        ],
+        "unknown": [
+            {"norm": u["norm"], "not_known": u["not_known"], "since": _t(u["since"])}
+            for u in c["unknown"]
+        ],
+    }  # fmt: skip
+
+
+@tool(
+    "list_leads",
+    "Read",
+    "References to things no source describes yet: the reference as it was written, what "
+    "named it and how, and since when. A lead is resolved when a source describes it.",
+)
+def list_leads(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    out = []
+    for lead in sources.leads(store):
+        namers = [n for n in lead["named_by"] if s.sees(n["item"])]
+        if p.job is not None:
+            if lead["item"] not in s.job_items:
+                continue
+        elif not (s.everything or namers):
+            continue
+        who = _summaries(store, {n["item"] for n in namers})
+        out.append(
+            {
+                "lead": _summaries(store, [lead["item"]])[lead["item"]]["id"],
+                "since": _t(lead["since"]),
+                "named_by": [who[n["item"]] | {"as": n["as"]} for n in namers],
+            }
+            # The reference is what the estate wrote.
+            | _observed(reference=lead["ref"])
+        )
+    return {"leads": out[:PAGE], "more": max(0, len(out) - PAGE)}
+
+
+@tool(
+    "get_run",
+    "Read",
+    "One collector run: its source, scopes, when it ran, whether it completed, and what it "
+    "could not read.",
+    required=("run",),
+    run={"type": "string", "description": "a run_ identifier"},
+)
+def get_run(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    try:
+        r = sources.run(store, sources.run_number(args["run"]))
+    except ValueError as e:
+        raise NotFound(f"no run {args['run']}") from e
+    sources.require_source(store, p, r["source"])
+    return r | {k: _t(r[k]) for k in ("observed_at", "started_at", "finished_at")}
+
+
+@tool(
+    "request_run",
+    "Write",
+    "Ask for a collector run of a source over a scope. Recorded if the source is approved to "
+    "look there (a scope it has read, or one a pattern approves); otherwise outside_scope. "
+    "Agents do not collect: this is how they look. Done once a complete run covers the scope.",
+    required=("source", "scope"),
+    source={"type": "string", "description": "e.g. observed/aws"},
+    scope={"type": "string", "description": "the scope to read, as the source names it"},
+)
+def request_run(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    sources.require_source(store, p, args["source"])  # who may not see it, may not ask
+    r = sources.request_run(store, p, args["source"], args["scope"], args.get("rationale"))
+    return {"outcome": "already_requested" if r.get("already") else "requested"} | _req_out(r)
+
+
+@tool(
+    "propose_source_change",
+    "Write",
+    "Propose that a source be approved to look at a scope it may not read now, with the "
+    "evidence that something there is unseen. A proposal to Nomos's owners. Adding a source, "
+    "or setting up a tool that would see it, is theirs to draft.",
+    required=("source", "scope", "evidence"),
+    source={"type": "string", "description": "e.g. observed/aws"},
+    scope={"type": "string", "description": "the scope, or a narrow pattern of them"},
+    evidence={"type": "string", "description": "what shows it is needed: leads, unknowns"},
+)
+def propose_source_change(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    from nomos import proposals
+
+    try:
+        pid = proposals.source_scope(
+            store, p, args["source"], args["scope"], args["evidence"], args.get("rationale")
+        )
+    except proposals.ProposalError as e:
+        raise InvalidInput("scope", str(e)) from e
+    return {"outcome": "proposed"} | _prp_out(store, s, proposals.get(store, pid))
