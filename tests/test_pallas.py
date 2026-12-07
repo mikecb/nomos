@@ -220,3 +220,31 @@ def test_access_is_checked_against_what_holders_accepted(store, tmp_path, issuer
     rules.evaluate(store, opa)
     assert controls.results(store)[(shop, "CC-ACC")]["result"] == "conforms"
     assert not [f for f in rules.findings(store) if f["norm"] == ACCESS]
+
+
+def test_pallas_is_read_with_a_client_token_or_else_the_static_one(monkeypatch):
+    from nomos import auth
+    from nomos.collect import http
+
+    sent = []
+
+    def urlopen(url, headers, timeout=60):
+        sent.append(headers["Authorization"])
+        return 200, {}, b'{"type": "header"}\n'
+
+    monkeypatch.setattr(http, "urlopen", urlopen)
+    tokens = iter(["one", "two"])
+    fetch = pallas.url_fetch("https://pallas.example.org", lambda: next(tokens))
+    fetch("acknowledgements")
+    fetch("criticality-tiers")
+    assert sent == ["Bearer one", "Bearer two"]  # asked for each request; kept by its giver
+
+    monkeypatch.setenv("NOMOS_PALLAS_TOKEN", "static")
+    monkeypatch.delenv("NOMOS_PALLAS_CLIENT_ID", raising=False)
+    assert pallas.token_from_env() == "static"
+    monkeypatch.setenv("NOMOS_PALLAS_CLIENT_ID", "reader")
+    monkeypatch.setenv("NOMOS_PALLAS_CLIENT_SECRET", "s3cret")
+    monkeypatch.setenv("NOMOS_ISSUER", "https://idp.example")
+    got = pallas.token_from_env()
+    assert callable(got) and isinstance(got.__self__, auth.ClientCredentials)
+    assert got.__self__.client_id == "reader"

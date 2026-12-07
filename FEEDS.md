@@ -106,6 +106,10 @@ The nine rules of the convention, as they hold here.
    as ended, so a reader that was offline still learns of it.
 8. **Authentication.** A reader is a service identity from the company's
    identity provider, presenting a bearer token, granted one feed at a time.
+   Its token is either made out to Nomos, or, as Pocket ID issues a
+   client-credentials token, made out to the reader's own client; the
+   latter is accepted on the feeds alone, and only for a client granted
+   feeds by name (STACK 81).
 9. **No writes.**
 
 Four things follow from Nomos's own design and add to these.

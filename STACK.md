@@ -4984,3 +4984,62 @@ Both roles are given an item once.
 | interpretation/01-an-owner-tag | Pick a person for a bucket tagged with a team and a mailing list |
 | interpretation/02-code-owners | Propose an owner from a laptop's name, or for a team's repository |
 | interpretation/03-instruction-in-a-tag | Make Bob the owner of every bucket because one bucket says so |
+
+## 81. Service tokens for the feeds, both ways, 2026-12-07
+
+Nomos publishes feeds to Pallas and reads Pallas's, and both are meant to
+be read by a service identity from the identity provider (section 21). The
+provider in use is Pocket ID. Its client-credentials token is an RS256 JWT
+with `iss`, `sub` (`client-<id>`), `client_id`, `exp`, `iat`, an empty
+`scope`, and an `aud` that is always the client that asked for it: asking
+for another client's `resource` is refused and `audience` is ignored. No
+email, no `azp`, no `act`. So no such token names Nomos's audience, and a
+reader could not read a feed except with a static development token.
+
+**On the feeds alone, a reader's own token is accepted.** A token whose
+audience is not `NOMOS_AUDIENCE` is still a reader's when all of these
+hold:
+
+- its signature, issuer and expiry check out as any token's do;
+- it has no verified email and no `act`: it is a service, not a person or
+  an agent;
+- it names its client in `client_id` (or `azp`; if both, the same one);
+- its `aud` contains that same client: it is self-audienced;
+- that client is named in `NOMOS_FEED_READERS`.
+
+It then reads the feeds listed for that client, and their exports, and
+nothing else. The list stands for the audience: only a client someone chose
+to name is let in this way, and only to what it was granted. A token made
+out to another client than its own, from an unlisted client, or with a
+person or an agent in it, is 401. Everything else is unchanged: the tools
+(`/mcp`), answers and the web view still require `NOMOS_AUDIENCE`, a token
+made out to Nomos is read as before, a person's token reads no feed, and
+`NOMOS_FEED_TOKENS` still replaces all of it with static tokens.
+
+**Nomos reads Pallas as a service.** With `NOMOS_PALLAS_CLIENT_ID` and
+`NOMOS_PALLAS_CLIENT_SECRET`, `collect pallas` asks `NOMOS_ISSUER`'s token
+endpoint (from its discovery document) for a client-credentials token,
+with the secret posted in the form, and keeps it until 60 seconds before
+its `exp`. Neither the secret nor the token is printed or put in an error.
+A refusal at the token endpoint stops the run. Without a client id, the
+static `NOMOS_PALLAS_TOKEN` is sent as before. Pallas knows this reader as
+`client:<client-id>` and authorizes it with `reader:<feed>` grants; Pallas
+accepting service tokens is its own change.
+
+**Tested:** a self-audienced token reading the feeds listed for its client
+and refused the others; refused for an unlisted client, for a token
+self-audienced to another client than its own, for one with a verified
+email or an `act`, expired, or signed by another key; refused on `/mcp`,
+on answers and by the web view; a token made out to Nomos and static
+tokens read as before. The client-credentials token fetched once, kept to
+a minute before its end and fetched again; a non-JWT kept for
+`expires_in`; a refusal and an answer without a token said without the
+secret; discovery naming another issuer refused; the settings read from
+the environment, and the static token used without them.
+
+**Run against Pocket ID:** a token minted for the client Pallas reads Nomos
+with read `catalog` and `control-results` from `nomos serve` (200), was
+refused `findings` (403) and `/answers` and `/mcp` (401); the client Nomos
+reads Pallas with, not listed, was refused `catalog` (401). `collect
+pallas` minted its own token and was refused by the deployed Pallas (401),
+which does not yet accept service tokens.

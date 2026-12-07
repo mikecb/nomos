@@ -26,8 +26,14 @@ x-nomos: &nomos
     NOMOS_WEB_CLIENT_SECRET: ${NOMOS_WEB_CLIENT_SECRET:-}
     NOMOS_PUBLIC_URL: ${NOMOS_PUBLIC_URL:-http://localhost:8480}
     NOMOS_SESSION_SECRET: ${NOMOS_SESSION_SECRET:-}
-    # Which feeds each service may read: `client=feed,feed;client=feed`.
+    # Which feeds each service may read: `client=feed,feed;client=feed`. A
+    # client listed here may also read with its own client-credentials token,
+    # made out to itself rather than to NOMOS_AUDIENCE (STACK 81).
     NOMOS_FEED_READERS: ${NOMOS_FEED_READERS:-}
+    # Nomos's own client at the identity provider for reading Pallas, by
+    # client credentials; without it, the static NOMOS_PALLAS_TOKEN.
+    NOMOS_PALLAS_CLIENT_ID: ${NOMOS_PALLAS_CLIENT_ID:-}
+    NOMOS_PALLAS_CLIENT_SECRET: ${NOMOS_PALLAS_CLIENT_SECRET:-}
     # Tokens for sources read by `collect`, where one is read.
     NOMOS_PALLAS_TOKEN: ${NOMOS_PALLAS_TOKEN:-}
     NOMOS_SCIM_TOKEN: ${NOMOS_SCIM_TOKEN:-}
