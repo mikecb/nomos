@@ -17,7 +17,10 @@ or a norm that has not been able to tell for some time. For each:
    could not read, and which norms cannot tell for want of which fact.
    `list_sources` gives every source's scopes and approved patterns;
    `get_run` a run's detail. For a lead, `list_leads` and `get_item` on
-   what named it say where it points.
+   what named it say where it points. To tell whether that is the
+   company's own, read what the namer is part of (`get_neighbourhood`,
+   then `get_item` on its account, project or organisation): a list of the
+   organisation's members is evidence; a reference alone is not.
 2. **Act on the cause:**
    - *A source that is stale* for a scope it is approved for: ask for a run
      with `request_run`.

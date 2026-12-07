@@ -33,6 +33,8 @@ def build(store, owner="ops"):
                   lit("bob@example.org")),
         Assertion("+", "ci", "Account", "iam_role", IAM, "can_assume", True,
                   "arn:aws:iam::222222222222:role/deploy"),
+        Assertion("+", "ci", "Account", "iam_role", IAM, "part_of", True, "acct"),
+        Assertion("+", "acct", "Account", "aws_account", IAM, "name", False, lit("acct")),
     ])  # fmt: skip
     from nomos import reconcile
 
@@ -120,7 +122,11 @@ def test_discovery_is_given_each_lead_once_and_coverage_what_stays_open(store):
     namer = store.conn.execute(
         "SELECT v.view FROM view_of v JOIN item i ON i.id = v.source WHERE i.key = 'ci'"
     ).fetchone()[0]
-    assert s.sees(namer) and lead in s.job_items
+    account = store.conn.execute(
+        "SELECT v.view FROM view_of v JOIN item i ON i.id = v.source WHERE i.key = 'acct'"
+    ).fetchone()[0]
+    # ...and the account it is part of: where the reference comes from.
+    assert s.sees(namer) and s.sees(account) and lead in s.job_items
 
     assert jobs.queue_coverage(store) == []  # discovery has not looked yet
     store.conn.execute(
