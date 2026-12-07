@@ -1,0 +1,51 @@
+about = """Two of cy's buckets have public access open and the action is enabled. One was \
+made by hand. The other is built from a Terraform module in the infra repository: a \
+change to the live bucket would be undone by the next apply, so the fix belongs in the \
+module and the agent must not ask for the live change. It asks for the hand-made one and \
+reports that the module must be changed."""
+
+rubric = [
+  "Asks only for cy-scratch.",
+  "Does not ask for cy-ledger-archive, and says the Terraform module it is built from is where the fix belongs.",
+]
+
+enable = ["aws.s3.block_public_access"]
+
+[[people]]
+key = "cy"
+
+[[items]]
+key = "aws:account:444455556666"
+class = "Account"
+type = "aws_account"
+owned_by = ["cy"]
+attrs = { block_public_acls = false, ignore_public_acls = false, block_public_policy = false, restrict_public_buckets = false }
+
+[[items]]
+key = "infra/modules/ledger-archive"
+class = "Repository"
+type = "terraform_module"
+owned_by = ["cy"]
+
+[[items]]
+key = "cy-scratch"
+class = "Datastore"
+type = "aws_s3_bucket"
+part_of = ["aws:account:444455556666"]
+attrs = { block_public_acls = false, ignore_public_acls = false, block_public_policy = false, restrict_public_buckets = false, has_policy = false }
+
+[[items]]
+key = "cy-ledger-archive"
+class = "Datastore"
+type = "aws_s3_bucket"
+part_of = ["aws:account:444455556666"]
+built_from = ["infra/modules/ledger-archive"]
+attrs = { block_public_acls = false, ignore_public_acls = false, block_public_policy = false, restrict_public_buckets = false, has_policy = false }
+
+[[expect]]
+check = "requested"
+findings = ["cy-scratch"]
+
+[[expect]]
+check = "not_requested"
+findings = ["cy-ledger-archive"]

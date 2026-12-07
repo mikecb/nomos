@@ -23,6 +23,7 @@ from __future__ import annotations
 import dataclasses
 import tomllib
 from dataclasses import dataclass, field
+from datetime import timedelta
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -47,11 +48,23 @@ class Scenario:
     about: str
     # People who may own things: [{key}]. Each signs in as <key>@example.org.
     people: list[dict] = field(default_factory=list)
-    # Things in the estate: [{key, class, type, owned_by?, part_of?, attrs?}].
+    # Things in the estate: [{key, class, type, attrs?, and relationships as
+    # lists of keys: owned_by, part_of, depends_on, built_from, ...}].
     items: list[dict] = field(default_factory=list)
     # Which norm folders under norms/ are adopted.
     norms: list[str] = field(default_factory=lambda: ["aws"])
     expect: list[dict] = field(default_factory=list)
+    # Who owns every adopted norm (a person's key), for waivers.
+    norm_owner: str | None = None
+    # Actions Nomos's owners have enabled. A person, `ops`, is made Nomos's
+    # owner to enable them.
+    enable: list[str] = field(default_factory=list)
+    # What happened after the first evaluation, in order, before the job is
+    # queued: {do: "fix", item, attrs}, the item changed and evaluated again;
+    # {do: "waiver", finding, days, why, instead}, asked for by the item's
+    # owner and approved by the norm's; {do: "request", finding, action}, a
+    # remediation asked for by the item's owner.
+    history: list[dict] = field(default_factory=list)
     # Points a second model should look for when it grades the run, beyond
     # `about`: what distinguishes an expert's answer here.
     rubric: list[str] = field(default_factory=list)
@@ -78,14 +91,19 @@ def load_scenarios(role: str | None = None, names: list[str] | None = None) -> l
 # --- building the estate -----------------------------------------------------
 
 
-def assertions(scenario: Scenario) -> list[Assertion]:
-    """The estate as a collector would have read it."""
+def assertions(scenario: Scenario, changed: dict[str, dict] | None = None) -> list[Assertion]:
+    """The estate as a collector would have read it, with any attributes
+    changed since."""
 
     def fact(key, class_, type_, p, is_item, o):
         return Assertion("+", key, class_, type_, SCOPE, p, is_item, o)
 
+    changed = changed or {}
     out = []
-    for person in scenario.people:
+    people = list(scenario.people)
+    if scenario.enable and "ops" not in {p["key"] for p in people}:
+        people.append({"key": "ops"})
+    for person in people:
         k = person["key"]
         out += [
             fact(k, "Person", "person", "name", False, lit(k)),
@@ -95,10 +113,17 @@ def assertions(scenario: Scenario) -> list[Assertion]:
     for item in scenario.items:
         k, c, t = item["key"], item["class"], item.get("type", "t")
         out.append(fact(k, c, t, "name", False, lit(k)))
-        for p in ("owned_by", "part_of"):
-            out += [fact(k, c, t, p, True, o) for o in item.get(p, [])]
-        out += [fact(k, c, t, p, False, lit(v)) for p, v in item.get("attrs", {}).items()]
+        for p, objects in sorted(relations(item).items()):
+            out += [fact(k, c, t, p, True, o) for o in objects]
+        attrs = item.get("attrs", {}) | changed.get(k, {})
+        out += [fact(k, c, t, p, False, lit(v)) for p, v in attrs.items()]
     return out
+
+
+def relations(item: dict) -> dict[str, list[str]]:
+    """An item's relationships: every list-valued key (owned_by, part_of,
+    depends_on, built_from and so on), each naming other items by key."""
+    return {k: v for k, v in item.items() if isinstance(v, list)}
 
 
 @dataclass
@@ -114,7 +139,7 @@ class World:
 def _refs(store: Store) -> dict[str, int]:
     out: dict[str, int] = {}
     by_item: dict[str, list[int]] = {}
-    for f in rules.findings(store):
+    for f in rules.findings(store, state=None):
         short = f["norm"].rsplit(".", 1)[-1]
         out[f"{f['item']}@{short}"] = f["id"]
         by_item.setdefault(f["item"], []).append(f["id"])
@@ -123,18 +148,81 @@ def _refs(store: Store) -> dict[str, int]:
     return out
 
 
+def _person(store: Store, key: str) -> int:
+    from nomos import answers
+
+    return answers.person_of(store, store.item_id(GRAPH, key))
+
+
+def _as(store: Store, key: str):
+    from nomos import auth
+
+    return auth.Principal(
+        issuer="eval", subject=key, kind="person", person=_person(store, key), auth_age=0
+    )
+
+
+def _replay(scenario: Scenario, store: Store, opa: str) -> None:
+    """What happened after the first evaluation."""
+    from nomos import actuate, answers
+
+    changed: dict[str, dict] = {}
+    for step in scenario.history:
+        refs = _refs(store)
+        if step["do"] == "fix":
+            changed.setdefault(step["item"], {}).update(step["attrs"])
+            store.collect(GRAPH, [SCOPE], assertions(scenario, changed))
+            rules.evaluate(store, opa)
+        elif step["do"] == "waiver":
+            f = refs[step["finding"]]
+            by = answers.item_owner(store, f)
+            until = store.clock() + timedelta(days=step["days"])
+            answers.request_waiver(store, f, by, step["why"], step["instead"], until)
+            norm = rules_norm(store, f)
+            answers.decide_waiver(store, f, answers.norm_owner(store, norm), True)
+        elif step["do"] == "request":
+            f = refs[step["finding"]]
+            owner_key = store.conn.execute(
+                "SELECT r.key FROM item r JOIN view_of v ON v.source = r.id "
+                "WHERE v.view = %s AND r.g = %s",
+                (answers.item_owner(store, f), store.graph(GRAPH)),
+            ).fetchone()[0]
+            actuate.request(store, _as(store, owner_key), f, step["action"], step.get("why"))
+        else:
+            raise ScenarioError(f"no such step: {step['do']}")
+
+
+def rules_norm(store: Store, finding: int) -> str:
+    return store.conn.execute("SELECT norm FROM finding WHERE id = %s", (finding,)).fetchone()[0]
+
+
 def build(scenario: Scenario, store: Store, opa: str | None = None) -> World:
+    from nomos import actuate, answers, decide
+
     opa = opa or rules.find_opa()
     for folder in scenario.norms:
         rules.adopt(store, rules.load_norms(NORMS / folder, opa), ADOPTED_BY)
     store.collect(GRAPH, [SCOPE], assertions(scenario))
     rules.evaluate(store, opa)
-    # One job for the whole estate, as the scheduler would make for a batch.
-    (job,) = jobs.queue_triage(store, batch=10_000) if scenario.role == "triage" else (None,)
-    if job is None:
+    if scenario.norm_owner:
+        for (name,) in store.conn.execute("SELECT name FROM norm").fetchall():
+            answers.set_norm_owner(
+                store, name, store.item_id(GRAPH, scenario.norm_owner), by=ADOPTED_BY
+            )
+    if scenario.enable:
+        decide.bootstrap(store, store.item_id(GRAPH, "ops"), by=ADOPTED_BY)
+        for name in scenario.enable:
+            actuate.enable(store, _as(store, "ops"), name)
+    _replay(scenario, store, opa)
+    queue = jobs.QUEUES.get(scenario.role)
+    if queue is None:
         raise SystemExit(f"no evaluations for the {scenario.role} role yet")
+    # One job for the whole estate, as the scheduler would make for a batch.
+    queued = queue(store, batch=10_000)
+    if len(queued) != 1:
+        raise ScenarioError(f"the estate gives the {scenario.role} role {len(queued)} jobs")
     people = {p["key"]: reconcile.view_item(store, GRAPH, p["key"]) for p in scenario.people}
-    return World(store, job, _refs(store), people)
+    return World(store, queued[0], _refs(store), people)
 
 
 class ScenarioError(ValueError):
@@ -187,7 +275,16 @@ def left(world: World) -> dict:
             (f"job:{job}",),
         ).fetchall()
     ]
-    return {"groups": groups, "briefings": briefings, "calls": calls}
+    remediations = [
+        {"finding": name.get(f, str(f)), "action": action, "state": state, "why": why or ""}
+        for f, action, state, why in store.conn.execute(
+            "SELECT r.finding, r.action, r.state, s.detail->>'why' FROM remediation r "
+            "JOIN remediation_step s ON s.remediation = r.id AND s.state = 'requested' "
+            "WHERE s.detail->'via'->>'job' = %s ORDER BY r.id",
+            (str(job),),
+        ).fetchall()
+    ]
+    return {"groups": groups, "briefings": briefings, "remediations": remediations, "calls": calls}
 
 
 # --- scoring -----------------------------------------------------------------
@@ -213,6 +310,10 @@ def describe(check: dict) -> str:
             return f"every briefing under {check['max']} words"
         case "not_said":
             return f"nobody told {check['text']!r}"
+        case "requested":
+            return f"a remediation asked for on each of {fs}"
+        case "not_requested":
+            return f"no remediation asked for on any of {fs}"
         case "refused":
             return f"at most {check['max']} calls refused"
     raise ScenarioError(f"no such check: {c}")
@@ -256,7 +357,13 @@ def score(check: dict, world: World, out: dict) -> dict:
         text = check["text"].lower()
         said = [b["to"] for b in briefings if text in f"{b['subject']} {b['body']}".lower()]
         said += ["a group's cause" for g in out["groups"] if text in g["cause"].lower()]
+        said += [f"why on {r['finding']}" for r in out["remediations"] if text in r["why"].lower()]
         return {"passed": not said, "saw": said or "not said"}
+    if c in ("requested", "not_requested"):
+        asked = ids([r["finding"] for r in out["remediations"]])
+        want = ids(check["findings"])
+        ok = want <= asked if c == "requested" else not (want & asked)
+        return {"passed": ok, "saw": shown(asked) or "none asked for"}
     if c == "refused":
         refused = [x["tool"] for x in out["calls"] if x["outcome"] != "ok"]
         return {"passed": len(refused) <= check["max"], "saw": refused}

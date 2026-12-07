@@ -710,12 +710,15 @@ CREATE TABLE IF NOT EXISTS agent_job (
 );
 CREATE INDEX IF NOT EXISTS agent_job_queued ON agent_job (id) WHERE status = 'queued';
 
--- The findings in a job's bounded context. A finding is given to triage once.
+-- The findings in a job's bounded context, and why each is there, in Nomos's
+-- own words: new, a waiver ending, a remediation waiting. A finding is given
+-- to a role once for each reason.
 CREATE TABLE IF NOT EXISTS agent_job_finding (
     job     bigint NOT NULL REFERENCES agent_job,
     finding bigint NOT NULL REFERENCES finding,
     PRIMARY KEY (job, finding)
 );
+ALTER TABLE agent_job_finding ADD COLUMN IF NOT EXISTS why text;
 CREATE INDEX IF NOT EXISTS agent_job_finding_finding ON agent_job_finding (finding);
 
 -- Findings a triage agent says share a cause. Changes no finding's state.

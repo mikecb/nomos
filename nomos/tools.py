@@ -1596,8 +1596,10 @@ def get_job(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
     brief = _may_brief(store, rows)
     owner_of = {f: b["key"] for b in brief.values() for f in b["findings"]}
     shaped = _findings(store, rows)
+    why = jobs.reasons(store, p.job)
     for out, r in zip(shaped, rows, strict=True):
         out["brief_to"] = owner_of.get(r["id"])
+        out["why_in_job"] = why.get(r["id"])
     who = _summaries(store, brief)
     return {
         "job": jobs.ident(job["id"]),

@@ -353,11 +353,13 @@ def test_managed_agents_are_synced_once_with_no_hosted_tools(tmp_path):
     first = runners.sync_managed_agents(platform, str(lock))
     assert first["changed"] == ["environment", *definitions.roles()]
     assert runners.sync_managed_agents(platform, str(lock))["changed"] == []
-    (config,) = platform.created
-    toolset, *custom = config["tools"]
-    assert toolset["default_config"]["enabled"] is False and "configs" not in toolset
-    assert {t["name"] for t in custom} == definitions.tools_for("triage")
-    assert all(t["type"] == "custom" for t in custom)
+    assert len(platform.created) == len(definitions.roles())
+    for role, config in zip(definitions.roles(), platform.created, strict=True):
+        assert config["name"] == f"nomos-{role}"
+        toolset, *custom = config["tools"]
+        assert toolset["default_config"]["enabled"] is False and "configs" not in toolset
+        assert {t["name"] for t in custom} == definitions.tools_for(role)
+        assert all(t["type"] == "custom" for t in custom)
     assert runners.ENVIRONMENT["networking"]["allowed_hosts"] == []
 
 
