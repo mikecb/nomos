@@ -4,12 +4,13 @@ Status: draft v0.3 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md),
 [STACK.md](STACK.md) and [FEEDS.md](FEEDS.md)
 
 The tool interface is how every agent, a person's or the platform's, works
-with Nomos. It is served over the Model Context Protocol. There are 61
-tools, each named for a task someone actually has. All 61 are built
-(STACK 25, 27, 32, 52, 54, 64, 66, 68, 77, 80, 82, 83, 84, 85, 86, 87, 88): `whoami`, `list_my_actions`, `search_items`, `get_item`,
+with Nomos. It is served over the Model Context Protocol. There are 62
+tools, each named for a task someone actually has. All 62 are built
+(STACK 25, 27, 32, 52, 54, 64, 66, 68, 77, 80, 82, 83, 84, 85, 86, 87, 88, 89): `whoami`, `list_my_actions`, `search_items`, `get_item`,
 `explain_view`, `get_history`, `diff`, `find_path`, `evaluate`, `get_system`
 and `assert_not_same` (STACK 85), `propose_system` and `assert_attribute`
 (STACK 86), `get_document`, `get_instances` and `propose_mapping` (STACK 87),
+`set_notifications` (STACK 89),
 `list_norms`, `get_norm`, `propose_norm` and `propose_baseline` (STACK 83),
 `propose_retirement` (STACK 84), `get_neighbourhood`, `draft_human_action`, `get_approval`, `reach`, `what_if`,
 `list_systems`, `list_findings`, `get_finding`, `acknowledge_finding`,
@@ -103,6 +104,7 @@ effective severity, then age.
 | Tool | Tier | Purpose |
 |---|---|---|
 | `whoami` | Read | The caller's identity, what they own and have custody of, their roles, and their limits. The first call an agent should make. |
+| `set_notifications` | Decide | How the caller is told what is not a finding: a channel, and each message at once or a daily or weekly digest of what happened and what waits on them. No choice of nothing. The person themselves. Built (STACK 89). |
 | `list_my_actions` | Read | Everything waiting on the caller: findings to answer, proposals to decide, candidate systems to confirm, attributes to assert, bindings and waivers to approve, remediations to approve, with deadlines. |
 
 ### 2.2 The inventory

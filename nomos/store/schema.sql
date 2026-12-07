@@ -455,6 +455,48 @@ CREATE TABLE IF NOT EXISTS route_log (
 );
 CREATE INDEX IF NOT EXISTS route_log_finding ON route_log (finding, seq);
 
+-- How each person is told (STACK 89): which channel, and whether at once or
+-- in a digest. With no row, the run's channel, daily. There is no "never":
+-- an owner always has visibility over their assets.
+CREATE TABLE IF NOT EXISTS notify_pref (
+    person  bigint PRIMARY KEY REFERENCES item,
+    channel text,
+    cadence text NOT NULL CHECK (cadence IN ('now', 'daily', 'weekly')),
+    at      timestamptz NOT NULL
+);
+
+-- What a person is told that is not a finding: a briefing, a remediation
+-- undone, failed, reverted, handed back or applied automatically, a stop.
+-- Each event once to each person (`source` names it).
+CREATE TABLE IF NOT EXISTS message (
+    id      bigserial PRIMARY KEY,
+    person  bigint NOT NULL REFERENCES item,
+    kind    text NOT NULL,
+    source  text NOT NULL,
+    subject text NOT NULL,
+    body    text NOT NULL,
+    at      timestamptz NOT NULL,
+    sent_at timestamptz,
+    channel text,
+    ref     text,
+    digest  bigint,
+    failed  text,
+    UNIQUE (person, source)
+);
+CREATE INDEX IF NOT EXISTS message_unsent ON message (person) WHERE sent_at IS NULL;
+
+-- A digest sent: what it carried, and what was waiting on the person.
+CREATE TABLE IF NOT EXISTS digest (
+    id       bigserial PRIMARY KEY,
+    person   bigint NOT NULL REFERENCES item,
+    at       timestamptz NOT NULL,
+    channel  text NOT NULL,
+    ref      text,
+    messages bigint[] NOT NULL,
+    waiting  jsonb NOT NULL
+);
+CREATE INDEX IF NOT EXISTS digest_person ON digest (person, at);
+
 CREATE OR REPLACE FUNCTION route_log_append_only() RETURNS trigger AS $$
 BEGIN
     RAISE EXCEPTION 'route_log is append-only';

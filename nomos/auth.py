@@ -262,6 +262,7 @@ HUMAN_ONLY = {
 }
 # An owner's own act: a person, not an agent, but no fresh sign-in needed.
 PERSON_ONLY = {
+    "set_notifications",
     "lift_auto_exclusion",
     "assert_attribute",
     "assert_not_same",

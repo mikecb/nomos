@@ -31,6 +31,14 @@ def signed_in(store: Store, token_file: str | None = None) -> auth.Principal:
     return auth.authenticate(store, auth.Verifier.from_env(), f"Bearer {token}")
 
 
+def _channels(args) -> dict:
+    """The channels this run has: print always, GitHub issues with a repository."""
+    out = {"print": route.Printed()}
+    if getattr(args, "repo", None):
+        out["github-issues"] = route.GitHubIssues(args.repo)
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     try:
         return _main(argv)
@@ -254,6 +262,13 @@ def _main(argv: list[str] | None = None) -> int:
     ro.add_argument("--default", nargs=2, metavar=("GRAPH", "KEY"), help="who gets the unowned")
     ro.add_argument("--dry-run", action="store_true", help="say what would be sent; send nothing")
     sub.add_parser("routing", help="where each routed finding went")
+    no = sub.add_parser(
+        "notify", help="tell people what is not a finding, at once or in their digest"
+    )
+    no.add_argument("--channel", choices=["print", "github-issues"], default="print",
+                    help="for whoever has not chosen one this run has")  # fmt: skip
+    no.add_argument("--repo", help="for github-issues: owner/repository to open issues in")
+    no.add_argument("--dry-run", action="store_true", help="say what would be sent; send nothing")
     ac = sub.add_parser(
         "actuate", help="the actuator: verify what it applied, then apply approved remediations"
     )
@@ -959,10 +974,24 @@ def _main(argv: list[str] | None = None) -> int:
             if default is None:
                 print(f"no record {args.default[1]} in {args.default[0]}")
                 return 1
-        counts = route.route(store, channel, default, dry_run=args.dry_run)
+        counts = route.route(store, channel, default, dry_run=args.dry_run,
+                             channels=_channels(args))  # fmt: skip
         for event, notice, *_ in counts.pop("plan", []):
             to = notice.to.label if notice.to else "nobody"
             print(f"would {event:6} [{notice.severity}] {notice.title} on {notice.item} -> {to}")
+        for what, n in counts.items():
+            print(f"{what:10} {n}")
+    elif args.cmd == "notify":
+        from nomos import notify
+
+        if args.channel == "github-issues" and not args.repo:
+            print("--repo is needed for github-issues")
+            return 1
+        counts = notify.send(store, _channels(args), args.channel, dry_run=args.dry_run)
+        for kind, person, what in counts.pop("plan", []):
+            to = route._who(store, person, "owner").label
+            said = what[3] if kind == "message" else f"{len(what[0])} messages, {what[1]}"
+            print(f"would send {kind:7} to {to}: {said}")
         for what, n in counts.items():
             print(f"{what:10} {n}")
     elif args.cmd == "actuate":
