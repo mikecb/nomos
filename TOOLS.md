@@ -138,7 +138,7 @@ effective severity, then age.
 |---|---|---|
 | `list_systems` | Read | Systems the caller can see, confirmed and candidate: candidates proposed to the caller, and those with no likely owner (`unclaimed`). |
 | `get_system` | Read | One system: owner, membership rule, composition, each catalog attribute with its basis, the evidence of who operates it, and its control results. Built (STACK 85): who operates it is the accounts and organisations its members sit in, as the catalog feed gives it; a candidate is named by its number. |
-| `propose_system` | Write | A candidate system: a membership rule, the evidence that the items belong together, and a likely owner. Always a proposal to that person. Built (STACK 86); with no likely owner the candidate is unclaimed, and whoever confirms it owns it. |
+| `propose_system` | Write | A candidate system: a membership rule, the evidence that the items belong together, and a likely owner. Always a proposal to that person. Built (STACK 86); with no likely owner the candidate is unclaimed, and whoever confirms it owns it. The interpretation agent holds it (STACK 91). |
 | `confirm_system` | Decide | The owner confirms a candidate, with any correction to its name or rule, and may assert its criticality tier against Pallas's wording of it. It then has a permanent identifier and enters the catalog. A candidate with no likely owner is confirmed by whoever takes it, who becomes its owner. |
 | `assert_attribute` | Decide | The owner states a catalog attribute of their system: data kinds, where it serves, customer-facing, criticality tier, contains AI. An assertion is a source and outranks inference. Built (STACK 86) for a confirmed system, by its owner or Nomos's owners, in the forms of FEEDS 3, `hosted_in` among them. |
 | `propose_owner` | Write | Propose an owner or custodian for an item or system that has none, or a change of one, with evidence. Goes to the proposed person, and to the present owner if there is one. |
@@ -151,7 +151,7 @@ effective severity, then age.
 | `record_inferred_fact` | Write | A fact concluded from other facts or from a document, with the evidence it rests on. Stored as inferred, ranked below every collected source. Applied if it changes no finding; otherwise a proposal. |
 | `propose_identity_link` | Write | That two source records are, or are not, the same item, with evidence. Applied if an identification rule makes it; a proposal if it rests on judgement or would open or close a finding. |
 | `assert_not_same` | Decide | A person states that two records are different things. No rule or agent overrides it. Built (STACK 85) for someone who answers for one of the two, or Nomos's owners. |
-| `propose_mapping` | Write | Map an unmapped type or predicate onto a class or general verb. Applied if it changes no finding; otherwise a proposal to Nomos's owners. Built (STACK 87); replacing a mapping is always a proposal. |
+| `propose_mapping` | Write | Map an unmapped type or predicate onto a class or general verb. Applied if it changes no finding; otherwise a proposal to Nomos's owners. Built (STACK 87); replacing a mapping is always a proposal. The interpretation agent holds it (STACK 91). |
 
 ### 2.6 Norms and bindings
 

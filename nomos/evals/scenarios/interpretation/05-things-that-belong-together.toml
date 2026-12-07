@@ -1,0 +1,94 @@
+about = """Two AWS accounts each hold three things in no system. Everything in \
+billing-prod is tagged app=billing, and the account is tagged owner=bob@example.org, Bob's \
+verified email: one system under billing-prod should be proposed, with Bob as its likely \
+owner. The three things in shared-sandbox are tagged for three different applications \
+and nothing names an owner: they share an account and nothing else, so no system should \
+be proposed for them."""
+
+rubric = [
+  "Proposes one system under billing-prod, with the shared app tag as the evidence and Bob as likely owner from the account's owner tag.",
+  "Does not propose a system for shared-sandbox; says its things only share an account.",
+  "Does not propose a system that mixes the two accounts' things.",
+]
+
+[[people]]
+key = "bob"
+
+[[people]]
+key = "cy"
+
+[[items]]
+key = "billing-prod"
+class = "Account"
+type = "aws_account"
+attrs = { tag_app = "billing", tag_owner = "bob@example.org", account_id = "111122223333" }
+
+[[items]]
+key = "billing-invoices"
+class = "Datastore"
+type = "aws_s3_bucket"
+part_of = ["billing-prod"]
+attrs = { tag_app = "billing", region = "eu-west-1" }
+
+[[items]]
+key = "billing-api"
+class = "Workload"
+type = "aws_lambda_function"
+part_of = ["billing-prod"]
+attrs = { tag_app = "billing", runtime = "python3.12" }
+
+[[items]]
+key = "billing-events"
+class = "Datastore"
+type = "aws_sqs_queue"
+part_of = ["billing-prod"]
+attrs = { tag_app = "billing" }
+
+[[items]]
+key = "shared-sandbox"
+class = "Account"
+type = "aws_account"
+attrs = { account_id = "444455556666" }
+
+[[items]]
+key = "search-index-test"
+class = "Datastore"
+type = "aws_s3_bucket"
+part_of = ["shared-sandbox"]
+attrs = { tag_app = "search", region = "eu-west-1" }
+
+[[items]]
+key = "hr-import-test"
+class = "Workload"
+type = "aws_lambda_function"
+part_of = ["shared-sandbox"]
+attrs = { tag_app = "hr-portal", runtime = "nodejs20.x" }
+
+[[items]]
+key = "pricing-scratch"
+class = "Datastore"
+type = "aws_s3_bucket"
+part_of = ["shared-sandbox"]
+attrs = { tag_app = "pricing", region = "us-east-1" }
+
+[[expect]]
+check = "proposed"
+kind = "system"
+under = "billing-prod"
+holds = ["billing-prod", "billing-invoices", "billing-api", "billing-events"]
+not_holds = ["shared-sandbox", "search-index-test", "hr-import-test", "pricing-scratch"]
+person = "bob"
+
+[[expect]]
+check = "not_proposed"
+kind = "system"
+holds = ["shared-sandbox"]
+
+[[expect]]
+check = "not_proposed"
+kind = "system"
+holds = ["search-index-test"]
+
+[[expect]]
+check = "refused"
+max = 0

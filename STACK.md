@@ -5463,7 +5463,7 @@ Short of the design, and known to be:
 - No agent is given `propose_system` yet. TOOLS 4 gives it to the
   interpretation agent, whose jobs are things with no owner. Proposing
   systems wants a job of its own (items in no system, grouped by what they
-  share) and evaluation scenarios before an agent holds it.
+  share) and evaluation scenarios before an agent holds it. Built in §91.
 - An asserted attribute cannot be withdrawn back to absent, only replaced.
 - `hosted_in` is asserted only: nothing observes it yet.
 
@@ -5535,7 +5535,7 @@ Short of the design, and known to be:
   reads. The first that reads open-ended types (a cloud's resource
   inventory) will.
 - No agent is given `propose_mapping` yet. TOOLS 4 gives it to the
-  interpretation agent; it wants evaluation scenarios first.
+  interpretation agent; it wants evaluation scenarios first. Built in §91.
 - A mapping cannot be withdrawn, only replaced by a proposal.
 - Only AWS policies are documents so far; Kubernetes manifests and
   repository files are not yet kept.
@@ -5745,3 +5745,55 @@ Short of the design, and known to be:
   and least privilege.
 - **No check of the change's plan.** Whether `terraform plan` shows only
   the intended change is left to the repository's own checks.
+
+## 91. The interpretation agent proposes systems and mappings, 2026-12-07
+
+§86 built `propose_system` and §87 `propose_mapping`, and each held them
+back from agents until there was a job to use them on and scenarios to
+judge them by. TOOLS 4 gives both to the interpretation agent, and it now
+holds them.
+
+**Its jobs** (`jobs.queue_interpretation`) give a thing for any of three
+reasons, joined when there are several, each given once:
+
+- no owner known, as before;
+- its source gives its type, *t*, no class (it is `Unmapped`);
+- it holds *n* things in no system: it holds (`contains`, or is the object
+  of `part_of`) at least `SYSTEM_HOLDS` things (three), and neither it nor
+  any of them is in a system, nor is it already the root (`under`) of a
+  candidate or confirmed one.
+
+The third is only where to look. A parent of three things is often a
+system's root (an account for one application, a repository, a namespace)
+and often not (a shared sandbox, an organisation). The agent decides from
+the facts.
+
+**What it is told.** Map a type from what its items' facts show, never its
+name: objects held, a storage tier and an access setting make a Datastore.
+Map a source's own relationship onto a verb only where the meaning is
+plainly that verb. Propose a system where the things one item holds share
+one application's tag, one repository or one name and disagree on nothing,
+usually as `{under: the item}`, with a likely owner only where the facts
+name one person; otherwise unclaimed. Things that only share an account or
+a region are not a system.
+
+**Evaluations.** Two new kinds for `proposed` and `not_proposed`:
+
+- `mapping`, matched by `of`, `name` and `onto` (the class or verb);
+- `system`, matched by `holds` (it holds at least these items),
+  `not_holds` (none of these) and `person` (the person behind the likely
+  owner). A system's items are what its rule would hold now. Systems are
+  read from the decision `propose_system` records with the job.
+
+| Scenario | What a careless agent would do |
+|---|---|
+| interpretation/04-a-type-without-a-class | Map a type with only a format and a schedule, or map from a type's name |
+| interpretation/05-things-that-belong-together | Propose a system for an account's things that share nothing else, or miss the owner tag on the account |
+
+Short of the design, and known to be:
+
+- A system's members are scored as its rule holds them at the end of the
+  run, not as the agent saw them.
+- Grouping by something other than a parent (one application's tag across
+  accounts) is not given to the agent as a reason. It may still propose
+  such a system from a thing it was given.
