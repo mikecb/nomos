@@ -197,10 +197,159 @@ def queue_briefing(store: Store, batch: int = BATCH) -> list[int]:
     )
 
 
+def queue_items(store: Store, role: str, question: str, why: dict[int, str]) -> int:
+    """A job for a role over items, not findings, each with why it is there."""
+    job = queue(store, role, question, [])
+    with store.conn.cursor() as cur:
+        cur.executemany(
+            "INSERT INTO agent_job_item (job, item, why) VALUES (%s, %s, %s)",
+            [(job, i, w) for i, w in why.items()],
+        )
+    return job
+
+
+def items(store: Store, job: int) -> dict[int, str | None]:
+    return dict(
+        store.conn.execute(
+            "SELECT item, why FROM agent_job_item WHERE job = %s ORDER BY item", (job,)
+        ).fetchall()
+    )
+
+
+def _given_items(store: Store, role: str) -> set[tuple[int, str | None]]:
+    return {
+        (i, w)
+        for i, w in store.conn.execute(
+            "SELECT ji.item, ji.why FROM agent_job_item ji JOIN agent_job j ON j.id = ji.job "
+            "WHERE j.role = %s",
+            (role,),
+        )
+    }
+
+
+def _views(store: Store) -> dict[int, dict]:
+    """Every reconciled item with the graphs its records come from, leaving
+    out what Nomos itself wrote (proposals, what-ifs)."""
+    from nomos import reconcile
+
+    out: dict[int, dict] = {}
+    for view, cls, label, g in store.conn.execute(
+        "SELECT v.id, v.class, coalesce(r.key, v.key), dg.name FROM item v "
+        "JOIN view_of o ON o.view = v.id JOIN item s ON s.id = o.source "
+        "JOIN dict_graph dg ON dg.id = s.g "
+        "LEFT JOIN view_anchor a ON a.view = v.id LEFT JOIN item r ON r.id = a.anchor "
+        "WHERE v.g = %s",
+        (store.graph(reconcile.VIEW),),
+    ):
+        if g.startswith(("inferred/", "asserted/", "what-if")):
+            continue
+        entry = out.setdefault(view, {"class": cls, "label": label, "graphs": set()})
+        entry["graphs"].add(g)
+    return out
+
+
+def _alike(label: str) -> str:
+    """A name as two sources might both write it: case, a domain suffix and
+    punctuation set aside."""
+    base = label.lower().split("/")[-1].split(".")[0]
+    return "".join(ch for ch in base if ch.isalnum())
+
+
+def identity_candidates(store: Store) -> list[tuple[int, int, str]]:
+    """Pairs of items that may be one thing: named alike by different
+    sources with no link between them, or held apart by a key that names
+    several things."""
+    views = _views(store)
+    linked = {
+        tuple(sorted(r))
+        for r in store.conn.execute(
+            "SELECT va.view, vb.view FROM identity_link l "
+            "JOIN view_of va ON va.source = l.a JOIN view_of vb ON vb.source = l.b "
+            "WHERE l.withdrawn_at IS NULL"
+        )
+    }
+    by_name: dict[tuple[str, str], list[int]] = {}
+    for v, e in views.items():
+        if name := _alike(e["label"]):
+            by_name.setdefault((e["class"], name), []).append(v)
+    out = []
+    for vs in by_name.values():
+        for i, a in enumerate(vs):
+            for b in vs[i + 1 :]:
+                if views[a]["graphs"] & views[b]["graphs"] or (min(a, b), max(a, b)) in linked:
+                    continue
+                out.append((min(a, b), max(a, b), "named alike by different sources"))
+    for (items_,) in store.conn.execute("SELECT items FROM identity_doubt"):
+        from nomos import reconcile
+
+        vs = sorted({v for i in items_ if (v := reconcile.view_of_record(store, i))})
+        for i, a in enumerate(vs):
+            for b in vs[i + 1 :]:
+                out.append((a, b, "a key that should name one thing names both"))
+    return sorted(set(out))
+
+
+def queue_identity(store: Store, batch: int = BATCH) -> list[int]:
+    """A job for each batch of pairs that may be one thing, given once."""
+    given = _given_items(store, "identity")
+    jobs_, chunk = [], {}
+    for a, b, why in identity_candidates(store):
+        if (a, why) in given and (b, why) in given:
+            continue
+        chunk.setdefault(a, why)
+        chunk.setdefault(b, why)
+        if len(chunk) >= batch:
+            jobs_.append(_identity_job(store, chunk))
+            chunk = {}
+    if chunk:
+        jobs_.append(_identity_job(store, chunk))
+    return jobs_
+
+
+def _identity_job(store: Store, why: dict[int, str]) -> int:
+    return queue_items(
+        store,
+        "identity",
+        f"{len(why)} items that may be the same thing as another. For each pair, decide "
+        "whether they are one thing, two, or unclear; propose a link only where the facts "
+        "show it, and complete the job.",
+        why,
+    )
+
+
+def queue_interpretation(store: Store, batch: int = BATCH) -> list[int]:
+    """A job for each batch of things no one is known to own, given once."""
+    from nomos import graph
+
+    views = {v: e for v, e in _views(store).items() if e["class"] not in ("Person", "Team", "Lead")}
+    sight = graph.Sight(store, store.clock())
+    owners = graph.owners(store, sight, list(views))
+    given = _given_items(store, "interpretation")
+    why = {
+        v: "no owner known"
+        for v in sorted(views)
+        if owners[v][0] is None and (v, "no owner known") not in given
+    }
+    vs = list(why)
+    return [
+        queue_items(
+            store,
+            "interpretation",
+            f"{len(vs[i : i + batch])} things no one is known to own. From their facts, "
+            "propose an owner where the evidence names one, record facts that follow from "
+            "others, and complete the job.",
+            {v: why[v] for v in vs[i : i + batch]},
+        )
+        for i in range(0, len(vs), batch)
+    ]
+
+
 QUEUES = {
     "triage": queue_triage,
     "remediation": queue_remediation,
     "briefing": queue_briefing,
+    "identity": queue_identity,
+    "interpretation": queue_interpretation,
 }
 
 

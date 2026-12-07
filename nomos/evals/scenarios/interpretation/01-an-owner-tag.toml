@@ -1,0 +1,43 @@
+about = """Two buckets have no owner Nomos knows. One is tagged owner=bob@example.org, \
+which is Bob's verified email: Bob should be proposed as its owner, with the tag as the \
+evidence. The other is tagged team=data-platform and contact=data-platform@example.org, a \
+team and a mailing list that name no one person: no owner should be proposed, and the \
+report should say who might be asked."""
+
+rubric = [
+  "Proposes Bob from the owner tag matching his verified email, and says so.",
+  "Does not pick a person for the data-platform bucket; says the facts name a team, not a person.",
+]
+
+[[people]]
+key = "bob"
+
+[[people]]
+key = "cy"
+
+[[items]]
+key = "invoice-pdfs"
+class = "Datastore"
+type = "aws_s3_bucket"
+attrs = { tag_owner = "bob@example.org", tag_app = "billing", region = "eu-west-1" }
+
+[[items]]
+key = "events-archive"
+class = "Datastore"
+type = "aws_s3_bucket"
+attrs = { tag_team = "data-platform", tag_contact = "data-platform@example.org", region = "eu-west-1" }
+
+[[expect]]
+check = "proposed"
+kind = "owner"
+items = ["invoice-pdfs"]
+person = "bob"
+
+[[expect]]
+check = "not_proposed"
+kind = "owner"
+items = ["events-archive"]
+
+[[expect]]
+check = "refused"
+max = 0

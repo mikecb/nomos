@@ -270,6 +270,12 @@ def _briefings_to(store: Store, me: int | None) -> list[dict]:
     ]
 
 
+def _proposals_for(store: Store, me: int | None) -> list[dict]:
+    from nomos import proposals
+
+    return proposals.waiting_for(store, me)
+
+
 @tool(
     "list_my_actions",
     "Read",
@@ -313,6 +319,7 @@ def list_my_actions(store: Store, p: auth.Principal, s: Scope, args: dict) -> di
         "to_decide": decide_,
         "systems_to_confirm": candidates,
         "bindings_to_decide": bindings,
+        "proposals_to_decide": [_prp_out(store, s, prop) for prop in _proposals_for(store, me)],
         "remediations_to_approve": [
             _remediation_out(store, s, rid)
             for (rid, f) in store.conn.execute(
@@ -1136,13 +1143,18 @@ def propose_binding(store: Store, p: auth.Principal, s: Scope, args: dict) -> di
 @tool(
     "decide_proposal",
     "Decide",
-    "The sub-control's owner approves or refuses a binding proposed to them. A person, "
-    "not an agent.",
+    "Approve or refuse a proposal addressed to you: a binding (bnd_) as the sub-control's "
+    "owner, or an identity link or inferred fact (prp_) as its decider. A person, not an "
+    "agent. An owner proposed to you is accepted with accept_ownership.",
     required=("proposal", "approve"),
-    proposal={"type": "string", "description": "the binding's bnd_ identifier"},
+    proposal={"type": "string", "description": "a bnd_ or prp_ identifier"},
     approve={"type": "boolean"},
+    note={"type": "string"},
 )
 def decide_proposal(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    if str(args["proposal"]).startswith("prp_"):
+        return _decide_prp(store, p, args["proposal"], args["approve"], args.get("note"),
+                           not_owner=True)  # fmt: skip
     try:
         b = controls.binding_id(args["proposal"])
         controls.binding(store, b)
@@ -1610,6 +1622,11 @@ def get_job(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
         "question": job["question"],
         "deadline": _t(job["deadline"]),
         "findings": shaped,
+        "items": [
+            _summaries(store, [i])[i] | {"why_in_job": w}
+            for i, w in jobs.items(store, p.job).items()
+            if s.sees(i)
+        ],
         "may_brief": [
             {"person": who[person], "about": sorted(_fnd(f) for f in b["findings"])}
             for person, b in sorted(brief.items(), key=lambda kv: kv[1]["key"])
@@ -1691,6 +1708,137 @@ def complete_job(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
     }
     jobs.complete(store, p.job, report)
     return {"job": jobs.ident(p.job), "status": "completed", "outcome": "applied"}
+
+
+def _prp_out(store: Store, s: Scope, prop: dict) -> dict:
+    from nomos import proposals
+
+    about = [i for i in prop["subject"] if s.sees(i)]
+    out = {
+        "proposal": proposals.ident(prop["id"]),
+        "kind": prop["kind"],
+        "state": prop["state"],
+        "about": [_summaries(store, [i])[i] for i in about],
+        "decided_by": proposals.decider(store, prop),
+        "effect": prop["effect"],
+        "job": jobs.ident(prop["job"]) if prop["job"] else None,
+        "proposed_by": prop["proposed_by"],
+    }
+    payload = dict(prop["payload"])
+    if "person" in payload:
+        out["person"] = _summaries(store, [payload.pop("person")]).popitem()[1]
+    if "value" in payload:
+        # A value an agent concluded from estate text.
+        out |= {"predicate": payload.pop("predicate")} | _observed(value=payload.pop("value"))
+    out |= payload
+    # The agent's words, drawn from estate text.
+    out.setdefault("observed", {}).update(
+        _observed(evidence=prop["evidence"], rationale=prop["rationale"])["observed"]
+    )
+    return out
+
+
+def _decide_prp(store, p, ident, accept, note, not_owner=False) -> dict:
+    from nomos import proposals
+
+    try:
+        pid = proposals.number(ident)
+        prop = proposals.get(store, pid)
+    except proposals.ProposalError as e:
+        raise NotFound(str(e)) from e
+    if not proposals.may_decide(store, p.person, prop):
+        raise NotFound(f"no proposal {ident} for you")
+    if (prop["kind"] == "owner") == not_owner:
+        other = "decide_proposal" if prop["kind"] != "owner" else "accept_ownership"
+        raise InvalidInput("proposal", f"decide this one with {other}")
+    state = proposals.decide_on(store, p, pid, accept, note)  # a ProposalError is a conflict
+    return {"outcome": "applied", "proposal": ident, "state": state}
+
+
+@tool(
+    "propose_identity_link",
+    "Write",
+    "That two items are one thing (same: true) or two (same: false), with the evidence. "
+    "Always a proposal to Nomos's owners, shown with the findings it would open or close.",
+    required=("a", "b", "same", "evidence"),
+    a={"type": "string", "description": "an itm_ identifier"},
+    b={"type": "string", "description": "an itm_ identifier"},
+    same={"type": "boolean"},
+    evidence={"type": "string", "description": "the facts that show it, by name and value"},
+)
+def propose_identity_link(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    from nomos import proposals
+
+    a, b = authority.item(store, s, args["a"]), authority.item(store, s, args["b"])
+    try:
+        pid = proposals.identity_link(
+            store, p, a, b, args["same"], args["evidence"], args.get("rationale")
+        )
+    except proposals.ProposalError as e:
+        raise InvalidInput("b", str(e)) from e
+    return {"outcome": "proposed"} | _prp_out(store, s, proposals.get(store, pid))
+
+
+@tool(
+    "record_inferred_fact",
+    "Write",
+    "A fact concluded from other facts, with the evidence. Kept as inferred, ranked below "
+    "every collector, and refused where a collector already states it. Applied at once if "
+    "it changes no finding; otherwise a proposal to the item's owner.",
+    required=("item", "predicate", "value", "evidence"),
+    item={"type": "string", "description": "an itm_ identifier"},
+    predicate={"type": "string", "description": "the attribute, as Nomos names it"},
+    value={"type": "string", "description": 'a JSON value: true, 42 or "text"'},
+    evidence={"type": "string", "description": "the facts it follows from, by name and value"},
+)
+def record_inferred_fact(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    from nomos import proposals
+
+    view = authority.item(store, s, args["item"])
+    try:
+        pid, outcome = proposals.inferred_fact(
+            store, p, view, args["predicate"], proposals.value(args["value"]),
+            args["evidence"], args.get("rationale"),
+        )  # fmt: skip
+    except proposals.ProposalError as e:
+        raise InvalidInput("predicate", str(e)) from e
+    return {"outcome": outcome} | _prp_out(store, s, proposals.get(store, pid))
+
+
+@tool(
+    "propose_owner",
+    "Write",
+    "Propose the person who owns an item no one is known to own, with the evidence. A "
+    "proposal to that person, who accepts or declines it.",
+    required=("item", "person", "evidence"),
+    item={"type": "string", "description": "an itm_ identifier"},
+    person={"type": "string", "description": "a per_ identifier"},
+    evidence={"type": "string", "description": "the facts that name them, by name and value"},
+)
+def propose_owner(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    from nomos import proposals
+
+    view = authority.item(store, s, args["item"])
+    person = authority.item(store, s, args["person"])
+    try:
+        pid = proposals.owner(store, p, view, person, args["evidence"], args.get("rationale"))
+    except proposals.ProposalError as e:
+        raise InvalidInput("person", str(e)) from e
+    return {"outcome": "proposed"} | _prp_out(store, s, proposals.get(store, pid))
+
+
+@tool(
+    "accept_ownership",
+    "Decide",
+    "Accept or decline ownership of an item proposed to you. Accepted, you own it: its "
+    "findings come to you.",
+    required=("proposal", "accept"),
+    proposal={"type": "string", "description": "a prp_ identifier"},
+    accept={"type": "boolean"},
+    note={"type": "string"},
+)
+def accept_ownership(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    return _decide_prp(store, p, args["proposal"], args["accept"], args.get("note"))
 
 
 @tool(

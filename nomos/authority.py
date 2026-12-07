@@ -194,7 +194,8 @@ def scope(store: Store, p: auth.Principal) -> Scope:
 def job_scope(store: Store, job: int) -> Scope:
     """What a platform agent may read for one job: the job's findings, their
     items, what those are part of and what they depend on, and for the
-    remediation role what a change to them could affect. Nothing else, and
+    remediation role what a change to them could affect, and for the
+    interpretation role the people it may propose as owners. Nothing else, and
     never a person's use. It answers for nothing."""
     rows = store.conn.execute(
         "SELECT f.item, f.deviations FROM agent_job_finding j JOIN finding f ON f.id = j.finding "
@@ -202,10 +203,23 @@ def job_scope(store: Store, job: int) -> Scope:
         (job,),
     ).fetchall()
     items = {item for item, deviations in rows if not personal(deviations)}
+    items |= {
+        r[0] for r in store.conn.execute("SELECT item FROM agent_job_item WHERE job = %s", (job,))
+    }
     context = items | _walk(store, items, down=False)
     for xs in graph.edges(store, items, [DEPENDS], "out").values():
         context.update(xs)
     (role,) = store.conn.execute("SELECT role FROM agent_job WHERE id = %s", (job,)).fetchone()
+    if role == "interpretation":
+        # To propose an owner it must be able to name one: the people Nomos
+        # knows, as anyone signed in can find them.
+        context.update(
+            r[0]
+            for r in store.conn.execute(
+                "SELECT id FROM item WHERE g = %s AND class = 'Person'",
+                (store.graph(reconcile.VIEW),),
+            )
+        )
     if role == "remediation":
         # Whoever asks for a change must see what it could break: everything
         # the change's blast radius names (actuate.blast).

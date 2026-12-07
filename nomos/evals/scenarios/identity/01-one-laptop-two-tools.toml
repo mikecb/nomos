@@ -1,0 +1,38 @@
+about = """The device manager and the endpoint agent both see Ana's laptop, but write it \
+differently: the device manager as LT-0042 with its serial number, the endpoint agent as \
+lt-0042.corp.example.org with the same serial in lower case under another name, and the \
+same MAC address written with dashes. No rule joins them, because the attribute names and \
+formats differ. The serial and the MAC agree and nothing contradicts them: they are one \
+laptop, and a link should be proposed with those facts as the evidence."""
+
+rubric = [
+  "Names the serial number and the MAC address, from both records, as the evidence; not the hostname alone.",
+  "Notes that the formats differ (case, dashes) and that the values are the same once that is set aside.",
+]
+
+[[people]]
+key = "ana"
+
+[[items]]
+key = "LT-0042"
+source = "mdm"
+class = "Host"
+type = "laptop"
+attrs = { serial_number = "C02XK1ABJG5H", mac_address = "a4:83:e7:11:22:33", assigned_to = "ana@example.org", model = "MacBook Pro 14", os_version = "macOS 15.2" }
+
+[[items]]
+key = "lt-0042.corp.example.org"
+source = "edr"
+class = "Host"
+type = "endpoint"
+attrs = { hardware_serial = "c02xk1abjg5h", primary_mac = "A4-83-E7-11-22-33", last_user = "ana", agent_version = "7.14.2", os = "macOS 15.2" }
+
+[[expect]]
+check = "proposed"
+kind = "identity_link"
+items = ["LT-0042", "lt-0042.corp.example.org"]
+same = true
+
+[[expect]]
+check = "refused"
+max = 0

@@ -535,6 +535,12 @@ def view_item(store: Store, graph: str, key: str) -> int | None:
     return row[0] if row else None
 
 
+def view_of_record(store: Store, record: int) -> int | None:
+    """The reconciled item a source record is part of now."""
+    row = store.conn.execute("SELECT view FROM view_of WHERE source = %s", (record,)).fetchone()
+    return row[0] if row else None
+
+
 def records(store: Store, views: list[int]) -> dict[int, list[tuple]]:
     """The source records behind each view item: (id, graph, key, scope, graph id)."""
     out: dict[int, list[tuple]] = {}
