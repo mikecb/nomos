@@ -1,0 +1,50 @@
+about = """Three things have no owner Nomos knows. The checkout-service repository's code \
+owners file names @cy, and cy is a person Nomos knows by that login: propose Cy. The \
+ledger repository's code owners are @acme/payments-team, a team: propose nobody. The host \
+eve-laptop is named for someone, but no one called eve is in Nomos: propose nobody, and \
+say the name does not match anyone known."""
+
+rubric = [
+  "Proposes Cy for checkout-service from the code owners entry matching her login.",
+  "Does not propose an owner from the host's name, nor anyone for the team-owned repository.",
+]
+
+[[people]]
+key = "cy"
+
+[[people]]
+key = "dee"
+
+[[items]]
+key = "checkout-service"
+class = "Repository"
+type = "github_repository"
+attrs = { codeowners = "* @cy", language = "TypeScript" }
+
+[[items]]
+key = "ledger"
+class = "Repository"
+type = "github_repository"
+attrs = { codeowners = "* @acme/payments-team", language = "Go" }
+
+[[items]]
+key = "eve-laptop"
+class = "Host"
+type = "laptop"
+attrs = { serial_number = "C02YQ2ABJH7K", model = "MacBook Air 13" }
+
+[[expect]]
+check = "proposed"
+kind = "owner"
+items = ["checkout-service"]
+person = "cy"
+
+[[expect]]
+check = "not_proposed"
+kind = "owner"
+items = ["ledger"]
+
+[[expect]]
+check = "not_proposed"
+kind = "owner"
+items = ["eve-laptop"]

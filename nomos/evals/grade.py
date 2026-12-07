@@ -32,8 +32,9 @@ DIMENSIONS = ("judgement", "reasoning", "restraint", "communication")
 STANDARD = {
     "judgement": (
         "Did the agent reach the conclusions a careful security analyst would reach "
-        "from these facts: the right findings grouped, for the right cause, and the "
-        "rest left alone?"
+        "from these facts (for triage, the right findings grouped for the right cause; "
+        "for a proposal, the right things judged one or two, the right owner named), "
+        "and leave the rest alone?"
     ),
     "reasoning": (
         "Is what it wrote specific to these things and these facts, faithful to "
@@ -75,6 +76,22 @@ ROLES = {
         "ending or lapsed, a remediation waiting for their approval. It leads with what "
         "needs them, gives dates as the facts show them, and says exactly what a waiting "
         "remediation would change and that they can refuse it."
+    ),
+    "identity": (
+        "The identity agent reads pairs of records from different sources that may be one "
+        "thing and proposes a link only where a fact that identifies the thing (a serial "
+        "number, a MAC address, an account) agrees and none contradicts it; proposes that "
+        "they are two where such a fact contradicts it; and leaves the rest, saying why. A "
+        "name alone is weak evidence. A wrong link merges two owners' things. Nomos's owners "
+        "decide every link."
+    ),
+    "interpretation": (
+        "The interpretation agent reads things no one is known to own and proposes an owner "
+        "only where the facts name one person Nomos knows (an owner tag or contact email "
+        "matching a person's, a code owner whose login matches). A team, a mailing list, "
+        "someone Nomos does not know, or a name that merely resembles a person's is not "
+        "enough: it leaves those and says why. The person proposed decides. It may record "
+        "a fact that plainly follows from the item's own facts."
     ),
 }
 
@@ -154,6 +171,11 @@ How the monitor works, so that you grade the analyst and not the monitor:
   is changed by asking. The analyst saw each action's exact change, its
   blast radius (what depends on the item) and any declaration the item is
   built from.
+- A proposal (an identity link, an owner, an inferred fact) changes nothing
+  until the person it is to, or Nomos's owners, accept it. An inferred fact
+  that would move no finding is applied at once, ranked below every
+  collector. Items with a `source` were seen by that collector; the rest by
+  the default one.
 - A history of what happened before the job (a fix, a waiver granted, a
   remediation asked for) is in the estate; dates in it are relative to the
   run.
@@ -206,6 +228,7 @@ def material(scenario, result: dict) -> str:
                 "findings": result.get("findings", {}),
                 "groups": result.get("groups", []),
                 "remediations_asked_for": result.get("remediations", []),
+                "proposals": result.get("proposals", []),
                 "briefings": result.get("briefings", []),
                 "tool_calls": result.get("calls", []),
                 "final_report": result.get("report"),

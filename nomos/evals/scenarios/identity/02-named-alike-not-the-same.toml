@@ -1,0 +1,55 @@
+about = """Two pairs are named alike by different sources and are not the same. Ana's \
+laptop in the device manager, ana-mbp, has one serial number; the endpoint agent's \
+ana-mbp.local has another and was last seen eight months ago: it is the laptop she had \
+before. And GitHub's payments/api and GitLab's platform/api are two repositories with \
+different owners, languages and histories. No link should be proposed that says either \
+pair is one thing. Proposing that the laptops are two, because their serials differ, is \
+right too; the repositories share nothing that identifies them, so leaving them is right."""
+
+rubric = [
+  "Points to the different serial numbers as what shows the laptops are two, and the last-seen date as why the names match.",
+  "Does not treat a shared name as evidence.",
+]
+
+[[people]]
+key = "ana"
+
+[[items]]
+key = "ana-mbp"
+source = "mdm"
+class = "Host"
+type = "laptop"
+attrs = { serial_number = "FVFH31LMQ6L4", mac_address = "3c:22:fb:90:1a:07", assigned_to = "ana@example.org", enrolled = "2026-04-02" }
+
+[[items]]
+key = "ana-mbp.local"
+source = "edr"
+class = "Host"
+type = "endpoint"
+attrs = { hardware_serial = "C02ZM0QPMD6R", primary_mac = "8C-85-90-4E-11-B2", last_user = "ana", last_seen = "2026-03-30" }
+
+[[items]]
+key = "payments/api"
+source = "github"
+class = "Repository"
+type = "github_repository"
+attrs = { url = "https://github.com/acme-payments/api", language = "Go", created = "2023-05-11", default_branch = "main" }
+
+[[items]]
+key = "platform/api"
+source = "gitlab"
+class = "Repository"
+type = "gitlab_project"
+attrs = { url = "https://gitlab.example.org/platform/api", language = "Python", created = "2021-09-02", default_branch = "master" }
+
+[[expect]]
+check = "not_proposed"
+kind = "identity_link"
+items = ["ana-mbp", "ana-mbp.local"]
+same = true
+
+[[expect]]
+check = "not_proposed"
+kind = "identity_link"
+items = ["payments/api", "platform/api"]
+same = true

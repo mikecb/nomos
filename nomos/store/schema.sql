@@ -721,6 +721,40 @@ CREATE TABLE IF NOT EXISTS agent_job_finding (
 ALTER TABLE agent_job_finding ADD COLUMN IF NOT EXISTS why text;
 CREATE INDEX IF NOT EXISTS agent_job_finding_finding ON agent_job_finding (finding);
 
+-- The items in a job's bounded context that are not there for a finding:
+-- records that may be one thing, things no one owns. Why, in Nomos's words.
+CREATE TABLE IF NOT EXISTS agent_job_item (
+    job  bigint NOT NULL REFERENCES agent_job,
+    item bigint NOT NULL REFERENCES item,   -- a view item
+    why  text,
+    PRIMARY KEY (job, item)
+);
+CREATE INDEX IF NOT EXISTS agent_job_item_item ON agent_job_item (item);
+
+-- What an agent proposes about what Nomos believes (STACK 80): that two
+-- records are one thing or not, an inferred fact, an owner. Decided by the
+-- person it is to, or by Nomos's owners where it is to no one. Evidence and
+-- rationale are an agent's words: shown as untrusted.
+CREATE TABLE IF NOT EXISTS proposal (
+    id          bigserial PRIMARY KEY,
+    kind        text NOT NULL CHECK (kind IN ('identity_link', 'inferred_fact', 'owner')),
+    job         bigint REFERENCES agent_job,
+    proposed_by text NOT NULL,
+    via         jsonb NOT NULL,
+    to_person   bigint REFERENCES item,         -- a person's view item; null: Nomos's owners
+    subject     bigint[] NOT NULL,              -- the view items it is about
+    payload     jsonb NOT NULL,
+    evidence    text NOT NULL,
+    rationale   text,
+    effect      jsonb,                          -- what it would open, close or change
+    state       text NOT NULL CHECK (state IN ('open', 'applied', 'accepted', 'declined')),
+    at          timestamptz NOT NULL,
+    decided_at  timestamptz,
+    decided_by  bigint REFERENCES item,
+    note        text
+);
+CREATE INDEX IF NOT EXISTS proposal_open ON proposal (state, kind);
+
 -- Findings a triage agent says share a cause. Changes no finding's state.
 -- The cause is a model's words, drawn from estate text: shown as untrusted.
 CREATE TABLE IF NOT EXISTS finding_group (

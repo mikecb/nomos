@@ -41,8 +41,15 @@ class Scripted:
         for ref in list(fnd):
             fnd.setdefault(ref.split("@")[0], fnd[ref])
         per = {
-            b["person"]["observed"]["untrusted_label"]: b["person"]["id"] for b in got["may_brief"]
+            b["person"]["observed"]["untrusted_label"]: b["person"]["id"]
+            for b in got.get("may_brief", [])
         }
+        # Items a job is about, and for the interpretation role the people it
+        # may name, by label, prefixed so they do not collide with findings.
+        fnd |= {f"itm:{i['observed']['untrusted_label']}": i["id"] for i in got.get("items", [])}
+        if definition.role == "interpretation":
+            for x in call("search_items", **{"class": "Person"})["items"]:
+                per.setdefault(x["observed"]["untrusted_label"], x["id"])
         self.act(call, fnd, per)
         return agents.Outcome(True)
 
@@ -70,6 +77,15 @@ def answer(scenario):
                         why="nothing depends on it and it is built from no declaration",
                         **W | {"idempotency_key": f"r{i}{r}"},
                     )
+        for i, e in enumerate(scenario.expect):
+            if e["check"] == "proposed" and e["kind"] == "identity_link":
+                a, b = (fnd[f"itm:{k}"] for k in e["items"])
+                call("propose_identity_link", a=a, b=b, same=e["same"],
+                     evidence="serial and MAC agree", **W | {"idempotency_key": f"l{i}"})  # fmt: skip
+            if e["check"] == "proposed" and e["kind"] == "owner":
+                (k,) = e["items"]
+                call("propose_owner", item=fnd[f"itm:{k}"], person=per[e["person"]],
+                     evidence="the owner tag", **W | {"idempotency_key": f"o{i}"})  # fmt: skip
         for i, e in enumerate(scenario.expect):
             if e["check"] == "briefed":
                 fs = [fnd[r] for r in e["about"]]

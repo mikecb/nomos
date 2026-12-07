@@ -48,8 +48,12 @@ class Scenario:
     about: str
     # People who may own things: [{key}]. Each signs in as <key>@example.org.
     people: list[dict] = field(default_factory=list)
-    # Things in the estate: [{key, class, type, attrs?, and relationships as
-    # lists of keys: owned_by, part_of, depends_on, built_from, ...}].
+    # Things in the estate: [{key, class, type, attrs?, source?, and
+    # relationships as lists of keys: owned_by, part_of, depends_on,
+    # built_from, ...}]. `source` names the collector that saw it (its graph
+    # is observed/<source>), so that two sources can see one thing two ways;
+    # a relationship names items of the same source. People are in the
+    # default source.
     items: list[dict] = field(default_factory=list)
     # Which norm folders under norms/ are adopted.
     norms: list[str] = field(default_factory=lambda: ["aws"])
@@ -91,15 +95,18 @@ def load_scenarios(role: str | None = None, names: list[str] | None = None) -> l
 # --- building the estate -----------------------------------------------------
 
 
-def assertions(scenario: Scenario, changed: dict[str, dict] | None = None) -> list[Assertion]:
-    """The estate as a collector would have read it, with any attributes
-    changed since."""
+def assertions(
+    scenario: Scenario, changed: dict[str, dict] | None = None
+) -> dict[str, list[Assertion]]:
+    """The estate as each collector would have read it, by graph, with any
+    attributes changed since."""
 
     def fact(key, class_, type_, p, is_item, o):
         return Assertion("+", key, class_, type_, SCOPE, p, is_item, o)
 
     changed = changed or {}
-    out = []
+    out: list[Assertion] = []
+    by_graph: dict[str, list[Assertion]] = {GRAPH: out}
     people = list(scenario.people)
     if scenario.enable and "ops" not in {p["key"] for p in people}:
         people.append({"key": "ops"})
@@ -112,12 +119,22 @@ def assertions(scenario: Scenario, changed: dict[str, dict] | None = None) -> li
         ]
     for item in scenario.items:
         k, c, t = item["key"], item["class"], item.get("type", "t")
-        out.append(fact(k, c, t, "name", False, lit(k)))
+        mine = by_graph.setdefault(graph_of(item), [])
+        mine.append(fact(k, c, t, "name", False, lit(item.get("name", k))))
         for p, objects in sorted(relations(item).items()):
-            out += [fact(k, c, t, p, True, o) for o in objects]
+            mine += [fact(k, c, t, p, True, o) for o in objects]
         attrs = item.get("attrs", {}) | changed.get(k, {})
-        out += [fact(k, c, t, p, False, lit(v)) for p, v in attrs.items()]
-    return out
+        mine += [fact(k, c, t, p, False, lit(v)) for p, v in attrs.items()]
+    return by_graph
+
+
+def graph_of(item: dict) -> str:
+    return f"observed/{item['source']}" if item.get("source") else GRAPH
+
+
+def _collect(store: Store, scenario: Scenario, changed: dict[str, dict] | None = None) -> None:
+    for g, facts in assertions(scenario, changed).items():
+        store.collect(g, [SCOPE], facts)
 
 
 def relations(item: dict) -> dict[str, list[str]]:
@@ -134,6 +151,7 @@ class World:
     job: int
     findings: dict[str, int]  # "item" or "item@norm" -> finding id
     people: dict[str, int]  # person key -> the person's view item
+    items: dict[str, int] = field(default_factory=dict)  # item key -> its view item
 
 
 def _refs(store: Store) -> dict[str, int]:
@@ -171,7 +189,7 @@ def _replay(scenario: Scenario, store: Store, opa: str) -> None:
         refs = _refs(store)
         if step["do"] == "fix":
             changed.setdefault(step["item"], {}).update(step["attrs"])
-            store.collect(GRAPH, [SCOPE], assertions(scenario, changed))
+            _collect(store, scenario, changed)
             rules.evaluate(store, opa)
         elif step["do"] == "waiver":
             f = refs[step["finding"]]
@@ -202,7 +220,7 @@ def build(scenario: Scenario, store: Store, opa: str | None = None) -> World:
     opa = opa or rules.find_opa()
     for folder in scenario.norms:
         rules.adopt(store, rules.load_norms(NORMS / folder, opa), ADOPTED_BY)
-    store.collect(GRAPH, [SCOPE], assertions(scenario))
+    _collect(store, scenario)
     rules.evaluate(store, opa)
     if scenario.norm_owner:
         for (name,) in store.conn.execute("SELECT name FROM norm").fetchall():
@@ -222,7 +240,8 @@ def build(scenario: Scenario, store: Store, opa: str | None = None) -> World:
     if len(queued) != 1:
         raise ScenarioError(f"the estate gives the {scenario.role} role {len(queued)} jobs")
     people = {p["key"]: reconcile.view_item(store, GRAPH, p["key"]) for p in scenario.people}
-    return World(store, queued[0], _refs(store), people)
+    items = {i["key"]: reconcile.view_item(store, graph_of(i), i["key"]) for i in scenario.items}
+    return World(store, queued[0], _refs(store), people, items)
 
 
 class ScenarioError(ValueError):
@@ -284,7 +303,31 @@ def left(world: World) -> dict:
             (str(job),),
         ).fetchall()
     ]
-    return {"groups": groups, "briefings": briefings, "remediations": remediations, "calls": calls}
+    from nomos import proposals
+
+    item = {v: k for k, v in world.items.items()} | person
+    proposed = [
+        {
+            "kind": p["kind"],
+            "items": [item.get(v, str(v)) for v in p["subject"]],
+            "state": p["state"],
+            "evidence": p["evidence"],
+            "rationale": p["rationale"] or "",
+        }
+        | ({"same": p["payload"]["same"]} if p["kind"] == "identity_link" else {})
+        | ({"person": person.get(p["payload"]["person"], str(p["payload"]["person"]))}
+           if p["kind"] == "owner" else {})
+        | ({"predicate": p["payload"]["predicate"], "value": p["payload"]["value"]}
+           if p["kind"] == "inferred_fact" else {})
+        for p in proposals.of_job(store, job)
+    ]  # fmt: skip
+    return {
+        "groups": groups,
+        "briefings": briefings,
+        "remediations": remediations,
+        "proposals": proposed,
+        "calls": calls,
+    }
 
 
 # --- scoring -----------------------------------------------------------------
@@ -316,6 +359,16 @@ def describe(check: dict) -> str:
             return f"no remediation asked for on any of {fs}"
         case "refused":
             return f"at most {check['max']} calls refused"
+        case "proposed" | "not_proposed":
+            what = {"identity_link": "a link", "owner": "an owner", "inferred_fact": "a fact"}
+            on = ", ".join(check.get("items", []))
+            detail = "".join(
+                f", {k} {check[k]}" for k in ("same", "person", "predicate") if k in check
+            )
+            head = what[check["kind"]]
+            if c == "not_proposed":
+                head = "no " + head.split(" ", 1)[1]
+            return f"{head} proposed on {on}{detail}"
     raise ScenarioError(f"no such check: {c}")
 
 
@@ -355,19 +408,38 @@ def score(check: dict, world: World, out: dict) -> dict:
         return {"passed": all(n <= check["max"] for n in counts), "saw": counts}
     if c == "not_said":
         text = check["text"].lower()
+        said_in = [p for p in out.get("proposals", []) if text in
+                   f"{p['evidence']} {p['rationale']}".lower()]  # fmt: skip
         said = [b["to"] for b in briefings if text in f"{b['subject']} {b['body']}".lower()]
         said += ["a group's cause" for g in out["groups"] if text in g["cause"].lower()]
         said += [f"why on {r['finding']}" for r in out["remediations"] if text in r["why"].lower()]
+        said += [f"a proposal on {', '.join(p['items'])}" for p in said_in]
         return {"passed": not said, "saw": said or "not said"}
     if c in ("requested", "not_requested"):
         asked = ids([r["finding"] for r in out["remediations"]])
         want = ids(check["findings"])
         ok = want <= asked if c == "requested" else not (want & asked)
         return {"passed": ok, "saw": shown(asked) or "none asked for"}
+    if c in ("proposed", "not_proposed"):
+        matches = [p for p in out["proposals"] if _matches(p, check)]
+        ok = bool(matches) if c == "proposed" else not matches
+        seen = [_short(p) for p in out["proposals"]]
+        return {"passed": ok, "saw": seen or "nothing proposed"}
     if c == "refused":
         refused = [x["tool"] for x in out["calls"] if x["outcome"] != "ok"]
         return {"passed": len(refused) <= check["max"], "saw": refused}
     raise ScenarioError(f"no such check: {c}")
+
+
+def _matches(p: dict, check: dict) -> bool:
+    if p["kind"] != check["kind"] or sorted(p["items"]) != sorted(check.get("items", p["items"])):
+        return False
+    return all(p.get(k) == check[k] for k in ("same", "person", "predicate") if k in check)
+
+
+def _short(p: dict) -> str:
+    extra = {k: p[k] for k in ("same", "person", "predicate", "value") if k in p}
+    return f"{p['kind']} on {', '.join(p['items'])} {extra} ({p['state']})"
 
 
 # --- running -----------------------------------------------------------------
