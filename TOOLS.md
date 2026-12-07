@@ -5,8 +5,10 @@ Status: draft v0.3 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md),
 
 The tool interface is how every agent, a person's or the platform's, works
 with Nomos. It is served over the Model Context Protocol. There are 61
-tools, each named for a task someone actually has. Forty-eight are built
-(STACK 25, 27, 32, 52, 54, 64, 66, 68, 77, 80, 82, 83, 84): `whoami`, `list_my_actions`, `search_items`, `get_item`,
+tools, each named for a task someone actually has. Fifty-five are built
+(STACK 25, 27, 32, 52, 54, 64, 66, 68, 77, 80, 82, 83, 84, 85): `whoami`, `list_my_actions`, `search_items`, `get_item`,
+`explain_view`, `get_history`, `diff`, `find_path`, `evaluate`, `get_system`
+and `assert_not_same` (STACK 85),
 `list_norms`, `get_norm`, `propose_norm` and `propose_baseline` (STACK 83),
 `propose_retirement` (STACK 84), `get_neighbourhood`, `draft_human_action`, `get_approval`, `reach`, `what_if`,
 `list_systems`, `list_findings`, `get_finding`, `acknowledge_finding`,
@@ -107,12 +109,12 @@ effective severity, then age.
 |---|---|---|
 | `search_items` | Read | Find items by class, type, system, owner, attribute or text. |
 | `get_item` | Read | One item: its class and type, its attributes in the reconciled view, its owner and custodian with the path that gives each, its system, its profiles, and its open findings. |
-| `explain_view` | Read | For one item, where each attribute's value came from: every source's claim, which won and by which precedence rule, and the identity links that joined its records. |
-| `get_history` | Read | The timeline of an item or of one of its facts: each value, when it held, when Nomos learned it, and which run saw it. |
-| `diff` | Read | What changed for an item, a system or a selector between two times: facts added, removed and changed, with the actor where an event source names one. |
+| `explain_view` | Read | For one item, where each attribute's value came from: every source's claim, which won and by which precedence rule, and the identity links that joined its records. Built (STACK 85) for attributes; a relationship is taken from every source, so has no winner to explain. Names each source record `rec_`, for `assert_not_same`. |
+| `get_history` | Read | The timeline of an item or of one of its facts: each value, when it held, when Nomos learned it, and which run saw it. Built (STACK 85): the newest 200 versions. |
+| `diff` | Read | What changed for an item, a system or a selector between two times: facts added, removed and changed, with the actor where an event source names one. Built (STACK 85) without actors, as no source Nomos reads names one; a system is the members it holds now. |
 | `get_neighbourhood` | Read | What an item is related to, along chosen verbs, to a chosen depth. Built one step deep, both ways, saying how well each relationship is known (STACK 64). |
 | `reach` | Read | What can reach an item, or what an item can reach, along chosen verbs, optionally avoiding kinds or systems. See 3.1. |
-| `find_path` | Read | One or more paths between two items or selectors, with each hop's fact and source. |
+| `find_path` | Read | One or more paths between two items or selectors, with each hop's fact and source. Built (STACK 85) with at least one end an item; each further path shares no item with those before it. |
 | `get_instances` | Read | The log of short-lived instances of an immutable template: what ran where, when, from which version. |
 | `get_document` | Read | A stored configuration document by its hash, as `untrusted_` text. |
 
@@ -131,7 +133,7 @@ effective severity, then age.
 | Tool | Tier | Purpose |
 |---|---|---|
 | `list_systems` | Read | Systems the caller can see, confirmed and candidate: candidates proposed to the caller, and those with no likely owner (`unclaimed`). |
-| `get_system` | Read | One system: owner, membership rule, composition, each catalog attribute with its basis, the evidence of who operates it, and its control results. |
+| `get_system` | Read | One system: owner, membership rule, composition, each catalog attribute with its basis, the evidence of who operates it, and its control results. Built (STACK 85): who operates it is the accounts and organisations its members sit in, as the catalog feed gives it; a candidate is named by its number. |
 | `propose_system` | Write | A candidate system: a membership rule, the evidence that the items belong together, and a likely owner. Always a proposal to that person. |
 | `confirm_system` | Decide | The owner confirms a candidate, with any correction to its name or rule, and may assert its criticality tier against Pallas's wording of it. It then has a permanent identifier and enters the catalog. A candidate with no likely owner is confirmed by whoever takes it, who becomes its owner. |
 | `assert_attribute` | Decide | The owner states a catalog attribute of their system: data kinds, where it serves, customer-facing, criticality tier, contains AI. An assertion is a source and outranks inference. |
@@ -144,7 +146,7 @@ effective severity, then age.
 |---|---|---|
 | `record_inferred_fact` | Write | A fact concluded from other facts or from a document, with the evidence it rests on. Stored as inferred, ranked below every collected source. Applied if it changes no finding; otherwise a proposal. |
 | `propose_identity_link` | Write | That two source records are, or are not, the same item, with evidence. Applied if an identification rule makes it; a proposal if it rests on judgement or would open or close a finding. |
-| `assert_not_same` | Decide | A person states that two records are different things. No rule or agent overrides it. |
+| `assert_not_same` | Decide | A person states that two records are different things. No rule or agent overrides it. Built (STACK 85) for someone who answers for one of the two, or Nomos's owners. |
 | `propose_mapping` | Write | Map an unmapped type or predicate onto a class or general verb. Applied if it changes no finding; otherwise a proposal to Nomos's owners. |
 
 ### 2.6 Norms and bindings
@@ -153,7 +155,7 @@ effective severity, then age.
 |---|---|---|
 | `list_norms` | Read | Norms by set, origin, owner, class or sub-control, with how much of each one's scope is evaluated. |
 | `get_norm` | Read | One norm: its Rego, what it declares it needs, its owner, rationale, base severity, tests, versions, the action it names, and its current counts of conforming, deviating and unknown. |
-| `evaluate` | Read | Evaluate a norm against an item or selector now or as of a date, and return the result with the facts used. Records nothing. |
+| `evaluate` | Read | Evaluate a norm against an item or selector now or as of a date, and return the result with the facts used. Records nothing. Built (STACK 85) for adopted norms; as of a date only for a norm that reads the item's own facts. |
 | `what_if` | Read | The effect of a hypothetical: a new or changed norm, a binding, a changed fact, an identity link. Returns the findings and control results that would open, close or change, and whose they are. Records nothing. See 3.2. |
 | `propose_norm` | Write | A new norm or a change to one: the Rego module with its declarations, its tests, owner, rationale and base severity. Always a proposal to the norm's owner, shown with its what-if. See 3.3. |
 | `propose_baseline` | Write | A norm drafted from what is observed to be usual, with the share that already conforms and the exceptions listed. Always a proposal. |

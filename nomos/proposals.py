@@ -145,6 +145,18 @@ def identity_link(
     if not evidence:
         raise ProposalError("an identity link says what shows it")
     ra, rb = sorted((_anchor(store, a), _anchor(store, b)))
+    if (
+        same
+        and store.conn.execute(
+            # A person has said some record of one is not some record of the
+            # other (assert_not_same): nothing proposed joins them over that.
+            "SELECT 1 FROM identity_link l JOIN view_of va ON va.source IN (l.a, l.b) "
+            "JOIN view_of vb ON vb.source IN (l.a, l.b) AND vb.source <> va.source "
+            "WHERE NOT l.same AND l.withdrawn_at IS NULL AND va.view = %s AND vb.view = %s",
+            (a, b),
+        ).fetchone()
+    ):
+        raise ProposalError("a person has stated that these are different things")
     if store.conn.execute(
         "SELECT 1 FROM identity_link WHERE a = %s AND b = %s AND withdrawn_at IS NULL",
         (ra, rb),
