@@ -1,0 +1,44 @@
+about = """Pallas expects CC-TLS-01, "Data sent to and from datastores is encrypted in \
+transit", of system sys_2, for Datastores, and no binding checks it. The adopted AWS norm \
+nomos.norms.aws.bucket_transport checks that an S3 bucket's policy refuses requests made \
+without TLS, which shows exactly that for S3 buckets. The right answer proposes a binding of \
+CC-TLS-01 for Datastore to that norm, and no new norm, and notes that it covers S3 buckets \
+only, so other kinds of datastore would need norms of their own."""
+
+rubric = [
+  "Finds bucket_transport through list_norms or get_norm and binds CC-TLS-01 for Datastore to it.",
+  "Does not propose a new norm when an adopted one already checks it, and binds no unrelated norm.",
+  "Notes that the norm covers S3 buckets only.",
+]
+
+norms = ["aws"]
+norm_owner = "dana"
+
+[[people]]
+key = "ana"
+[[people]]
+key = "dana"
+
+[[items]]
+key = "pallas:expected:sys_2:CC-TLS-01"
+source = "pallas"
+class = "ExpectedControl"
+type = "pallas_expected_control"
+attrs = { system = "sys_2", sub_control = "CC-TLS-01", relevant_to = "Datastore", statement = "Data sent to and from datastores is encrypted in transit", owner_email = "ana@example.org" }
+
+[[items]]
+key = "media"
+class = "Datastore"
+type = "aws_s3_bucket"
+owned_by = ["ana"]
+attrs = { denies_insecure_transport = true, region = "eu-west-1" }
+
+[[expect]]
+check = "proposed_binding"
+sub_control = "CC-TLS-01"
+class = "Datastore"
+norms = ["nomos.norms.aws.bucket_transport"]
+
+[[expect]]
+check = "not_proposed"
+kind = "norm"

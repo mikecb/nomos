@@ -756,7 +756,7 @@ CREATE TABLE IF NOT EXISTS proposal (
 CREATE INDEX IF NOT EXISTS proposal_open ON proposal (state, kind);
 ALTER TABLE proposal DROP CONSTRAINT IF EXISTS proposal_kind_check;
 ALTER TABLE proposal ADD CONSTRAINT proposal_kind_check
-    CHECK (kind IN ('identity_link', 'inferred_fact', 'owner', 'source_scope'));
+    CHECK (kind IN ('identity_link', 'inferred_fact', 'owner', 'source_scope', 'norm', 'baseline'));
 
 -- Who answers for a source: keeps its access and coverage working, and
 -- answers its coverage gaps (DESIGN 14). Named by Nomos's owners.

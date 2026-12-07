@@ -428,6 +428,110 @@ def queue_coverage(store: Store, batch: int = BATCH) -> list[int]:
     )
 
 
+def _usual(store: Store) -> list[dict]:
+    """Settings most items of a kind share and some do not, that no norm
+    reads: where a baseline may belong. Only true and false: a setting,
+    not a name or a size."""
+    from nomos import proposals, reconcile
+
+    rows = store.conn.execute(
+        "SELECT v.class, v.type, dp.name, dv.v, array_agg(v.id ORDER BY v.id) FROM item v "
+        "JOIN fact_current f ON f.s = v.id AND f.g = v.g AND NOT f.o_is_item "
+        "JOIN dict_predicate dp ON dp.id = f.p JOIN dict_value dv ON dv.id = f.o "
+        "WHERE v.g = %s AND v.class NOT IN ('Person', 'Team', 'Lead', 'ExpectedControl') "
+        "AND dv.v IN ('true', 'false') GROUP BY 1, 2, 3, 4",
+        (store.graph(reconcile.VIEW),),
+    ).fetchall()
+    by: dict[tuple, dict[bool, list[int]]] = {}
+    for cls, typ, pred, val, ids in rows:
+        by.setdefault((cls, typ, pred), {})[val == "true"] = ids
+    out = []
+    for (cls, typ, pred), vals in sorted(by.items()):
+        stated = sum(len(v) for v in vals.values())
+        usual, ids = max(vals.items(), key=lambda kv: len(kv[1]))
+        if (stated < proposals.BASELINE_MIN or len(vals) < 2
+                or len(ids) / stated < proposals.BASELINE_SHARE):  # fmt: skip
+            continue
+        if proposals._norms_reading(store, cls, typ, pred):
+            continue
+        out.append({"class": cls, "type": typ, "predicate": pred, "usual": usual,
+                    "conform": len(ids), "stated": stated,
+                    "items": sorted(i for v in vals.values() for i in v)})  # fmt: skip
+    return out
+
+
+def _unbound(store: Store) -> dict[int, str]:
+    """Pallas's expectations, as items, of sub-controls with no binding in
+    force for a class they are relevant to, and not said to be unbindable."""
+    from nomos import controls, reconcile
+    from nomos.collect import pallas
+
+    bound = controls.in_force(store)
+    unbindable = {r[0] for r in store.conn.execute("SELECT sub_control FROM unbindable")}
+    out: dict[int, str] = {}
+    for e in controls.expected(store):
+        sub = e["sub_control"]
+        missing = [c for c in e["relevant_to"] or [] if c not in bound.get(sub, {})]
+        if sub in unbindable or not missing:
+            continue
+        view = reconcile.view_item(store, pallas.GRAPH, pallas.key_of(e["system"], sub))
+        if view is not None:
+            out[view] = f"{sub} has no binding for {', '.join(sorted(missing))}"
+    return out
+
+
+def norm_reasons(store: Store) -> tuple[dict[int, str], dict[int, str]]:
+    """({finding: why}, {item: why}) for the norm role: findings whose owner
+    disputes the norm, expectations with no binding, and usual settings."""
+    from nomos import answers
+
+    open_ = [r[0] for r in store.conn.execute("SELECT id FROM finding WHERE state = 'open'")]
+    disputed = {
+        f: "its owner disputes the norm"
+        for f, st in answers.standing(store, open_).items()
+        if st["dispute"]
+    }
+    items = _unbound(store)
+    for u in _usual(store):
+        kind = f"{u['class']}/{u['type']}"
+        why = (f"usual: {u['predicate']} is {str(u['usual']).lower()} on {u['conform']} of "
+               f"{u['stated']} {kind} items")  # fmt: skip
+        for i in u["items"]:
+            items.setdefault(i, why)
+    return disputed, items
+
+
+def queue_norm(store: Store, batch: int = BATCH) -> list[int]:
+    """A job for each batch of disputes, unbound expectations and usual
+    settings, each given once per reason."""
+    findings_why, items_why = norm_reasons(store)
+    given_f, given_i = _given(store, "norm"), _given_items(store, "norm")
+    work = [("f", f, w) for f, w in findings_why.items() if (f, w) not in given_f]
+    work += [("i", i, w) for i, w in items_why.items() if (i, w) not in given_i]
+    out = []
+    for n in range(0, len(work), batch):
+        chunk = work[n : n + batch]
+        fs = {x: w for k, x, w in chunk if k == "f"}
+        job = queue(
+            store,
+            "norm",
+            f"{len(chunk)} things that may need a norm or a binding: findings whose owner "
+            "disputes the norm, expectations from Pallas with no binding, and settings most "
+            "items of a kind share. For each, propose a binding where an adopted norm already "
+            "checks it, a new or changed norm where none does and one should, a baseline where "
+            "a usual setting ought to be kept, or nothing; then complete the job.",
+            list(fs),
+            fs,
+        )
+        with store.conn.cursor() as cur:
+            cur.executemany(
+                "INSERT INTO agent_job_item (job, item, why) VALUES (%s, %s, %s)",
+                [(job, x, w) for k, x, w in chunk if k == "i"],
+            )
+        out.append(job)
+    return out
+
+
 QUEUES = {
     "triage": queue_triage,
     "remediation": queue_remediation,
@@ -436,6 +540,7 @@ QUEUES = {
     "interpretation": queue_interpretation,
     "discovery": queue_discovery,
     "coverage": queue_coverage,
+    "norm": queue_norm,
 }
 
 

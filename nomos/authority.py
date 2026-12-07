@@ -195,7 +195,7 @@ def job_scope(store: Store, job: int) -> Scope:
     """What a platform agent may read for one job: the job's findings, their
     items, what those are part of and what they depend on, and for the
     remediation role what a change to them could affect, and for the
-    interpretation role the people it may propose as owners, and for the
+    interpretation and norm roles the people it may propose as owners, and for the
     discovery and coverage roles what named each lead and what that is part
     of. Nothing else, and
     never a person's use. It answers for nothing."""
@@ -212,9 +212,9 @@ def job_scope(store: Store, job: int) -> Scope:
     for xs in graph.edges(store, items, [DEPENDS], "out").values():
         context.update(xs)
     (role,) = store.conn.execute("SELECT role FROM agent_job WHERE id = %s", (job,)).fetchone()
-    if role == "interpretation":
-        # To propose an owner it must be able to name one: the people Nomos
-        # knows, as anyone signed in can find them.
+    if role in ("interpretation", "norm"):
+        # To propose an owner, of an item or a new norm, it must be able to
+        # name one: the people Nomos knows, as anyone signed in can find them.
         context.update(
             r[0]
             for r in store.conn.execute(

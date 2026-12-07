@@ -5,13 +5,14 @@ Status: draft v0.3 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md),
 
 The tool interface is how every agent, a person's or the platform's, works
 with Nomos. It is served over the Model Context Protocol. There are 61
-tools, each named for a task someone actually has. Forty-four are built
-(STACK 25, 27, 32, 52, 54, 64, 66, 68, 77, 80, 82): `whoami`, `list_my_actions`, `search_items`, `get_item`,
-`list_norms`, `get_neighbourhood`, `draft_human_action`, `get_approval`, `reach`, `what_if`,
+tools, each named for a task someone actually has. Forty-seven are built
+(STACK 25, 27, 32, 52, 54, 64, 66, 68, 77, 80, 82, 83): `whoami`, `list_my_actions`, `search_items`, `get_item`,
+`list_norms`, `get_norm`, `propose_norm` and `propose_baseline` (STACK 83), `get_neighbourhood`, `draft_human_action`, `get_approval`, `reach`, `what_if`,
 `list_systems`, `list_findings`, `get_finding`, `acknowledge_finding`,
 `request_waiver`, `dispute_norm`, `decide_waiver`, `confirm_system`,
 `list_bindings`, `get_control_result`, `propose_binding`,
-`decide_proposal` (for bindings, identity links and inferred facts),
+`decide_proposal` (for bindings, identity links, inferred facts, source
+changes, norms and baselines),
 `propose_identity_link`, `record_inferred_fact`, `propose_owner` and
 `list_sources`, `get_coverage` (for an item or a source; a selector or norm
 is not yet), `list_leads`, `get_run` and `request_run` (STACK 82), and
@@ -354,6 +355,26 @@ Rules
   where a needed fact is unknown.
 - The effect is computed at the time of the proposal and again when the
   owner decides, since the estate will have moved.
+
+Built (STACK 83), with these differences so far:
+
+- The input is `rego`, `tests`, `owner` (for a new norm), `evidence` and
+  `rationale`. Severity and origin are what the module declares.
+- It is refused if the module does not parse, its declaration is not one
+  Nomos can read, its package is not under `nomos.norms.`, it calls a
+  builtin a norm may not (the network, the host, the clock, randomness:
+  `rules.UNCONTAINED`), or its tests are missing or fail. Which kinds of
+  case the tests cover is not checked yet: OPA does not say, and "unknown"
+  is decided by Nomos, not the rule, so a test cannot show it.
+- `checks.tests` gives passed and failed; `effect` gives `opens`, `closes`
+  and `changes`, as the other proposals do.
+- A change goes to the norm's owner. A new norm goes to the owner proposed;
+  with none, to Nomos's owners. Accepting it prepares an `adopt_norms` draft
+  (2.9) as the person who accepted, which Nomos's owners commit; for a new
+  norm the draft also makes the proposed owner its owner. `action` is not
+  taken yet.
+- The effect is computed when the proposal is made; the draft computes it
+  again when it is prepared, and refuses to commit once the norm has moved.
 
 ### 3.4 `request_remediation`
 

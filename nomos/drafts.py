@@ -121,7 +121,17 @@ def _check_adopt(store: Store, args: dict) -> dict:
         except (subprocess.CalledProcessError, ValueError) as e:
             why = getattr(e, "stderr", None) or str(e)
             raise ValueError(f"rego: not a norm Nomos can read: {why.strip()[:300]}") from e
-    return {"rego": modules}
+    out = {"rego": modules}
+    owners = args.get("owners") or {}
+    if owners:
+        # Who owns each new norm once adopted: {norm: per_ identifier}.
+        names = set(_adopt_names(out))
+        if not isinstance(owners, dict) or not set(owners) <= names:
+            raise ValueError("owners: {norm: person} for norms in rego")
+        for name, person in owners.items():
+            _view(store, person, field_="owners")
+        out["owners"] = owners
+    return out
 
 
 def _adopt_names(args: dict) -> list[str]:
@@ -131,6 +141,8 @@ def _adopt_names(args: dict) -> list[str]:
 def _adopt(store: Store, p: Principal, args: dict) -> None:
     opa = rules.find_opa()
     decide.adopt_norms(store, p, [whatif._norm(m, opa) for m in args["rego"]])
+    for name, person in (args.get("owners") or {}).items():
+        decide.set_norm_owner(store, p, name, _record(store, _view(store, person)))
 
 
 def _check_norm(store: Store, args: dict) -> dict:
@@ -234,6 +246,9 @@ KINDS: dict[str, Kind] = {
                 + ", ".join(
                     f"{n} ({'a new version' if _norm_version(s, n) else 'new'})"
                     for n in _adopt_names(a)
+                )
+                + "".join(
+                    f"; {person} owns {n}" for n, person in sorted((a.get("owners") or {}).items())
                 )
             ),
             commit=_adopt,

@@ -124,10 +124,15 @@ Building has started. What exists:
 - `nomos/jobs.py`, `nomos/agents/`: platform agents run as jobs. Each job
   acts under its own identity, which reads only the job's findings and holds
   only its role's tools. Three runners: Claude Code (testing), the Claude API
-  loop in the worker, and Claude Managed Agents. Three roles so far: triage
+  loop in the worker, and Claude Managed Agents. Eight roles: triage
   (group findings by cause and brief each owner), remediation (ask for an
-  enabled action where it is safe) and briefing (tell owners what changed
-  and what is due). `nomos/evals/`: scenarios
+  enabled action where it is safe), briefing (tell owners what changed
+  and what is due), identity (propose that two records are one thing),
+  interpretation (propose owners and facts that follow), discovery (ask
+  for the runs that would describe a lead), coverage (find why Nomos cannot
+  see something) and norm (propose norms, baselines and bindings).
+  Everything an agent proposes goes to a person who decides it.
+  `nomos/evals/`: scenarios
   with known right answers, run through a real runner and scored on what the
   agent leaves in the store (`nomos eval`; results in
   `docs/agent-evals.md`).
@@ -145,9 +150,9 @@ Runs at full design size are written up in STACK 13, with the raw results
 in `docs/loadtest/`. The slice from GitHub to findings is STACK 15, with
 what it leaves out; the reconciler is STACK 16, ownership and systems STACK 17,
 the feeds STACK 18, routing STACK 19,
-answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24, reads and tools STACK 25, control results STACK 26, severity STACK 27, Pallas's feeds STACK 28, access against acknowledgements STACK 29, OSCAL and OCSF exports STACK 30, IAM's account of use STACK 49, Google's STACK 50, last sign-in STACK 51, what-if STACK 52, Kubernetes STACK 53, the actuator STACK 54, UniFi STACK 69, a UniFi site's system STACK 70, the agent runtime STACK 77, agent evaluations STACK 78, the remediation and briefing agents STACK 79, proposals and the identity and interpretation agents STACK 80, service tokens for the feeds STACK 81, sources, leads and the discovery and coverage agents STACK 82.
+answers STACK 20, sign-in STACK 21, decisions STACK 22, the directory STACK 23, team leads STACK 24, reads and tools STACK 25, control results STACK 26, severity STACK 27, Pallas's feeds STACK 28, access against acknowledgements STACK 29, OSCAL and OCSF exports STACK 30, IAM's account of use STACK 49, Google's STACK 50, last sign-in STACK 51, what-if STACK 52, Kubernetes STACK 53, the actuator STACK 54, UniFi STACK 69, a UniFi site's system STACK 70, the agent runtime STACK 77, agent evaluations STACK 78, the remediation and briefing agents STACK 79, proposals and the identity and interpretation agents STACK 80, service tokens for the feeds STACK 81, sources, leads and the discovery and coverage agents STACK 82, norms proposed and the norm agent STACK 83.
 
-Not yet: the other collectors, most of the tools, the norm agent role; automatic remediation.
+Not yet: the other collectors, most of the tools; automatic remediation.
 
 ## Running it
 

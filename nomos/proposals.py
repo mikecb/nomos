@@ -15,6 +15,11 @@ it, so it is kept apart and ranked below what collectors saw:
 - An owner for an item that has none is a proposal to the person proposed,
   who accepts or declines it. Accepted, it is an assertion (`asserted/
   ownership`), which outranks every collected source.
+- A new norm, a change to one, or a baseline (a norm drawn from what is
+  usual) is a proposal to the norm's owner, or for a new norm to the owner
+  proposed for it, shown with its checks and its what-if. Adopting a norm
+  is Nomos's owners' act (DESIGN 13.4), so accepting one prepares the draft
+  that adopts it, for them to commit.
 
 Every proposal records the job and the identity that made it, its evidence
 and rationale (an agent's words, shown as untrusted), and who decided it.
@@ -23,6 +28,10 @@ and rationale (an agent's words, shown as untrusted), and who decided it.
 from __future__ import annotations
 
 import json
+import re
+import subprocess
+import tempfile
+from pathlib import Path
 
 from psycopg.types.json import Jsonb
 
@@ -36,7 +45,13 @@ INFERRED = "inferred/agents"
 ASSERTED = "asserted/ownership"
 INFERRED_RANK = 2_000_000_000  # below every collected source
 ASSERTED_RANK = 0  # above every collected source
-KINDS = ("identity_link", "inferred_fact", "owner", "source_scope")
+KINDS = ("identity_link", "inferred_fact", "owner", "source_scope", "norm", "baseline")
+NORM_PACKAGE = "nomos.norms."
+SEVERITIES = ("critical", "high", "medium", "low")
+# A baseline is what most items of a kind already do: at least this many
+# items state the setting, and at least this share of them agree.
+BASELINE_MIN = 5
+BASELINE_SHARE = 0.8
 
 
 class ProposalError(ValueError):
@@ -269,6 +284,229 @@ def source_scope(
                    evidence, rationale, None)  # fmt: skip
 
 
+def _opa_test(rego: str, tests: str, opa: str) -> dict:
+    """Run a norm's tests with it, contained as the norm is."""
+    from nomos import rules
+
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "norm.rego").write_text(rego)
+        (Path(d) / "norm_test.rego").write_text(tests)
+        try:
+            rules.check_contained(d, opa)
+        except ValueError as e:
+            raise ProposalError(f"tests: not Rego Nomos will run: {e}") from e
+        p = subprocess.run([opa, "test", "--format", "json", d], capture_output=True, text=True)
+    try:
+        results = json.loads(p.stdout or "null") or []
+    except ValueError:
+        results = None
+    if not isinstance(results, list):
+        raise ProposalError(f"tests: {(p.stderr or p.stdout).strip()[:400]}")
+    failed = [r["name"] for r in results if r.get("fail") or r.get("error")]
+    if not results:
+        raise ProposalError("tests: there are none; a norm comes with tests of what deviates "
+                            "and what does not")  # fmt: skip
+    return {"passed": len(results) - len(failed), "failed": len(failed), "failing": failed}
+
+
+def _person_item(store: Store, view: int | None) -> int | None:
+    if view is None:
+        return None
+    (cls,) = store.conn.execute("SELECT class FROM item WHERE id = %s", (view,)).fetchone()
+    if cls not in ("Person", "Team"):
+        raise ProposalError("a norm's owner is a person or a team")
+    return view
+
+
+def norm(
+    store: Store,
+    p: Principal,
+    rego: str,
+    tests: str,
+    owner: int | None,
+    rationale: str,
+    evidence: str | None = None,
+    kind: str = "norm",
+    extra: dict | None = None,
+    subject: list[int] | None = None,
+) -> int:
+    """A new norm or a new version of one, with its tests. A proposal to the
+    norm's owner (a new norm's: the owner proposed, else Nomos's owners)."""
+    from nomos import rules, whatif
+
+    if not rationale:
+        raise ProposalError("a norm says why it is right")
+    opa = rules.find_opa()
+    try:
+        n = whatif._norm(rego, opa)
+    except (subprocess.CalledProcessError, ValueError) as e:
+        why = getattr(e, "stderr", None) or str(e)
+        raise ProposalError(f"rego: not a norm Nomos can read: {why.strip()[:400]}") from e
+    if not n.name.startswith(NORM_PACKAGE):
+        raise ProposalError(f"rego: a norm's package is under {NORM_PACKAGE}")
+    if n.severity not in SEVERITIES:
+        raise ProposalError(f"rego: severity is one of {', '.join(SEVERITIES)}")
+    checks = {"parses": True, "declarations_valid": True, "tests": _opa_test(rego, tests, opa)}
+    if checks["tests"]["failed"]:
+        raise ProposalError(f"tests: {', '.join(checks['tests']['failing'])} fail")
+    current = store.conn.execute(
+        "SELECT version FROM norm WHERE name = %s AND retired_at IS NULL", (n.name,)
+    ).fetchone()
+    if current and current[0] == n.version:
+        raise ProposalError(f"{n.name} is adopted as written already")
+    if store.conn.execute(
+        "SELECT 1 FROM proposal WHERE kind IN ('norm', 'baseline') AND state = 'open' "
+        "AND payload->>'norm' = %s",
+        (n.name,),
+    ).fetchone():
+        raise ProposalError(f"a version of {n.name} is already proposed")
+    if current:
+        to = answers.norm_owner(store, n.name)  # a change goes to whoever owns it now
+    else:
+        to = _person_item(store, owner)
+    change = {"type": "change_norm" if current else "add_norm", "rego": rego}
+    e = effect(store, [change])
+    payload = {
+        "norm": n.name,
+        "version": n.version,
+        "title": n.title,
+        "severity": n.severity,
+        "origin": n.meta.get("origin") or ("baseline" if kind == "baseline" else "nomos"),
+        "change": change["type"],
+        "rego": rego,
+        "tests": tests,
+        "checks": checks,
+        "owner": to if not current else None,
+    } | (extra or {})
+    return _create(store, kind, p, to, subject or [], payload, evidence or rationale, rationale,
+                   e)  # fmt: skip
+
+
+_NAME = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
+
+
+def _norms_reading(store: Store, cls: str, typ: str | None, predicate: str) -> list[str]:
+    from nomos import rules
+
+    out = []
+    for n in rules.adopted(store):
+        sel = n.meta.get("select") or {}
+        classes = sel.get("class") if isinstance(sel.get("class"), list) else [sel.get("class")]
+        types = sel.get("type") if isinstance(sel.get("type"), list) else [sel.get("type")]
+        if cls in classes and (types == [None] or typ in types) and predicate in n.meta["reads"]:
+            out.append(n.name)
+    return out
+
+
+def observed_share(store: Store, cls: str, typ: str | None, predicate: str, want) -> dict:
+    """How many items of a kind state a predicate, and which disagree with `want`."""
+    rows = store.conn.execute(
+        "SELECT v.id, dv.v FROM item v LEFT JOIN fact_current f ON f.s = v.id AND f.g = v.g "
+        "AND NOT f.o_is_item AND f.p = (SELECT id FROM dict_predicate WHERE name = %s) "
+        "LEFT JOIN dict_value dv ON dv.id = f.o "
+        "WHERE v.g = %s AND v.class = %s AND (%s::text IS NULL OR v.type = %s)",
+        (predicate, store.graph(reconcile.VIEW), cls, typ, typ),
+    ).fetchall()
+    stated = {v: json.loads(val) for v, val in rows if val is not None}
+    agree = [v for v, val in stated.items() if val == want]
+    return {
+        "items": len({v for v, _ in rows}),
+        "stated": len(stated),
+        "conform": len(agree),
+        "exceptions": sorted(v for v in stated if v not in set(agree)),
+        "unknown": sorted({v for v, _ in rows} - set(stated)),
+    }
+
+
+def _baseline_rego(name: str, cls: str, typ: str | None, predicate: str, want, severity: str,
+                   share: dict) -> tuple[str, str]:  # fmt: skip
+    kind = typ or cls
+    select = f"{{class: {cls}" + (f", type: {typ}" if typ else "") + "}"
+    lit_ = json.dumps(want)
+    if isinstance(want, bool):
+        other = json.dumps(not want)
+    elif isinstance(want, str):
+        other = json.dumps(want + " (other)")
+    else:
+        other = json.dumps(want + 1)
+    rego = f"""# METADATA
+# title: {kind} items have {predicate} {lit_}
+# description: >-
+#   A baseline: {share['conform']} of the {share['stated']} {kind} items that
+#   state {predicate} had it {lit_} when it was proposed.
+# custom:
+#   nomos:
+#     select: {select}
+#     reads:
+#       {predicate}: one
+#     severity: {severity}
+#     origin: baseline
+package {name}
+
+deviation contains d if {{
+	input.item.attrs.{predicate} != {lit_}
+	d := {{"reason": "{predicate} is not {lit_.replace('"', "'")}, as it is on most {kind} items", "cites": ["{predicate}"]}}
+}}
+"""
+    tests = f"""package {name}_test
+
+import data.{name}
+
+test_usual if {{
+	count({name.rsplit(".", 1)[-1]}.deviation) == 0 with input as {{"item": {{"attrs": {{"{predicate}": {lit_}}}}}}}
+}}
+
+test_exception if {{
+	count({name.rsplit(".", 1)[-1]}.deviation) == 1 with input as {{"item": {{"attrs": {{"{predicate}": {other}}}}}}}
+}}
+"""
+    return rego, tests
+
+
+def baseline(
+    store: Store,
+    p: Principal,
+    cls: str,
+    typ: str | None,
+    predicate: str,
+    want,
+    severity: str,
+    owner: int | None,
+    rationale: str,
+) -> int:
+    """A norm drawn from what is usual: Nomos writes it, counts the share
+    that already conforms and lists the exceptions. A proposal like any norm."""
+    if not _NAME.match(predicate) or (typ and not _NAME.match(typ)):
+        raise ProposalError("a predicate and a type are named as Nomos names them")
+    if not isinstance(want, (bool, int, float, str)):
+        raise ProposalError("a baseline is one value: true, a number or a string")
+    if severity not in SEVERITIES:
+        raise ProposalError(f"severity is one of {', '.join(SEVERITIES)}")
+    already = _norms_reading(store, cls, typ, predicate)
+    if already:
+        raise ProposalError(f"{', '.join(already)} already reads {predicate} of these; "
+                            "propose a change to it instead")  # fmt: skip
+    share = observed_share(store, cls, typ, predicate, want)
+    if share["stated"] < BASELINE_MIN:
+        raise ProposalError(f"{share['stated']} items state {predicate}; a baseline needs "
+                            f"{BASELINE_MIN} or more")  # fmt: skip
+    ratio = share["conform"] / share["stated"]
+    if ratio < BASELINE_SHARE:
+        raise ProposalError(
+            f"{share['conform']} of {share['stated']} have {predicate} {json.dumps(want)}; "
+            f"a baseline is what at least {BASELINE_SHARE:.0%} already do"
+        )
+    name = f"{NORM_PACKAGE}baseline.{(typ or cls).lower()}_{predicate}"
+    rego, tests = _baseline_rego(name, cls, typ, predicate, want, severity, share)
+    extra = {
+        "class": cls, "type": typ, "predicate": predicate, "value": want,
+        "share": round(ratio, 3), "conform": share["conform"], "stated": share["stated"],
+        "unknown": len(share["unknown"]),
+    }  # fmt: skip
+    return norm(store, p, rego, tests, owner, rationale, kind="baseline", extra=extra,
+                subject=share["exceptions"])  # fmt: skip
+
+
 # -- applying them ------------------------------------------------------------------------
 
 
@@ -366,6 +604,8 @@ def decide_on(store: Store, p: Principal, pid: int, accept: bool, note: str | No
 
                 sources.approve(store, p, prop["payload"]["source"], prop["payload"]["pattern"],
                                 via=ident(pid))  # fmt: skip
+            elif prop["kind"] in ("norm", "baseline"):
+                _adopt_draft(store, p, pid, prop)
             elif prop["kind"] == "owner":
                 (view,) = prop["subject"]
                 if _owner(store, view) is not None:
@@ -380,6 +620,26 @@ def decide_on(store: Store, p: Principal, pid: int, accept: bool, note: str | No
     if accept:
         reconcile.reconcile(store)
     return state
+
+
+def _adopt_draft(store: Store, p: Principal, pid: int, prop: dict) -> None:
+    """The draft that adopts an accepted norm, for Nomos's owners to commit,
+    as the person who accepted it."""
+    from nomos import drafts
+
+    pl = prop["payload"]
+    args = {"rego": [pl["rego"]]}
+    if pl.get("owner"):
+        args["owners"] = {pl["norm"]: _key(store, pl["owner"])}
+    why = f"{prop['kind']} {ident(pid)}, accepted by its owner: {prop['rationale']}"
+    try:
+        n = drafts.prepare(store, p, "adopt_norms", args, why[:2000])
+    except ValueError as e:
+        raise ProposalError(f"the norm cannot be drafted for adoption now: {e}") from e
+    store.conn.execute(
+        "UPDATE proposal SET payload = payload || %s WHERE id = %s",
+        (Jsonb({"draft": drafts.ident(n)}), pid),
+    )
 
 
 def waiting_for(store: Store, person: int | None) -> list[dict]:

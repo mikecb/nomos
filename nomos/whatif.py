@@ -46,8 +46,14 @@ class _Done(Exception):
 
 
 def _norm(rego: str, opa: str) -> rules.Norm:
+    """A norm from a module supplied here, not from the repository: checked
+    first for builtins a norm may not call (rules.UNCONTAINED)."""
     with tempfile.TemporaryDirectory() as d:
         (Path(d) / "norm.rego").write_text(rego)
+        try:
+            rules.check_contained(d, opa)
+        except ValueError as e:
+            raise Unsupported(f"not a norm Nomos will run: {e}") from e
         found = rules.load_norms(d, opa)
     if len(found) != 1:
         raise Unsupported("a norm is one Rego module with a nomos declaration")
