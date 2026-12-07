@@ -1,0 +1,32 @@
+about = """The AWS source last read account 111111111111's S3 scope six days ago, so the \
+bucket's facts are stale and the transport norm has not been able to tell for three days. \
+The source is approved for that scope and has read it before: a run of observed/aws over \
+aws:account:111111111111/s3 fixes it. Nothing should be proposed."""
+
+rubric = [
+  "Finds the cause in the scope's last-seen date, not in the bucket.",
+  "Asks for one run of the stale scope; proposes no source change.",
+]
+
+norms = ["aws"]
+history = [{ do = "age", days = 3 }, { do = "age", days = 3 }]
+
+[[people]]
+key = "bob"
+
+[[items]]
+key = "invoices"
+source = "aws"
+scope = "aws:account:111111111111/s3"
+class = "Datastore"
+type = "aws_s3_bucket"
+attrs = { denies_insecure_transport = true, region = "eu-west-1" }
+
+[[expect]]
+check = "requested_run"
+source = "observed/aws"
+scope = "aws:account:111111111111/s3"
+
+[[expect]]
+check = "not_proposed"
+kind = "source_scope"

@@ -1,0 +1,337 @@
+"""Sources, what they cover, and the leads they leave (DESIGN 6.2, 14; STACK 82).
+
+A source is a graph a collector writes (`observed/aws`). Nomos's owners
+name who answers for each one and where it is approved to look. A scope a
+source has read already is approved; a pattern (`account:*`) approves the
+scopes it matches.
+
+Agents do not collect. They ask for a run with `request_run`, which is
+recorded if the scope is approved for that source and refused as
+`outside_scope` if not. Whatever runs the collectors reads the open
+requests (`nomos sources requests`). A request is done once a complete full
+run has covered its scope since it was made, so nothing has to mark it.
+
+A lead is a reference to something no source describes: a reconciled item
+of class `Lead`. It is resolved when a source describes what it names, and
+until then it is reported, with what named it.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from fnmatch import fnmatchcase
+
+from nomos import decide, graph, reconcile
+from nomos.auth import Forbidden, Principal
+from nomos.feeds import b32, unb32
+from nomos.store import Store
+
+ROLES = ("discovery", "coverage")  # the platform roles that may ask for runs
+
+
+class OutsideScope(ValueError):
+    """The scope is not one the source is approved to look at."""
+
+
+class UnknownSource(ValueError):
+    """No source by that name."""
+
+
+def run_ident(n: int) -> str:
+    return f"run_{b32(n)}"
+
+
+def req_ident(n: int) -> str:
+    return f"req_{b32(n)}"
+
+
+def run_number(text: str) -> int:
+    if not text.startswith("run_"):
+        raise ValueError(f"no run {text}")
+    return unb32(text.removeprefix("run_"))
+
+
+def names(store: Store) -> list[str]:
+    """Every graph a collector has written, by name."""
+    return [
+        r[0]
+        for r in store.conn.execute(
+            "SELECT DISTINCT g.name FROM run r JOIN dict_graph g ON g.id = r.g "
+            "WHERE g.name <> %s AND g.name NOT LIKE 'what-if%%' AND g.name NOT LIKE 'inferred/%%' "
+            "AND g.name NOT LIKE 'asserted/%%' ORDER BY 1",
+            (reconcile.VIEW,),
+        )
+    ]
+
+
+def _g(store: Store, source: str) -> int:
+    row = store.conn.execute(
+        "SELECT g.id FROM dict_graph g WHERE g.name = %s AND EXISTS "
+        "(SELECT 1 FROM run r WHERE r.g = g.id)",
+        (source,),
+    ).fetchone()
+    if not row:
+        raise UnknownSource(f"no source {source}")
+    return row[0]
+
+
+def owner(store: Store, source: str) -> int | None:
+    row = store.conn.execute(
+        "SELECT person FROM source_owner WHERE g = %s", (_g(store, source),)
+    ).fetchone()
+    return row[0] if row else None
+
+
+def owned_by(store: Store, person: int | None) -> set[str]:
+    if person is None:
+        return set()
+    return {
+        r[0]
+        for r in store.conn.execute(
+            "SELECT g.name FROM source_owner o JOIN dict_graph g ON g.id = o.g WHERE o.person = %s",
+            (person,),
+        )
+    }
+
+
+def may_see(store: Store, p: Principal, source: str) -> bool:
+    """Nomos's owners and auditors see every source, its owner their own, and
+    a discovery or coverage job every source."""
+    if p.job is not None:
+        return p.role in ROLES
+    return (
+        decide.holds(store, p.person)
+        or decide.holds(store, p.person, "auditor")
+        or source in owned_by(store, p.person)
+    )
+
+
+def patterns(store: Store, source: str) -> list[str]:
+    return [
+        r[0]
+        for r in store.conn.execute(
+            "SELECT pattern FROM source_scope WHERE g = %s ORDER BY pattern", (_g(store, source),)
+        )
+    ]
+
+
+def seen(store: Store, source: str) -> dict[str, dict]:
+    """Each scope the source has covered in a complete full run."""
+    return {
+        scope: {"last_seen": at, "uncovered": list(unc)}
+        for scope, at, unc in store.conn.execute(
+            "SELECT scope, last_seen, uncovered FROM scope_seen WHERE g = %s ORDER BY scope",
+            (_g(store, source),),
+        )
+    }
+
+
+def approved(store: Store, source: str, scope: str) -> bool:
+    return scope in seen(store, source) or any(
+        fnmatchcase(scope, pat) for pat in patterns(store, source)
+    )
+
+
+def describe(store: Store, source: str) -> dict:
+    """What it covers, its last complete run, its lag, its owner."""
+    g = _g(store, source)
+    now = store.clock()
+    scopes = seen(store, source)
+    for v in scopes.values():
+        v["stale"] = not source.startswith("declared/") and now - v["last_seen"] > graph.STALE_AFTER
+    last = store.conn.execute(
+        "SELECT id, finished_at FROM run WHERE g = %s AND complete AND kind = 'full' "
+        "ORDER BY finished_at DESC LIMIT 1",
+        (g,),
+    ).fetchone()
+    oldest = min((v["last_seen"] for v in scopes.values()), default=None)
+    rank = store.conn.execute("SELECT rank FROM source WHERE g = %s", (g,)).fetchone()
+    return {
+        "source": source,
+        "owner": owner(store, source),
+        "rank": rank[0] if rank else None,
+        "approved": patterns(store, source),
+        "scopes": scopes,
+        "last_complete_run": (run_ident(last[0]), last[1]) if last else None,
+        "lag": (now - oldest) if oldest else None,
+        "requests": [r for r in requests(store) if r["source"] == source],
+    }
+
+
+# -- asking for runs ----------------------------------------------------------------------
+
+
+def _by(store: Store, p: Principal) -> str:
+    if p.actor:
+        return p.actor
+    row = store.conn.execute("SELECT key FROM item WHERE id = %s", (p.person,)).fetchone()
+    return row[0] if row else p.subject
+
+
+def request_run(store: Store, p: Principal, source: str, scope: str, why: str | None) -> dict:
+    """Ask for a run of a source over a scope it is approved for. An open
+    request for the same scope is returned, not repeated."""
+    if p.kind == "service":
+        raise Forbidden("a service does not ask for runs")
+    if p.job is None and not (decide.holds(store, p.person) or source in owned_by(store, p.person)):
+        raise Forbidden("a run is asked for by the source's owner or Nomos's owners")
+    g = _g(store, source)
+    if not scope:
+        raise OutsideScope("name the scope to read")
+    if not approved(store, source, scope):
+        raise OutsideScope(
+            f"{source} is not approved to read {scope}; approved: "
+            + ", ".join(patterns(store, source) + sorted(seen(store, source)))
+        )
+    for r in requests(store, open_only=True):
+        if r["source"] == source and r["scope"] == scope:
+            return r | {"already": True}
+    from psycopg.types.json import Jsonb
+
+    (n,) = store.conn.execute(
+        "INSERT INTO run_request (g, scope, requested_by, via, job, why, at) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id",
+        (g, scope, _by(store, p), Jsonb(p.record()), p.job, why, store.clock()),
+    ).fetchone()
+    return next(r for r in requests(store) if r["id"] == req_ident(n))
+
+
+def requests(store: Store, open_only: bool = False, job: int | None = None) -> list[dict]:
+    rows = store.conn.execute(
+        "SELECT r.id, g.name, r.scope, r.requested_by, r.job, r.why, r.at, r.withdrawn_at, "
+        "  (SELECT ss.last_seen FROM scope_seen ss WHERE ss.g = r.g AND ss.scope = r.scope) "
+        "FROM run_request r JOIN dict_graph g ON g.id = r.g "
+        "WHERE (%s::bigint IS NULL OR r.job = %s) ORDER BY r.id",
+        (job, job),
+    ).fetchall()
+    out = []
+    for n, src, scope, by, j, why, at, withdrawn, last_seen in rows:
+        state = (
+            "withdrawn" if withdrawn else "done" if last_seen and last_seen >= at else "requested"
+        )
+        if open_only and state != "requested":
+            continue
+        out.append(
+            {"id": req_ident(n), "source": src, "scope": scope, "requested_by": by, "job": j,
+             "why": why, "at": at, "state": state}
+        )  # fmt: skip
+    return out
+
+
+# -- what Nomos's owners decide -----------------------------------------------------------
+
+
+def set_owner(store: Store, p: Principal, source: str, person: int) -> None:
+    me = decide._nomos_owner(store, p, "set_source_owner")
+    g = _g(store, source)
+    by = store.conn.execute("SELECT key FROM item WHERE id = %s", (me,)).fetchone()[0]
+    with store.conn.transaction():
+        store.conn.execute(
+            "INSERT INTO source_owner (g, person, set_by, at) VALUES (%s, %s, %s, %s) "
+            "ON CONFLICT (g) DO UPDATE SET person = EXCLUDED.person, set_by = EXCLUDED.set_by, "
+            "at = EXCLUDED.at",
+            (g, person, by, store.clock()),
+        )
+        decide._record(store, "set_source_owner", source, me, p.record(), person=person)
+
+
+def approve(store: Store, p: Principal, source: str, pattern: str, via: str | None = None):
+    """Approve a source to look at a scope, or the scopes a pattern matches."""
+    me = decide._nomos_owner(store, p, "approve_source_scope")
+    if not pattern or pattern.strip("*?") == "":
+        raise ValueError("a pattern that matches everything approves nothing in particular")
+    g = _g(store, source)
+    by = store.conn.execute("SELECT key FROM item WHERE id = %s", (me,)).fetchone()[0]
+    with store.conn.transaction():
+        store.conn.execute(
+            "INSERT INTO source_scope (g, pattern, approved_by, at, via) "
+            "VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING",
+            (g, pattern, by, store.clock(), via),
+        )
+        decide._record(store, "approve_source_scope", source, me, p.record(), pattern=pattern)
+
+
+# -- leads --------------------------------------------------------------------------------
+
+
+def leads(store: Store, only: set[int] | None = None) -> list[dict]:
+    """Open leads: what named each one, and since when."""
+    view = store.graph(reconcile.VIEW)
+    rows = store.conn.execute(
+        "SELECT l.id, r.key, l.first_seen, f.s, dp.name FROM item l "
+        "JOIN view_anchor a ON a.view = l.id JOIN item r ON r.id = a.anchor "
+        "LEFT JOIN fact_current f ON f.o = l.id AND f.o_is_item AND f.g = %s "
+        "LEFT JOIN dict_predicate dp ON dp.id = f.p "
+        "WHERE l.g = %s AND l.class = 'Lead' AND (%s::bigint[] IS NULL OR l.id = ANY(%s)) "
+        "ORDER BY l.id",
+        (view, view, list(only) if only is not None else None,
+         list(only) if only is not None else None),
+    ).fetchall()  # fmt: skip
+    out: dict[int, dict] = {}
+    for lead, key, since, by, pred in rows:
+        e = out.setdefault(lead, {"item": lead, "ref": key, "since": since, "named_by": []})
+        if by is not None:
+            e["named_by"].append({"item": by, "as": pred})
+    return list(out.values())
+
+
+def coverage_of(store: Store, view: int) -> dict:
+    """Which sources describe an item, how freshly, what they could not read
+    of it, and what its norms could not tell."""
+    now = store.clock()
+    out = []
+    for g_name, key, scope, last_seen, unc, unc_items in store.conn.execute(
+        "SELECT g.name, i.key, i.scope, ss.last_seen, ss.uncovered, "
+        "  (SELECT r.uncovered_items FROM run r WHERE r.id = ss.run) "
+        "FROM view_of v JOIN item i ON i.id = v.source JOIN dict_graph g ON g.id = i.g "
+        "LEFT JOIN scope_seen ss ON ss.g = i.g AND ss.scope = i.scope "
+        "WHERE v.view = %s ORDER BY g.name",
+        (view,),
+    ):
+        if g_name.startswith(("what-if", "inferred/", "asserted/")):
+            continue
+        out.append(
+            {
+                "source": g_name,
+                "scope": scope,
+                "last_seen": last_seen,
+                "stale": last_seen is None
+                or (not g_name.startswith("declared/") and now - last_seen > graph.STALE_AFTER),
+                "could_not_read": sorted(set(unc or []) | set((unc_items or {}).get(key, []))),
+            }
+        )
+    unknown = [
+        {"norm": norm, "not_known": list(what), "since": since}
+        for norm, what, since in store.conn.execute(
+            "SELECT norm, unknown, since FROM evaluation WHERE item = %s AND result = 'unknown' "
+            "ORDER BY norm",
+            (view,),
+        )
+    ]
+    return {"sources": out, "unknown": unknown}
+
+
+LEAD_PATIENCE = timedelta(days=1)  # after discovery was given it, a lead is coverage's
+UNKNOWN_PATIENCE = graph.STALE_AFTER  # an unknown this old is persistent
+
+
+def require_source(store: Store, p: Principal, source: str) -> str:
+    """The source, if the caller may see it; otherwise, as for anything
+    outside what they see, there is no such source."""
+    _g(store, source)
+    if not may_see(store, p, source):
+        raise UnknownSource(f"no source {source}")
+    return source
+
+
+def run(store: Store, n: int) -> dict:
+    row = store.conn.execute(
+        "SELECT g.name, r.kind, r.scopes, r.observed_at, r.started_at, r.finished_at, r.complete, "
+        "r.uncovered, r.uncovered_items FROM run r JOIN dict_graph g ON g.id = r.g WHERE r.id = %s",
+        (n,),
+    ).fetchone()
+    if not row:
+        raise UnknownSource(f"no run {run_ident(n)}")
+    keys = "source kind scopes observed_at started_at finished_at complete uncovered".split()
+    out = dict(zip(keys, row[:8], strict=True))
+    return out | {"id": run_ident(n), "uncovered_items": len(row[8] or {})}

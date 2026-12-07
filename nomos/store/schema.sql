@@ -737,7 +737,7 @@ CREATE INDEX IF NOT EXISTS agent_job_item_item ON agent_job_item (item);
 -- rationale are an agent's words: shown as untrusted.
 CREATE TABLE IF NOT EXISTS proposal (
     id          bigserial PRIMARY KEY,
-    kind        text NOT NULL CHECK (kind IN ('identity_link', 'inferred_fact', 'owner')),
+    kind        text NOT NULL,
     job         bigint REFERENCES agent_job,
     proposed_by text NOT NULL,
     via         jsonb NOT NULL,
@@ -754,6 +754,46 @@ CREATE TABLE IF NOT EXISTS proposal (
     note        text
 );
 CREATE INDEX IF NOT EXISTS proposal_open ON proposal (state, kind);
+ALTER TABLE proposal DROP CONSTRAINT IF EXISTS proposal_kind_check;
+ALTER TABLE proposal ADD CONSTRAINT proposal_kind_check
+    CHECK (kind IN ('identity_link', 'inferred_fact', 'owner', 'source_scope'));
+
+-- Who answers for a source: keeps its access and coverage working, and
+-- answers its coverage gaps (DESIGN 14). Named by Nomos's owners.
+CREATE TABLE IF NOT EXISTS source_owner (
+    g      int PRIMARY KEY REFERENCES dict_graph,
+    person bigint NOT NULL REFERENCES item,  -- a person's view item
+    set_by text NOT NULL,
+    at     timestamptz NOT NULL
+);
+
+-- Where a source is approved to look, beyond the scopes it has read
+-- already: a scope, or a pattern of them (`account:*`). Approved by
+-- Nomos's owners (DESIGN 9.3).
+CREATE TABLE IF NOT EXISTS source_scope (
+    g           int NOT NULL REFERENCES dict_graph,
+    pattern     text NOT NULL,
+    approved_by text NOT NULL,
+    at          timestamptz NOT NULL,
+    via         text,                   -- a proposal, if one asked for it
+    PRIMARY KEY (g, pattern)
+);
+
+-- A collector run asked for. Agents do not collect; whatever runs the
+-- collectors reads these. One is done once a complete full run has covered
+-- its scope since it was asked for.
+CREATE TABLE IF NOT EXISTS run_request (
+    id           bigserial PRIMARY KEY,
+    g            int NOT NULL REFERENCES dict_graph,
+    scope        text NOT NULL,
+    requested_by text NOT NULL,
+    via          jsonb NOT NULL,
+    job          bigint REFERENCES agent_job,
+    why          text,                  -- the requester's words
+    at           timestamptz NOT NULL,
+    withdrawn_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS run_request_scope ON run_request (g, scope);
 
 -- Findings a triage agent says share a cause. Changes no finding's state.
 -- The cause is a model's words, drawn from estate text: shown as untrusted.

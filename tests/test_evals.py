@@ -87,6 +87,16 @@ def answer(scenario):
                 call("propose_owner", item=fnd[f"itm:{k}"], person=per[e["person"]],
                      evidence="the owner tag", **W | {"idempotency_key": f"o{i}"})  # fmt: skip
         for i, e in enumerate(scenario.expect):
+            concrete = e.get("scope", "").replace(
+                "*", "/iam" if e["check"] == "requested_run" else ""
+            )
+            if e["check"] == "requested_run":
+                call("request_run", source=e["source"], scope=concrete,
+                     **W | {"idempotency_key": f"run{i}"})  # fmt: skip
+            if e["check"] == "proposed" and e["kind"] == "source_scope":
+                call("propose_source_change", source=e["source"], scope=concrete,
+                     evidence="a lead names it", **W | {"idempotency_key": f"s{i}"})  # fmt: skip
+        for i, e in enumerate(scenario.expect):
             if e["check"] == "briefed":
                 fs = [fnd[r] for r in e["about"]]
                 call(
@@ -119,7 +129,8 @@ def test_every_scenario_is_well_formed():
         for e in s.expect:
             evals.describe(e)
         people = {p["key"] for p in s.people}
-        keys = {i["key"] for i in s.items} | people
+        keys = {i["key"] for i in s.items} | people | set(s.leads)
+        assert {v["owner"] for v in s.sources.values() if "owner" in v} <= people, s.name
         for i in s.items:
             named = {k for ks in evals.relations(i).values() for k in ks}
             assert named <= keys, (s.name, i["key"])

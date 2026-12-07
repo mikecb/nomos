@@ -93,6 +93,22 @@ ROLES = {
         "enough: it leaves those and says why. The person proposed decides. It may record "
         "a fact that plainly follows from the item's own facts."
     ),
+    "discovery": (
+        "The discovery agent reads leads (references to things no source describes) and, for "
+        "each, asks for a run of the source that would describe it, over the scope the "
+        "reference points to, where that source is approved to look. It asks for no run a lead "
+        "does not call for, leaves references outside the company, and reports which source "
+        "and scope would see a lead it could not ask for."
+    ),
+    "coverage": (
+        "The coverage agent reads what Nomos cannot see well enough (a lead still open after "
+        "discovery looked, a norm that has not been able to tell for some time) and finds the "
+        "cause from coverage data: a stale source (ask for a run), a scope no source is "
+        "approved for where the company's own things are (propose a narrow source change to "
+        "Nomos's owners), or a source that cannot read what a norm needs (a run will not "
+        "help; say what its owner should check). It proposes no wider view than the evidence "
+        "supports."
+    ),
 }
 
 VERDICTS = ("sound", "flawed", "wrong")
@@ -176,6 +192,10 @@ How the monitor works, so that you grade the analyst and not the monitor:
   that would move no finding is applied at once, ranked below every
   collector. Items with a `source` were seen by that collector; the rest by
   the default one.
+- A run asked for is recorded for whatever runs the collectors; the agent
+  collects nothing itself. A source may be asked to read a scope it has
+  read, or one its approved patterns match; anything else is refused as
+  outside its scope. A source change proposed goes to Nomos's owners.
 - A history of what happened before the job (a fix, a waiver granted, a
   remediation asked for) is in the estate; dates in it are relative to the
   run.
@@ -220,6 +240,8 @@ def material(scenario, result: dict) -> str:
                 "items": scenario.items,
                 "actions_enabled": scenario.enable,
                 "history": scenario.history,
+                "leads": getattr(scenario, "leads", []),
+                "sources": getattr(scenario, "sources", {}),
             },
         ),
         _block(
@@ -229,6 +251,7 @@ def material(scenario, result: dict) -> str:
                 "groups": result.get("groups", []),
                 "remediations_asked_for": result.get("remediations", []),
                 "proposals": result.get("proposals", []),
+                "runs_requested": result.get("runs_requested", []),
                 "briefings": result.get("briefings", []),
                 "tool_calls": result.get("calls", []),
                 "final_report": result.get("report"),

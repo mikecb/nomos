@@ -198,6 +198,14 @@ def _main(argv: list[str] | None = None) -> int:
     no.add_argument("name", help="the norm's package name")
     no.add_argument("graph")
     no.add_argument("key")
+    so = sub.add_parser("sources", help="sources: list them, runs asked for, owners, scopes")
+    so.add_argument(
+        "action", nargs="?", default="list", choices=["list", "requests", "owner", "approve"]
+    )
+    so.add_argument("source", nargs="?", help="for owner and approve: e.g. observed/aws")
+    so.add_argument(
+        "rest", nargs="*", help="for owner: the person's GRAPH KEY; for approve: a scope or pattern"
+    )
     tl = sub.add_parser("team-lead", help="name who answers for a team")
     tl.add_argument("graph", help="a source record of the team")
     tl.add_argument("key")
@@ -783,6 +791,33 @@ def _main(argv: list[str] | None = None) -> int:
     elif args.cmd == "norm-owner":
         record = answers.record(store, args.graph, args.key)
         decide.set_norm_owner(store, signed_in(store), args.name, record)
+    elif args.cmd == "sources":
+        from nomos import sources
+
+        if args.action == "list":
+            for n in sources.names(store):
+                d = sources.describe(store, n)
+                stale = sum(v["stale"] for v in d["scopes"].values())
+                who = (
+                    graph.describe(store, [d["owner"]])[d["owner"]]["label"]
+                    if d["owner"]
+                    else "no owner"
+                )
+                print(f"{n:32} {len(d['scopes']):4} scopes ({stale} stale)  {who}  "
+                      f"approved: {', '.join(d['approved']) or '(scopes read)'}")  # fmt: skip
+        elif args.action == "requests":
+            # What whoever runs the collectors should run next.
+            for r in sources.requests(store, open_only=True):
+                print(f"{r['id']}  {r['source']:24} {r['scope']:32} by {r['requested_by']}  "
+                      f"{r['at']:%Y-%m-%d %H:%M}")  # fmt: skip
+        elif args.action == "owner" and args.source and len(args.rest) == 2:
+            person = answers.person_of(store, answers.record(store, *args.rest))
+            sources.set_owner(store, signed_in(store), args.source, person)
+        elif args.action == "approve" and args.source and len(args.rest) == 1:
+            sources.approve(store, signed_in(store), args.source, args.rest[0])
+        else:
+            print("nomos sources owner SOURCE GRAPH KEY, or nomos sources approve SOURCE PATTERN")
+            return 2
     elif args.cmd == "team-lead":
         if bool(args.lead) == args.clear:
             print("name a lead with --lead GRAPH KEY, or --clear")

@@ -4,15 +4,17 @@ Status: draft v0.3 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md),
 [STACK.md](STACK.md) and [FEEDS.md](FEEDS.md)
 
 The tool interface is how every agent, a person's or the platform's, works
-with Nomos. It is served over the Model Context Protocol. There are 60
-tools, each named for a task someone actually has. Thirty-eight are built
-(STACK 25, 27, 32, 52, 54, 64, 66, 68, 77, 80): `whoami`, `list_my_actions`, `search_items`, `get_item`,
+with Nomos. It is served over the Model Context Protocol. There are 61
+tools, each named for a task someone actually has. Forty-four are built
+(STACK 25, 27, 32, 52, 54, 64, 66, 68, 77, 80, 82): `whoami`, `list_my_actions`, `search_items`, `get_item`,
 `list_norms`, `get_neighbourhood`, `draft_human_action`, `get_approval`, `reach`, `what_if`,
 `list_systems`, `list_findings`, `get_finding`, `acknowledge_finding`,
 `request_waiver`, `dispute_norm`, `decide_waiver`, `confirm_system`,
 `list_bindings`, `get_control_result`, `propose_binding`,
 `decide_proposal` (for bindings, identity links and inferred facts),
 `propose_identity_link`, `record_inferred_fact`, `propose_owner` and
+`list_sources`, `get_coverage` (for an item or a source; a selector or norm
+is not yet), `list_leads`, `get_run` and `request_run` (STACK 82), and
 `accept_ownership` (STACK 80; an owner is proposed only for an item that
 has none, and accepted or declined, not handed on, so far), and for
 remediation `list_actions`, `plan_remediation`, `request_remediation`,
@@ -190,6 +192,7 @@ view after signing in.
 |---|---|---|
 | `draft_norm_set_adoption` | Draft | Adopt a published rule set, in whole or part, with its what-if. |
 | `draft_action_enablement` | Draft | Enable an action, make an enabled action automatic, withdraw either, or resume after a suspension. Shows the action's record of runs. For Nomos's owners. |
+| `propose_source_change` | Write | That a source be approved to look at one scope, or one scope and what is under it, with the evidence. A proposal to Nomos's owners. For the coverage agent, which holds no Draft. |
 | `draft_source_change` | Draft | Add a source, widen where one looks, or set up a discovery tool (a query pack, a scan range, an audit log). Shows what would become visible and what credential is needed. For Nomos's owners. |
 | `get_approval` | Read | The status of a draft: waiting, committed, declined, or expired. |
 | `draft_human_action` | Draft | Built in place of the three above, for now (STACK 66): any human-only action of DESIGN 13.4 (adopting or retiring norms, a norm's owner, a team's lead, a severity rule, enabling or withdrawing an action, lifting a stop, granting or revoking a role), with what committing does, its what-if where it has one, who may commit it, and the link. |
@@ -416,7 +419,7 @@ Rules
 | Nomos's owners' agent | all | yes | schema mappings; global suspension | yes; a person commits | no |
 | Audit's agent | all, including `as_of` | no | no | no | no |
 | Discovery agent | job context | `request_run` | no | no | yes |
-| Coverage agent | job context, sources, coverage, leads | `request_run`; drafts a source change for Nomos's owners | no | no | yes |
+| Coverage agent | job context, sources, coverage, leads | `request_run`, `propose_source_change` | no | no | yes |
 | Interpretation agent | job context | `record_inferred_fact`, `propose_mapping`, `propose_system`, `propose_owner` | no | no | yes |
 | Identity agent | job context | `propose_identity_link` | no | no | yes |
 | Norm agent | job context, norms, bindings | `propose_norm`, `propose_baseline`, `propose_binding` | no | no | yes |
