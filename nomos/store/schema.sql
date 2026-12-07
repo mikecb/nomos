@@ -688,3 +688,60 @@ CREATE TABLE IF NOT EXISTS draft (
     decided_why  text
 );
 CREATE INDEX IF NOT EXISTS draft_waiting ON draft (id) WHERE state = 'waiting';
+
+-- Platform agents (DESIGN 10, STACK 8, 77) -------------------------------------
+
+-- A job: one assignment to a platform agent in a named role. The agent acts
+-- under an identity tied to the job, which reads only the job's context and
+-- holds only its role's tools, and only while the job is running.
+CREATE TABLE IF NOT EXISTS agent_job (
+    id          bigserial PRIMARY KEY,
+    role        text NOT NULL,
+    question    text NOT NULL,          -- Nomos's own words, never the estate's
+    status      text NOT NULL DEFAULT 'queued'
+                CHECK (status IN ('queued', 'running', 'completed', 'failed')),
+    created_at  timestamptz NOT NULL,
+    started_at  timestamptz,
+    deadline    timestamptz,            -- the identity lapses then
+    finished_at timestamptz,
+    backend     text,                   -- which runner drove the model
+    report      jsonb,                  -- what complete_job said
+    failure     text
+);
+CREATE INDEX IF NOT EXISTS agent_job_queued ON agent_job (id) WHERE status = 'queued';
+
+-- The findings in a job's bounded context. A finding is given to triage once.
+CREATE TABLE IF NOT EXISTS agent_job_finding (
+    job     bigint NOT NULL REFERENCES agent_job,
+    finding bigint NOT NULL REFERENCES finding,
+    PRIMARY KEY (job, finding)
+);
+CREATE INDEX IF NOT EXISTS agent_job_finding_finding ON agent_job_finding (finding);
+
+-- Findings a triage agent says share a cause. Changes no finding's state.
+-- The cause is a model's words, drawn from estate text: shown as untrusted.
+CREATE TABLE IF NOT EXISTS finding_group (
+    id    bigserial PRIMARY KEY,
+    job   bigint NOT NULL REFERENCES agent_job,
+    cause text NOT NULL,
+    at    timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS finding_group_member (
+    grp     bigint NOT NULL REFERENCES finding_group,
+    finding bigint NOT NULL REFERENCES finding,
+    PRIMARY KEY (grp, finding)
+);
+CREATE INDEX IF NOT EXISTS finding_group_member_finding ON finding_group_member (finding);
+
+-- Explanations an agent wrote to a person about what they own: the outbox.
+-- Shown to them in list_my_actions; the words are a model's, so untrusted.
+CREATE TABLE IF NOT EXISTS briefing (
+    id        bigserial PRIMARY KEY,
+    job       bigint NOT NULL REFERENCES agent_job,
+    to_person bigint NOT NULL REFERENCES item,
+    subject   text NOT NULL,
+    body      text NOT NULL,
+    findings  bigint[] NOT NULL,
+    at        timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS briefing_to ON briefing (to_person, at);

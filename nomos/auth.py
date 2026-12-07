@@ -68,6 +68,10 @@ class Principal:
     actor: str | None = None  # for an agent: who is acting
     auth_age: float | None = None  # seconds since the person signed in
     claims: dict = field(default_factory=dict, repr=False)
+    # A platform agent's job (DESIGN 10.2). Set only by the worker, which made
+    # the job; never from a token.
+    job: int | None = None
+    role: str | None = None
 
     @property
     def fresh(self) -> bool:
@@ -78,7 +82,22 @@ class Principal:
         out = {"iss": self.issuer, "sub": self.subject, "kind": self.kind}
         if self.actor:
             out["actor"] = self.actor
+        if self.job is not None:
+            out |= {"job": self.job, "role": self.role}
         return out
+
+
+def job_principal(job: int, role: str) -> Principal:
+    """The identity a platform agent acts under for one job: the platform in
+    a named role, not a person, so it can never do more than the job allows."""
+    return Principal(
+        issuer="nomos",
+        subject=f"job:{job}",
+        kind="agent",
+        actor=f"platform:{role}",
+        job=job,
+        role=role,
+    )
 
 
 # -- checking a token --------------------------------------------------------------------

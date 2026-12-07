@@ -248,7 +248,14 @@ def test_the_tools_over_mcp(store, world, issuer):  # noqa: F811
     assert "untrusted_" in got["result"]["instructions"]
     assert rpc("notifications/initialized", id_=None)[0] == 202
     listed = rpc("tools/list")[1]["result"]["tools"]
-    assert len(listed) == len(tools.TOOLS) == 29
+    # Everything but the Job tools, which only a platform agent under a job holds.
+    assert len(listed) == len(tools.TOOLS) - 4 == 30
+    assert not {t["name"] for t in listed} & {
+        "get_job",
+        "group_findings",
+        "post_briefing",
+        "complete_job",
+    }
     ack = next(t for t in listed if t["name"] == "acknowledge_finding")
     assert {"finding", "idempotency_key", "rationale"} <= set(ack["inputSchema"]["required"])
 

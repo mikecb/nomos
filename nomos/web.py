@@ -79,7 +79,7 @@ header, main { max-width:90rem; margin:0 auto; padding:.6rem 1rem; }
 header { display:flex; gap:1rem; align-items:baseline; flex-wrap:wrap; border-bottom:1px solid var(--line); }
 header a { color:var(--fg); text-decoration:none; } header .who { margin-left:auto; color:var(--muted); }
 h1 { font-size:1.25rem; margin:.4rem 0 .8rem; } h2 { font-size:1rem; margin:1.2rem 0 .4rem; }
-a { color:var(--accent); } .muted { color:var(--muted); }
+a { color:var(--accent); } .muted { color:var(--muted); } .prose { white-space:pre-line; }
 table { width:100%; border-collapse:collapse; } th, td { text-align:left; padding:.25rem .5rem;
   border-bottom:1px solid var(--line); vertical-align:top; } th { color:var(--muted); font-weight:500; }
 td.nowrap, th.nowrap { white-space:nowrap; }
@@ -175,6 +175,12 @@ escalates when it falls due.</p>
 <div class="wrap"><table><tr><th>Binding</th><th>Sub-control</th><th>Class</th><th>Version waiting</th></tr>
 {% for b in a.bindings_to_decide %}<tr><td>{{ b.binding }}</td><td>{{ b.sub_control }}</td><td>{{ b.class }}</td>
 <td>{{ b.waiting }}</td></tr>{% endfor %}</table></div>{% endif %}
+{% if a.briefings %}<h2>From Nomos's agents</h2>
+<p class="muted">Explanations a triage agent wrote about findings on what you own. An agent wrote them
+from what the estate says: check them against the findings they name.</p>
+{% for b in a.briefings %}<div class="briefing"><h3>{{ b.observed.untrusted_subject }}</h3>
+<p class="muted">{{ b.at|day }} · {{ b.job }} · {% for f in b.findings %}<a href="/findings/{{ f }}">{{ f }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</p>
+<p class="prose">{{ b.observed.untrusted_body }}</p></div>{% endfor %}{% endif %}
 <p class="muted">You or your agent can answer each of these through Nomos's tools.</p>{% endblock %}""",
     "item.html": """{% extends "base.html" %}{% from "macros.html" import item %}{% block main %}
 <h1>{{ i.observed.untrusted_label or i.id }}</h1>

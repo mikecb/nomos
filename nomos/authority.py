@@ -65,6 +65,7 @@ class Scope:
     held: set[int] = field(default_factory=set)  # grants to them or their accounts
     my_usage: set[int] = field(default_factory=set)  # usage profiles of them
     personal_items: set[int] = field(default_factory=set)  # a person's use
+    job_items: set[int] = field(default_factory=set)  # items of a job's findings
 
     def sees(self, item: int) -> bool:
         if item in self.personal_items:
@@ -81,7 +82,7 @@ class Scope:
     def sees_finding(self, item: int, norm: str, personal: bool = False) -> bool:
         if personal:
             return self.auditor or item in self.mine or item in self.held
-        return self.everything or item in self.mine or norm in self.norms
+        return self.everything or item in self.mine or norm in self.norms or item in self.job_items
 
 
 def personal(deviations) -> bool:
@@ -136,6 +137,8 @@ def _walk(store: Store, start: set[int], down: bool) -> set[int]:
 
 def scope(store: Store, p: auth.Principal) -> Scope:
     """What this principal may see, worked out now."""
+    if p.job is not None:
+        return job_scope(store, p.job)
     if p.kind == "service":
         raise auth.Forbidden("a service reads feeds, not the inventory")
     me = p.person
@@ -186,6 +189,22 @@ def scope(store: Store, p: auth.Principal) -> Scope:
         my_usage=my_usage,
         personal_items=personal_items,
     )
+
+
+def job_scope(store: Store, job: int) -> Scope:
+    """What a platform agent may read for one job: the job's findings, their
+    items, what those are part of and what they depend on. Nothing else, and
+    never a person's use. It answers for nothing."""
+    rows = store.conn.execute(
+        "SELECT f.item, f.deviations FROM agent_job_finding j JOIN finding f ON f.id = j.finding "
+        "WHERE j.job = %s",
+        (job,),
+    ).fetchall()
+    items = {item for item, deviations in rows if not personal(deviations)}
+    context = items | _walk(store, items, down=False)
+    for xs in graph.edges(store, items, [DEPENDS], "out").values():
+        context.update(xs)
+    return Scope(None, context=context, job_items=items)
 
 
 def item(store: Store, s: Scope, ident: str) -> int:

@@ -604,3 +604,33 @@ def test_the_lists(store, world, dev):  # noqa: F811
     cy = dev_client(store, dev)
     sign_in(cy, "cy@example.org")
     assert f'href="/items/{db9}"' in cy.get("/findings").text
+
+
+def test_an_owner_reads_what_an_agent_wrote_to_them_as_text(store, w2, dev):  # noqa: F811
+    from datetime import timedelta
+
+    from nomos import jobs, tools
+
+    j = jobs.queue(store, "triage", "one", [w2])
+    jobs.start(store, j, "test", timedelta(days=1))
+    p = auth.job_principal(j, "triage")
+    (bob,) = tools.call(store, p, "get_job", {})["may_brief"]
+    tools.call(
+        store,
+        p,
+        "post_briefing",
+        {
+            "to": bob["person"]["id"],
+            "subject": "w2 is in no system",
+            "body": "Confirm a system for it.\n<img src=x onerror=alert(1)>",
+            "findings": [fnd(w2)],
+            "idempotency_key": "k",
+            "rationale": "r",
+        },
+    )
+    client = dev_client(store, dev)
+    sign_in(client, "bob@example.org")
+    home = client.get("/").text
+    assert "From Nomos's agents" in home and "w2 is in no system" in home
+    assert f'href="/findings/{fnd(w2)}"' in home
+    assert "<img src=x" not in home and "&lt;img src=x" in home
