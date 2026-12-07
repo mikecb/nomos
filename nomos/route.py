@@ -72,6 +72,9 @@ class Channel(Protocol):
 
     def close(self, ref: str | None, notice: Notice) -> None: ...
 
+    def deliver(self, to: Recipient, subject: str, body: str) -> str | None:
+        """Anything else a person is told (notify.py): a message or a digest."""
+
 
 # -- who ---------------------------------------------------------------------------
 
@@ -286,10 +289,20 @@ def _due(store: Store, rows, default):
 
 
 def route(
-    store: Store, channel: Channel, default: int | None = None, dry_run: bool = False
+    store: Store,
+    channel: Channel,
+    default: int | None = None,
+    dry_run: bool = False,
+    channels: dict[str, Channel] | None = None,
 ) -> dict[str, int]:
     """Send what has not been sent, close what has resolved, and hold what
-    has nobody to go to. With `dry_run`, decide and write nothing."""
+    has nobody to go to. With `dry_run`, decide and write nothing. With
+    `channels`, each recipient is sent through the channel they chose
+    (notify.py) where the run has it, and a finding is closed through the
+    channel it was sent through."""
+    from nomos import notify
+
+    channels = {channel.name: channel} | (channels or {})
     counts = {"sent": 0, "closed": 0, "held": 0, "failed": 0, "unchanged": 0}
     rows = _pending(store)
     log = store.conn.execute(
@@ -318,20 +331,32 @@ def route(
         for event, *_ in plan:
             counts[event] += 1
         return counts | {"plan": plan}
+    through = dict(
+        store.conn.execute(
+            "SELECT DISTINCT ON (finding) finding, channel FROM route_log WHERE event = 'sent' "
+            "AND finding = ANY(%s) ORDER BY finding, seq DESC",
+            ([p[1].finding for p in plan],),
+        ).fetchall()
+    )
     latest: dict[int, str | None] = {}  # what a send in this run made, e.g. a new issue
     for event, notice, recipient, basis, ref, occasion in plan:
         ref = latest.get(notice.finding, ref)
         detail: dict = {"occasion": occasion}
+        used = channels.get(through.get(notice.finding), channel)
         try:
             if event == "sent":
+                used = notify.channel_for(store, recipient, channels, channel.name)
+                if through.get(notice.finding) != used.name:
+                    ref = None  # what another channel called it means nothing here
                 if notice.again:
                     detail["again"] = True
                 if notice.to.via:
                     detail["via"] = notice.to.via
-                ref = channel.send(notice, ref) or ref
+                ref = used.send(notice, ref) or ref
                 latest[notice.finding] = ref
+                through[notice.finding] = used.name
             elif event == "closed":
-                channel.close(ref, notice)
+                used.close(ref, notice)
             elif event == "held":
                 detail["why"] = (
                     "no owner of the norm is named"
@@ -350,7 +375,7 @@ def route(
                 event,
                 recipient,
                 basis,
-                channel.name,
+                used.name,
                 ref,
                 Jsonb(detail),
             ),
@@ -437,6 +462,11 @@ class Printed:
     def close(self, ref: str | None, notice: Notice) -> None:
         print(f"✓ resolved ({notice.why_resolved}): {notice.title} on {notice.item}", file=self.out)
 
+    def deliver(self, to: Recipient, subject: str, body: str) -> str | None:
+        print(f"✉ {to.label}{' (' + to.email + ')' if to.email else ''}: {subject}", file=self.out)
+        print("  " + body.replace("\n", "\n  "), file=self.out)
+        return None
+
 
 def gh_call(method: str, path: str, body: dict | None = None) -> dict:
     p = subprocess.run(
@@ -493,3 +523,12 @@ class GitHubIssues:
         base = f"repos/{self.repository}/issues/{number}"
         self.call("POST", f"{base}/comments", {"body": f"Resolved: {notice.why_resolved}."})
         self.call("PATCH", base, {"state": "closed", "state_reason": "completed"})
+
+    def deliver(self, to: Recipient, subject: str, body: str) -> str:
+        """An issue for the person, labelled apart from findings' issues."""
+        base = f"repos/{self.repository}/issues"
+        made = self.call("POST", base, {"title": subject, "body": body,
+                                        "labels": [f"{self.LABEL}-message"]})  # fmt: skip
+        if to.login:
+            self.call("POST", f"{base}/{made['number']}/assignees", {"assignees": [to.login]})
+        return f"{self.repository}#{made['number']}"

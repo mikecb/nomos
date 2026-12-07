@@ -239,6 +239,7 @@ def whoami(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
         "roles": roles,
         "owns": owned,
         "norms_owned": sorted(s.norms),
+        "notifications": _notifications(store, s.person),
         "limits": {
             "sees": "everything" if s.everything else "what they own, its context, their norms",
             "may_commit_human_only": p.kind == "person" and p.fresh,
@@ -248,6 +249,41 @@ def whoami(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
 
 
 BRIEFINGS_SHOWN = 30  # days a briefing stays among a person's actions
+
+
+def _notifications(store: Store, person: int | None) -> dict | None:
+    from nomos import notify
+
+    if person is None:
+        return None
+    pref = notify.preference(store, person)
+    return {
+        "channel": pref["channel"] or "the run's channel",
+        "cadence": pref["cadence"],
+        "set": _t(pref["set"]),
+    }
+
+
+@tool(
+    "set_notifications",
+    "Decide",
+    "How the caller is told what is not a finding (briefings, remediations undone, failed, "
+    "reverted, handed back or applied automatically, stops): through which channel, and "
+    "each at once (now) or in a digest (daily or weekly) with what is waiting on them. "
+    "There is no choice of nothing. The person themselves, not an agent.",
+    required=("cadence",),
+    cadence={"type": "string", "enum": ["now", "daily", "weekly"]},
+    channel={"type": "string", "enum": ["print", "github-issues"],
+             "description": "none for the channel Nomos runs with"},
+)  # fmt: skip
+def set_notifications(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    from nomos import notify
+
+    me = auth.require_person(p, "set_notifications")
+    notify.prefer(store, me, args.get("channel"), args["cadence"])
+    decide._record(store, "set_notifications", _summaries(store, [me])[me]["id"], me,
+                   p.record(), cadence=args["cadence"], channel=args.get("channel"))  # fmt: skip
+    return {"outcome": "applied", "notifications": _notifications(store, me)}
 
 
 def _briefings_to(store: Store, me: int | None) -> list[dict]:

@@ -4729,7 +4729,7 @@ to 1.45.2 for the same reason.
   not exist yet: `request_run`, `record_inferred_fact`,
   `propose_identity_link`, `propose_owner` and the rest of TOOLS 2.
 - **Delivery.** Briefings wait in the outbox for the owner. They are not yet
-  sent through routing's channel (§19).
+  sent through routing's channel (§19). Built in §89.
 - **Evaluations.** Built in §78.
 
 ## 78. Agent evaluations, 2026-12-07
@@ -5610,3 +5610,65 @@ Short of the design, and known to be:
 - Change windows and freezes are obeyed only where the change process has
   them; the table of last resort has none.
 - The record needed is Nomos's constant, not set per action.
+
+## 89. Telling people, and the digest, 2026-12-07
+
+Nomos recorded nearly everything a person ought to know and sent almost
+none of it: only findings went out, through one channel for everyone (§19).
+This closes most of that.
+
+**Messages** (`nomos/notify.py`). Everything a person is told that is not
+a finding is gathered, from what is already recorded, into a `message`
+table, one row per event per person:
+
+| Event | To |
+|---|---|
+| a briefing a platform agent wrote (§77) | the person it was written for |
+| a remediation undone, failed or reverted | the item's owner |
+| a remediation handed back to the owner (§88) | the item's owner |
+| a remediation applied, or seen to work, automatically (§88) | the item's owner |
+| an action stopped on an item by its reversals (§54) | the item's owner |
+
+Gathering needs no change where the events happen: it reads the briefing
+outbox, the remediation steps and the stops, from the last fourteen days the
+first time and then whatever is new. Each event is told to each person once
+(`UNIQUE (person, source)`). A briefing is introduced as an agent's words.
+
+**How each person is told** (`notify_pref`, through `set_notifications`).
+A channel, and a cadence: `now`, each message as it is gathered; or
+`daily` or `weekly`, a digest. With no choice made, the run's channel,
+daily. There is no "never": an owner always has visibility over their
+assets. Choosing is the person's own act (`PERSON_ONLY`), recorded in the
+decision ledger; `whoami` shows the choice.
+
+**The digest** carries the messages since the last one, and what waits on
+the person: findings sent to them and not answered, remediations of their
+items asked for and not approved, proposals addressed to them. It goes to
+whoever has either, at most once per period, and is recorded in `digest`
+with what it carried. It is the owner's digest that DESIGN 9.3 names; the
+two-week list in `list_my_actions` (§88) stays, for the web view and for
+agents.
+
+**Channels.** Each gains `deliver(to, subject, body)` beside `send` and
+`close`. `print` writes it out; `github-issues` opens an issue labelled
+`nomos-message`, assigned to the person's login where they have one.
+Routing (§19) now also sends each recipient's findings through the channel
+they chose where the run has it, and closes a finding through the channel
+that sent it; an issue number from another channel is not reused. A channel
+that fails is recorded on the message and tried at the next run.
+
+**`nomos notify`** runs it, like `nomos route`: it reaches outside Nomos,
+so it is its own step, with `--dry-run` to say what would go. `--channel`
+is the run's channel, for whoever has not chosen one it has, and `--repo`
+makes `github-issues` available.
+
+Short of the design, and known to be:
+
+- **Two channels.** Email and chat are each a class with `send`, `close`
+  and `deliver`; none is written, since no product is chosen.
+- **Findings are not digested.** Each still goes out on its own, since each
+  has its own deadline and escalation. A person who wants fewer must wait
+  for grouping (§77's triage) to reach routing.
+- **Answers still come back only through Nomos** (tools, web view, command
+  line), not from the channel.
+- **Nothing runs it on a schedule**, as for routing.

@@ -249,7 +249,7 @@ def test_the_tools_over_mcp(store, world, issuer):  # noqa: F811
     assert rpc("notifications/initialized", id_=None)[0] == 202
     listed = rpc("tools/list")[1]["result"]["tools"]
     # Everything but the Job tools, which only a platform agent under a job holds.
-    assert len(listed) == len(tools.TOOLS) - 4 == 57
+    assert len(listed) == len(tools.TOOLS) - 4 == 58
     assert not {t["name"] for t in listed} & {
         "get_job",
         "group_findings",
