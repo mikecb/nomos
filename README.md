@@ -260,6 +260,11 @@ uv run nomos collect aws --organization --role NomosReadOnly
 uv run nomos collect aws --role NomosReadOnly --account 444455556666   # one, through its role
 ```
 
+In compose, the scheduler reads with `AWS_ACCESS_KEY_ID` and
+`AWS_SECRET_ACCESS_KEY` from `.env` (and `AWS_SESSION_TOKEN`,
+`AWS_DEFAULT_REGION`); no other service is given them. Without credentials
+the command says so and stops.
+
 An account whose role cannot be assumed is reported and the rest are read;
 the command then fails, so the scheduler counts it. Its scopes are not
 emptied: they go stale.
