@@ -648,7 +648,15 @@ def test_the_first_person_with_the_setup_code_owns_nomos(store, w2, dev, capsys,
 
     monkeypatch.delenv("NOMOS_SETUP_CODE", raising=False)
     client, clock = timed_client(store, dev)
-    code = _code(capsys.readouterr().err)
+    err = capsys.readouterr().err
+    assert "once a directory that lists you has been read" in err
+    code = _code(err)
+    # Before the directory lists them, /claim says what to do first.
+    stranger = dev_client(store, dev)
+    capsys.readouterr()  # its own app prints its own code
+    sign_in(stranger, "nobody@example.org")
+    first = stranger.get("/claim")
+    assert first.status_code == 403 and "come back to /claim" in first.text
     sign_in(client, "bob@example.org")
     page = client.get("/claim").text
     assert "Enter the setup code" in page
@@ -668,6 +676,10 @@ def test_the_first_person_with_the_setup_code_owns_nomos(store, w2, dev, capsys,
     assert again.status_code == 403 and "already has an owner" in again.text
     assert decide.holders(store) == [owner]
     assert "Nomos has an owner" in client.get("/claim").text
+    # Once there is an owner, someone the directory does not list is not sent to /claim.
+    stranger = dev_client(store, dev)
+    sign_in(stranger, "nobody@example.org")
+    assert "come back to /claim" not in stranger.get("/claim").text
     timed_client(store, dev)
     assert "has no owner" not in capsys.readouterr().err
 
