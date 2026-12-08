@@ -21,7 +21,18 @@ from datetime import timedelta
 
 from psycopg.types.json import Jsonb
 
-from nomos import actuate, answers, auth, decide, reconcile, rules, severity, teams, whatif
+from nomos import (
+    actuate,
+    answers,
+    auth,
+    decide,
+    reconcile,
+    rules,
+    severity,
+    sources,
+    teams,
+    whatif,
+)
 from nomos.auth import Forbidden, Principal
 from nomos.feeds import b32
 from nomos.store import Store
@@ -234,6 +245,51 @@ def _person(store: Store, args: dict) -> int:
     return answers.person_of(store, _record(store, _view(store, args["person"])))
 
 
+def _person_of(store: Store, key: str) -> int:
+    return answers.person_of(store, _record(store, _view(store, key)))
+
+
+def _check_source_scope(store: Store, args: dict) -> dict:
+    _need(args, "source", "pattern")
+    try:
+        sources._g(store, args["source"])
+    except sources.UnknownSource as e:
+        raise ValueError(f"source: {e}") from e
+    pattern = args["pattern"]
+    if not isinstance(pattern, str) or pattern.strip("*?") == "":
+        raise ValueError("pattern: a pattern that matches everything approves nothing")
+    return {"source": args["source"], "pattern": pattern}
+
+
+def _check_source_owner(store: Store, args: dict) -> dict:
+    _need(args, "source", "owner")
+    try:
+        sources._g(store, args["source"])
+    except sources.UnknownSource as e:
+        raise ValueError(f"source: {e}") from e
+    _view(store, args["owner"], "Person", "owner")
+    return {"source": args["source"], "owner": args["owner"]}
+
+
+def _check_add_source(store: Store, args: dict) -> dict:
+    _need(args, "name", "spec")
+    return {"name": args["name"], "spec": sources.check_definition(args["name"], args["spec"])}
+
+
+def _check_retire_source(store: Store, args: dict) -> dict:
+    _need(args, "name")
+    if args["name"] not in sources.definitions(store):
+        raise ValueError(f"name: no source {args['name']} kept in Nomos")
+    return {"name": args["name"]}
+
+
+def _spec_words(spec: dict) -> str:
+    out = f"every {spec['every']}, `nomos {' '.join(spec['run'])}`"
+    if spec.get("on_request"):
+        out += f"; for a run asked of {spec['graph']}, `nomos {' '.join(spec['on_request'])}`"
+    return out
+
+
 KINDS: dict[str, Kind] = {
     k.name: k
     for k in (
@@ -326,6 +382,40 @@ KINDS: dict[str, Kind] = {
             basis=lambda s, a: decide.holds(s, _person(s, a)),
             says=lambda s, a: f"Make {a['person']} a Nomos owner",
             commit=lambda s, p, a: decide.grant(s, p, _record(s, _view(s, a["person"]))),
+        ),
+        Kind(
+            "approve_source_scope",
+            _check_source_scope,
+            basis=lambda s, a: a["pattern"] in sources.patterns(s, a["source"]),
+            says=lambda s, a: (
+                f"Approve {a['source']} to look at {a['pattern']}, so runs of it may be asked for there"
+            ),
+            commit=lambda s, p, a: sources.approve(s, p, a["source"], a["pattern"]),
+        ),
+        Kind(
+            "set_source_owner",
+            _check_source_owner,
+            basis=lambda s, a: _key(s, sources.owner(s, a["source"])),
+            says=lambda s, a: f"Make {a['owner']} the owner of the source {a['source']}",
+            commit=lambda s, p, a: sources.set_owner(s, p, a["source"], _person_of(s, a["owner"])),
+        ),
+        Kind(
+            "add_source",
+            _check_add_source,
+            basis=lambda s, a: sources.definitions(s).get(a["name"]),
+            says=lambda s, a: (
+                ("Change" if a["name"] in sources.definitions(s) else "Add")
+                + f" the source {a['name']}, read by the scheduler {_spec_words(a['spec'])}. "
+                "Its credential is placed in the scheduler's environment by a person"
+            ),
+            commit=lambda s, p, a: sources.define(s, p, a["name"], a["spec"]),
+        ),
+        Kind(
+            "retire_source",
+            _check_retire_source,
+            basis=lambda s, a: sources.definitions(s).get(a["name"]),
+            says=lambda s, a: f"Stop reading the source {a['name']}; what it read stays",
+            commit=lambda s, p, a: sources.retire_definition(s, p, a["name"]),
         ),
         Kind(
             "revoke_role",

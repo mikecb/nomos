@@ -407,6 +407,10 @@ HUMAN_ONLY = {
     "set_severity_rule",
     "grant_role",
     "revoke_role",
+    "approve_source_scope",
+    "set_source_owner",
+    "add_source",
+    "retire_source",
 }
 # An owner's own act: a person, not an agent, but no fresh sign-in needed.
 PERSON_ONLY = {

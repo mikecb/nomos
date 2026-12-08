@@ -1709,7 +1709,10 @@ def _draft(store: Store, s: Scope, ident: str) -> dict:
     "Prepare a human-only action for a person to commit in the web view after signing in: "
     "adopt_norms {rego: [modules]}, retire_norm {norm}, set_norm_owner {norm, owner}, "
     "set_team_lead {team, lead?}, set_severity_rule {reason, steps}, enable_action "
-    "{action, on?}, lift_stop {stop}, grant_role {person}, revoke_role {person}. Nothing "
+    "{action, on?}, lift_stop {stop}, grant_role {person}, revoke_role {person}, "
+    "approve_source_scope {source, pattern}, set_source_owner {source, owner}, add_source "
+    "{name, spec: {every, run, graph?, on_request?, timeout?}, as a [[source]] in the "
+    "schedule file, whose run is a `collect` command}, retire_source {name}. Nothing "
     "takes effect until they do. Returns what committing would do, its what-if for norms, "
     "who may commit it, and the link to send them.",
     required=("kind", "args"),

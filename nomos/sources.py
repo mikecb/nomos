@@ -251,6 +251,69 @@ def approve(store: Store, p: Principal, source: str, pattern: str, via: str | No
         decide._record(store, "approve_source_scope", source, me, p.record(), pattern=pattern)
 
 
+# -- sources the scheduler reads, kept in the database (STACK 101) -----------------------
+
+# What a source kept here may run: a collector, and nothing else. The
+# schedule file, written by whoever runs Nomos, may run any command; a
+# source set from the web view only reads.
+SOURCE_COMMANDS = ("collect",)
+
+
+def check_definition(name: str, spec: dict) -> dict:
+    """A source as the schedule file would hold it, checked as the file is,
+    and only running a collector."""
+    from nomos import schedule
+
+    if not isinstance(name, str) or not name.strip() or len(name) > 80:
+        raise ValueError("name: a short name for the source")
+    if not isinstance(spec, dict):
+        raise ValueError("spec: every, run, and maybe graph, on_request, timeout")
+    if "name" in spec:
+        raise ValueError("spec: the name is given apart")
+    try:
+        schedule.parse({"source": [{"name": name, **spec}]})
+    except schedule.ScheduleError as e:
+        raise ValueError(f"spec: {e}") from e
+    for key in ("run", "on_request"):
+        if key in spec and spec[key][0] not in SOURCE_COMMANDS:
+            raise ValueError(f"spec: {key} runs a collector, `collect ...`")
+    return {k: spec[k] for k in ("every", "run", "graph", "on_request", "timeout") if k in spec}
+
+
+def definitions(store: Store) -> dict[str, dict]:
+    """The sources kept here, by name."""
+    return {
+        name: spec
+        for name, spec in store.conn.execute("SELECT name, spec FROM source_def ORDER BY name")
+    }
+
+
+def define(store: Store, p: Principal, name: str, spec: dict) -> None:
+    """Add a source for the scheduler to read, or change one. In person."""
+    me = decide._nomos_owner(store, p, "add_source")
+    spec = check_definition(name, spec)
+    from psycopg.types.json import Jsonb
+
+    by = store.conn.execute("SELECT key FROM item WHERE id = %s", (me,)).fetchone()[0]
+    with store.conn.transaction():
+        store.conn.execute(
+            "INSERT INTO source_def (name, spec, set_by, at) VALUES (%s, %s, %s, %s) "
+            "ON CONFLICT (name) DO UPDATE SET spec = EXCLUDED.spec, set_by = EXCLUDED.set_by, "
+            "at = EXCLUDED.at",
+            (name, Jsonb(spec), by, store.clock()),
+        )
+        decide._record(store, "add_source", name, me, p.record(), spec=spec)
+
+
+def retire_definition(store: Store, p: Principal, name: str) -> None:
+    """Stop the scheduler reading a source kept here. What it read stays."""
+    me = decide._nomos_owner(store, p, "retire_source")
+    with store.conn.transaction():
+        if not store.conn.execute("DELETE FROM source_def WHERE name = %s", (name,)).rowcount:
+            raise UnknownSource(f"no source {name} kept in Nomos")
+        decide._record(store, "retire_source", name, me, p.record())
+
+
 # -- leads --------------------------------------------------------------------------------
 
 
