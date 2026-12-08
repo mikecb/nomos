@@ -6180,3 +6180,26 @@ web view could otherwise make the scheduler run `actuate` or anything else
 with the scheduler's credentials; one that only reads cannot change the
 estate. The credential is still placed by a person: this keeps the list of
 sources out of the host's files, not the secrets.
+
+## 102. Auto-apply earned by evaluations, 2026-12-08
+
+**The bar** (as Pallas STACK 25). DESIGN 10.3 lets an agent apply an
+inferred fact or a schema mapping at once when it moves no finding. That
+trusted its judgement whether or not anyone had measured it. With
+`NOMOS_EVAL_BAR` set (the share of evaluation runs that pass, 0 to 1), an
+agent applies at once only while its role's latest result meets the bar,
+on the model the agents now run (`NOMOS_AGENT_MODEL`, or the agents'
+default), recorded within `NOMOS_EVAL_MAX_AGE_DAYS` (90). The role is the
+job's; for a person's own agent, the role whose work it is (`interpretation`
+for both). Below the bar the change is a proposal to whoever would decide it
+had it moved a finding (the item's owner for a fact, Nomos's owners for a
+mapping), with why it was held in its effect. A person's own acts are never
+gated, and nothing human-only changes. Unset, there is no bar.
+
+**Recording.** `nomos eval --record --model M` runs the scenarios in the
+evaluation database as before, then keeps each role's runs and passes in
+`eval_result` on `NOMOS_DATABASE_URL`, as whoever is signed in
+(`NOMOS_TOKEN`), who must be a Nomos owner and a person (`record_eval` is in
+`auth.PERSON_ONLY`). With the Claude Code backend the model must be named,
+since its default is whatever its login has. `list_eval_standing` reads
+where each role stands and why (`evalbar.py`).

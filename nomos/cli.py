@@ -385,7 +385,7 @@ def _main(argv: list[str] | None = None) -> int:
         help="who runs the model loop (claude-code is for testing only)",
     )
     ag.add_argument("--limit", type=int, help="run at most this many queued jobs")
-    ag.add_argument("--model", help="the model (default claude-opus-5-5)")
+    ag.add_argument("--model", help="the model (default NOMOS_AGENT_MODEL, or claude-opus-5-5)")
     ag.add_argument("--timeout", type=float, default=1800.0, help="seconds a job may take")
     ag.add_argument(
         "--max-cost", type=float, default=5.0, help="Managed Agents: USD one job may spend"
@@ -408,6 +408,12 @@ def _main(argv: list[str] | None = None) -> int:
     ev.add_argument("--grader-model", help="the grader's model (default claude-sonnet-5-5)")
     ev.add_argument("--regrade", help="grade the runs in this results.json again, not rerun")
     ev.add_argument("--out", help="directory for the full results (default .nomos/evals/<time>)")
+    ev.add_argument(
+        "--record",
+        action="store_true",
+        help="keep each role's result in NOMOS_DATABASE_URL, as you (NOMOS_TOKEN), where it "
+        "decides auto-apply (STACK 102)",
+    )
     mj = sub.add_parser("mcp-job", help="the tools over stdio, as one running job (for runners)")
     mj.add_argument("job")
     sv = sub.add_parser(
@@ -1232,10 +1238,11 @@ def _main(argv: list[str] | None = None) -> int:
 
 
 def _agents(store: Store, args) -> int:
-    from nomos import agents, jobs
+    from nomos import agents, evalbar, jobs
     from nomos.agents import runners
 
-    model = args.model or agents.DEFAULT_MODEL
+    # NOMOS_AGENT_MODEL, where set, is the model the eval bar holds them to.
+    model = args.model or evalbar.current_model()
     if args.action == "queue":
         for role, queued in jobs.queue_all(store).items():
             print(f"{len(queued)} {role} jobs queued: {' '.join(map(jobs.ident, queued))}")
@@ -1343,7 +1350,33 @@ def _eval(args) -> dict:
     out = Path(args.out or f".nomos/evals/{datetime.now(UTC):%Y%m%dT%H%M%SZ}")
     out.mkdir(parents=True, exist_ok=True)
     (out / "results.json").write_text(json.dumps(results, indent=2, default=str))
-    return evals.summarize(results) | {"results": str(out / "results.json")}
+    summary = evals.summarize(results) | {"results": str(out / "results.json")}
+    if args.record:
+        summary["recorded"] = _record_eval(args, results)
+    return summary
+
+
+def _record_eval(args, results: list[dict]) -> list[dict]:
+    """Each role's result, kept where Nomos runs, as whoever is signed in."""
+    from nomos import evalbar
+
+    dsn = os.environ.get("NOMOS_DATABASE_URL")
+    if not dsn or dsn == os.environ.get("NOMOS_EVAL_DATABASE_URL"):
+        raise SystemExit("--record needs NOMOS_DATABASE_URL, the store Nomos runs on")
+    # The API runner's default is known; Claude Code's is whatever its login has.
+    api = args.backend == "claude-api"
+    model = (args.model or evalbar.current_model()) if api else args.model
+    if not model:
+        raise SystemExit("--record needs --model: the result counts only for that model")
+    store = Store(dsn)
+    try:
+        me = signed_in(store)
+        return [
+            evalbar.record(store, me, role, model, r["runs"], r["passed"], r["by_scenario"])
+            for role, r in evalbar.by_role(results).items()
+        ]
+    finally:
+        store.close()
 
 
 def _anthropic():

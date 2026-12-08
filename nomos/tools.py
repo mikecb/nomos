@@ -2239,6 +2239,30 @@ def list_sources(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
 
 
 @tool(
+    "list_eval_standing",
+    "Read",
+    "For each platform agent role, whether its agents may apply at once what needs no person "
+    "(an inferred fact or a mapping that moves no finding): only while its latest evaluation, "
+    "on the model the agents run, meets the bar. Below it they propose instead. Says why.",
+)
+def list_eval_standing(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    from importlib import resources
+
+    from nomos import evalbar
+
+    folder = resources.files("nomos.evals").joinpath("scenarios")
+    roles = sorted(f.name for f in folder.iterdir() if f.is_dir())
+    out = []
+    for role in roles:
+        st = evalbar.standing(store, role)
+        latest = st["latest"]
+        if latest:
+            latest = latest | {"at": _t(latest["at"])}
+        out.append(st | {"latest": latest})
+    return {"bar": evalbar.bar(), "model": evalbar.current_model(), "roles": out}
+
+
+@tool(
     "get_coverage",
     "Read",
     "For an item: which sources describe it, how freshly, what they could not read of it, "

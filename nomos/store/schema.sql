@@ -895,6 +895,19 @@ CREATE TABLE IF NOT EXISTS source_def (
     at     timestamptz NOT NULL
 );
 
+-- How each platform agent role did on its evaluation, the latest per role
+-- (STACK 102): while it meets NOMOS_EVAL_BAR on the model the agents run,
+-- its agents apply at once what needs no person. Recorded by a Nomos owner.
+CREATE TABLE IF NOT EXISTS eval_result (
+    role        text PRIMARY KEY,
+    model       text NOT NULL,
+    runs        int NOT NULL CHECK (runs > 0),
+    passed      int NOT NULL CHECK (passed >= 0 AND passed <= runs),
+    by_scenario jsonb NOT NULL DEFAULT '{}',
+    recorded_by text NOT NULL,
+    at          timestamptz NOT NULL
+);
+
 -- A collector run asked for. Agents do not collect; whatever runs the
 -- collectors reads these. One is done once a complete full run has covered
 -- its scope since it was asked for.

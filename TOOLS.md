@@ -12,7 +12,7 @@ and `assert_not_same` (STACK 85), `propose_system` and `assert_attribute`
 (STACK 86), `get_document`, `get_instances` and `propose_mapping` (STACK 87),
 `set_notifications` (STACK 89),
 `list_norms`, `get_norm`, `propose_norm` and `propose_baseline` (STACK 83),
-`propose_retirement` (STACK 84), `get_neighbourhood`, `draft_human_action`, `get_approval`, `reach`, `what_if`,
+`propose_retirement` (STACK 84), `get_neighbourhood`, `draft_human_action`, `get_approval`, `reach`, `what_if`, `list_eval_standing` (STACK 102),
 `list_systems`, `list_findings`, `get_finding`, `acknowledge_finding`,
 `request_waiver`, `dispute_norm`, `decide_waiver`, `confirm_system`,
 `list_bindings`, `get_control_result`, `propose_binding`,
