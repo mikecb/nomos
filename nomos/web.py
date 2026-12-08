@@ -531,11 +531,18 @@ def first_run_code(store: Store, settings: WebSettings, given: str | None = None
     if code and len(code) < 16:
         raise SystemExit("NOMOS_SETUP_CODE must be at least 16 characters")
     where = f"{settings.public_url}/claim"
+    # /claim makes a person the directory lists the owner, so that comes first.
+    first = "once a directory that lists you has been read (collect directory, reconcile), "
     if code:
-        print(f"Nomos has no owner: sign in at {where} with NOMOS_SETUP_CODE.", file=sys.stderr)
+        print(
+            f"Nomos has no owner: {first}sign in at {where} with NOMOS_SETUP_CODE.",
+            file=sys.stderr,
+        )
         return code
     code = secrets.token_urlsafe(18)
-    print(f"Nomos has no owner: sign in at {where} with the setup code {code}", file=sys.stderr)
+    print(
+        f"Nomos has no owner: {first}sign in at {where} with the setup code {code}", file=sys.stderr
+    )
     return code
 
 
@@ -644,13 +651,18 @@ def create_app(
                 except auth.Forbidden as e:
                     return message(request, "You cannot use Nomos yet", str(e), 403)
                 if p.person is None:
-                    return message(
-                        request,
-                        "You cannot use Nomos yet",
+                    text = (
                         f"No person in Nomos's inventory has the email {p.email}. The directory "
-                        "Nomos reads must list you, with that email verified.",
-                        403,
+                        "Nomos reads must list you, with that email verified."
                     )
+                    if not decide.holders(store):
+                        # The first run: /claim needs the person it makes the owner.
+                        text += (
+                            " Nomos has no owner yet: read a directory that lists you "
+                            "(nomos collect directory, then nomos reconcile), then come back "
+                            "to /claim with the setup code."
+                        )
+                    return message(request, "You cannot use Nomos yet", text, 403)
                 try:
                     return handler(request, p)
                 except tools.ToolError as e:
