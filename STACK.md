@@ -6156,3 +6156,27 @@ and with a sign-in in the last 15 minutes, becomes the first owner through
 the server, so the code proves what the shell did. A code is compared in
 constant time.
 
+## 101. Sources set from the web view, 2026-12-08
+
+**Two acts made human-only, and drafts for them.** Approving where a source
+may look (`sources approve`) and naming its owner (`sources owner`) needed a
+Nomos owner but not a person in person: an agent's token could do both, had
+there been a tool. Approving a scope widens what Nomos reads, which DESIGN
+10.3 keeps for a person, so both are now in `auth.HUMAN_ONLY` and need a
+person's own sign-in in the last 15 minutes, and `draft_human_action` takes
+`approve_source_scope {source, pattern}` and `set_source_owner {source,
+owner}` for an agent to prepare and a Nomos owner to commit.
+
+**Sources kept in the database.** A new source was a `[[source]]` in the
+schedule file and a credential in the environment, both by a person on the
+host. A source can now be kept in `source_def`: the same fields as the
+file's (every, run, graph, on_request, timeout), checked by the file's own
+parser, set by an `add_source` draft and stopped by `retire_source`, both
+human-only. The scheduler reads them afresh on each look (`with_kept`) with
+the file's; where both name a source, the file's runs, and one that no
+longer parses is skipped. Why only `collect`: the file is written by
+whoever runs the host and may run any command, but a source set from the
+web view could otherwise make the scheduler run `actuate` or anything else
+with the scheduler's credentials; one that only reads cannot change the
+estate. The credential is still placed by a person: this keeps the list of
+sources out of the host's files, not the secrets.

@@ -27,7 +27,9 @@ changes and costs differently. A source that names the graph it writes
 of it (`request_run`, sources.py), once for each request: with its
 `on_request` command for each scope asked for, `{scope}` filled in, or
 else with its `run`. Agents do not collect; this is how what they ask for
-gets read without waiting for the cadence (STACK 95). The cycle's steps run in order when it is
+gets read without waiting for the cadence (STACK 95). Sources may also be
+kept in the database, set by a Nomos owner in person (STACK 101); they are
+read with the file's, and each may only run a collector. The cycle's steps run in order when it is
 due, and also as soon as a source has been read since the cycle last ran,
 so that what is read is judged and told without waiting.
 
@@ -259,10 +261,28 @@ def run_task(store: Store, task: Task, runner: Runner) -> list[dict]:
     return out
 
 
+def with_kept(store: Store, schedule: Schedule) -> Schedule:
+    """The file's schedule, and the sources kept in the database (STACK 101),
+    read afresh each time. Where both name a source, the file's is run; one
+    kept in the database that no longer parses is left out."""
+    from nomos import sources
+
+    names = {t.name for t in schedule.sources}
+    kept = []
+    for name, spec in sources.definitions(store).items():
+        if name in names:
+            continue
+        try:
+            kept += parse({"source": [{"name": name, **spec}]}).sources
+        except (ScheduleError, TypeError, KeyError):
+            continue
+    return Schedule([*schedule.sources, *kept], schedule.cycle)
+
+
 def once(store: Store, schedule: Schedule, runner: Runner = subprocess_runner) -> list[dict]:
     """Run whatever is due, sources first, then the cycle."""
     out = []
-    for task in due(store, schedule):
+    for task in due(store, with_kept(store, schedule)):
         out += run_task(store, task, runner)
     return out
 
@@ -302,6 +322,8 @@ def status(store: Store, schedule: Schedule | None = None) -> list[dict]:
     """Each task's last run, how many of its latest runs in a row failed,
     and when it is next due."""
     names = [r[0] for r in store.conn.execute("SELECT DISTINCT task FROM schedule_run")]
+    if schedule is not None:
+        schedule = with_kept(store, schedule)
     tasks = {t.name: t for t in ([*schedule.sources, schedule.cycle] if schedule else []) if t}
     out = []
     for name in sorted(set(names) | set(tasks)):

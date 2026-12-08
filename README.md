@@ -505,6 +505,15 @@ says otherwise), with the scheduler's environment, so a step that fails or
 hangs stops nothing else. Every run is kept. A step that fails three times
 in a row is a message to Nomos's owners. One scheduler runs at a time.
 
+A source can also be kept in Nomos instead of the file: an agent drafts
+`add_source` (the same fields as a `[[source]]`, running only `collect`),
+and a Nomos owner commits it in the web view. The scheduler reads those
+with the file's; where both name a source, the file's runs. The credential
+a source reads with is still put in the scheduler's environment by a person.
+Where a source may look (`approve_source_scope`) and who owns it
+(`set_source_owner`) are drafted and committed the same way, or set with
+`nomos sources approve` and `nomos sources owner` with a fresh sign-in.
+
 ### Running with Docker
 
 `compose.yaml` runs PostgreSQL, the schema (`init-db`, on every start),

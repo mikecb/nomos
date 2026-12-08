@@ -884,6 +884,17 @@ CREATE TABLE IF NOT EXISTS source_scope (
     PRIMARY KEY (g, pattern)
 );
 
+-- A source the scheduler reads, kept here rather than in the schedule file
+-- (STACK 101): what `[[source]]` holds, set by a Nomos owner in person
+-- (an `add_source` draft). The credential it reads with stays in the
+-- scheduler's environment, placed by a person.
+CREATE TABLE IF NOT EXISTS source_def (
+    name   text PRIMARY KEY,
+    spec   jsonb NOT NULL,              -- every, run, and maybe graph, on_request, timeout
+    set_by text NOT NULL,
+    at     timestamptz NOT NULL
+);
+
 -- A collector run asked for. Agents do not collect; whatever runs the
 -- collectors reads these. One is done once a complete full run has covered
 -- its scope since it was asked for.

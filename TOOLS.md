@@ -209,7 +209,7 @@ view after signing in.
 | `propose_source_change` | Write | That a source be approved to look at one scope, or one scope and what is under it, with the evidence. A proposal to Nomos's owners. For the coverage agent, which holds no Draft. |
 | `draft_source_change` | Draft | Add a source, widen where one looks, or set up a discovery tool (a query pack, a scan range, an audit log). Shows what would become visible and what credential is needed. For Nomos's owners. |
 | `get_approval` | Read | The status of a draft: waiting, committed, declined, or expired. |
-| `draft_human_action` | Draft | Built in place of the three above, for now (STACK 66): any human-only action of DESIGN 13.4 (adopting or retiring norms, a norm's owner, a team's lead, a severity rule, enabling or withdrawing an action, lifting a stop, granting or revoking a role), with what committing does, its what-if where it has one, who may commit it, and the link. |
+| `draft_human_action` | Draft | Built in place of the three above, for now (STACK 66): any human-only action of DESIGN 13.4 (adopting or retiring norms, a norm's owner, a team's lead, a severity rule, enabling or withdrawing an action, lifting a stop, granting or revoking a role, where a source may look and who owns it, adding a source for the scheduler or retiring one: STACK 101), with what committing does, its what-if where it has one, who may commit it, and the link. |
 
 ### 2.10 Platform agents
 
