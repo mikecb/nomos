@@ -634,3 +634,52 @@ def test_an_owner_reads_what_an_agent_wrote_to_them_as_text(store, w2, dev):  # 
     assert "From Nomos's agents" in home and "w2 is in no system" in home
     assert f'href="/findings/{fnd(w2)}"' in home
     assert "<img src=x" not in home and "&lt;img src=x" in home
+
+
+# -- the first-run claim (STACK 100) ------------------------------------------------------
+
+
+def _code(err: str) -> str:
+    return err.rsplit("setup code ", 1)[1].strip()
+
+
+def test_the_first_person_with_the_setup_code_owns_nomos(store, w2, dev, capsys, monkeypatch):  # noqa: F811
+    from nomos import decide
+
+    monkeypatch.delenv("NOMOS_SETUP_CODE", raising=False)
+    client, clock = timed_client(store, dev)
+    code = _code(capsys.readouterr().err)
+    sign_in(client, "bob@example.org")
+    page = client.get("/claim").text
+    assert "Enter the setup code" in page
+    csrf = page.split('name="csrf" value="')[1].split('"')[0]
+    wrong = client.post("/claim", data={"csrf": csrf, "code": "not-the-code"})
+    assert wrong.status_code == 403 and "not the setup code" in wrong.text
+    assert decide.holders(store) == []
+    clock.ahead = web.FRESH_SECONDS + 60
+    late = client.post("/claim", data={"csrf": csrf, "code": code})
+    assert late.status_code == 303 and late.headers["location"].startswith("/login?fresh=1")
+    assert decide.holders(store) == []
+    clock.ahead = 0
+    done = client.post("/claim", data={"csrf": csrf, "code": code})
+    assert done.status_code == 303 and done.headers["location"] == "/"
+    (owner,) = decide.holders(store)
+    again = client.post("/claim", data={"csrf": csrf, "code": code})
+    assert again.status_code == 403 and "already has an owner" in again.text
+    assert decide.holders(store) == [owner]
+    assert "Nomos has an owner" in client.get("/claim").text
+    timed_client(store, dev)
+    assert "has no owner" not in capsys.readouterr().err
+
+
+def test_a_setup_code_can_be_given_and_must_be_long(store, w2, dev, capsys, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("NOMOS_SETUP_CODE", "short")
+    with pytest.raises(SystemExit, match="at least 16"):
+        timed_client(store, dev)
+    monkeypatch.setenv("NOMOS_SETUP_CODE", "a-long-enough-setup-code")
+    client, _ = timed_client(store, dev)
+    assert "a-long-enough-setup-code" not in capsys.readouterr().err
+    sign_in(client, "bob@example.org")
+    csrf = client.get("/claim").text.split('name="csrf" value="')[1].split('"')[0]
+    r = client.post("/claim", data={"csrf": csrf, "code": "a-long-enough-setup-code"})
+    assert r.status_code == 303 and r.headers["location"] == "/"

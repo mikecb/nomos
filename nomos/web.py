@@ -21,6 +21,7 @@ import hmac
 import json
 import os
 import secrets
+import sys
 import threading
 import time
 import urllib.parse
@@ -37,7 +38,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 
-from nomos import actuate, auth, drafts, reconcile, severity, systems, tools
+from nomos import actuate, auth, decide, drafts, reconcile, severity, systems, tools
 from nomos.store import Store
 
 SESSION_COOKIE, LOGIN_COOKIE = "nomos_session", "nomos_login"
@@ -138,6 +139,14 @@ TEMPLATES = {
 {% if dev %}<span class="dev">development issuer: not for real use</span>{% endif %}
 {% if who %}<span class="who">{{ who }} · <a href="/logout">Sign out</a></span>{% endif %}</header>
 <main>{% block main %}{% endblock %}</main></body></html>""",
+    "claim.html": """{% extends "base.html" %}{% block main %}<h1>Set up Nomos</h1>
+{% if open %}<p>Nomos has no owner yet. Enter the setup code from the server's log (or its
+<code>NOMOS_SETUP_CODE</code>) to become its first owner, as {{ who }}. Everything else is
+granted from there.</p>
+<form method="post" action="/claim"><input type="hidden" name="csrf" value="{{ csrf }}">
+<p><label>Setup code <input type="text" name="code" size="30" autocomplete="off" required></label></p>
+<p><button class="primary">Set up</button> <span class="muted">This needs a sign-in from the last {{ fresh_minutes }} minutes.</span></p></form>
+{% else %}<p>Nomos has an owner. Ask them for a role.</p>{% endif %}{% endblock %}""",
     "message.html": """{% extends "base.html" %}{% block main %}<h1>{{ title }}</h1>
 <p>{{ message }}</p>{% endblock %}""",
     "dev_login.html": """{% extends "base.html" %}{% block main %}<h1>Sign in</h1>
@@ -511,6 +520,25 @@ def exchange_code(token_endpoint: str, fields: dict) -> dict:
         return json.load(response)
 
 
+def first_run_code(store: Store, settings: WebSettings, given: str | None = None) -> str | None:
+    """The code that lets the first person to sign in become Nomos's first
+    owner (STACK 100), or None once there is one. NOMOS_SETUP_CODE where it is
+    set (at least 16 characters); otherwise a new one each start, printed to
+    the server's log, which only whoever runs the server can read."""
+    if decide.holders(store):
+        return None
+    code = given or os.environ.get("NOMOS_SETUP_CODE", "").strip()
+    if code and len(code) < 16:
+        raise SystemExit("NOMOS_SETUP_CODE must be at least 16 characters")
+    where = f"{settings.public_url}/claim"
+    if code:
+        print(f"Nomos has no owner: sign in at {where} with NOMOS_SETUP_CODE.", file=sys.stderr)
+        return code
+    code = secrets.token_urlsafe(18)
+    print(f"Nomos has no owner: sign in at {where} with the setup code {code}", file=sys.stderr)
+    return code
+
+
 def create_app(
     store: Store,
     settings: WebSettings,
@@ -519,6 +547,7 @@ def create_app(
     exchange: Callable[[str, dict], dict] = exchange_code,
     clock: Callable[[], float] = time.time,
     lock: threading.Lock | None = None,
+    setup_code: str | None = None,
 ) -> Starlette:
     """The web view over one store. `id_verifier` checks the ID tokens the
     provider issues to this view (their audience is its client id); `config`
@@ -532,6 +561,8 @@ def create_app(
         cached: dict = {}
         config = config or (lambda: cached.setdefault("c", discovery(settings.issuer)))
     lock = lock or threading.Lock()
+    with lock:
+        claim_code = first_run_code(store, settings, setup_code)
     secure = settings.public_url.startswith("https://")
     secret = settings.session_secret.encode()
     env = Environment(loader=DictLoader(TEMPLATES), autoescape=select_autoescape(default=True))
@@ -856,6 +887,23 @@ def create_app(
         query = urllib.parse.urlencode({"fresh": "1", "next": target})
         return RedirectResponse(f"/login?{query}", status_code=303)
 
+    # -- the first-run claim (STACK 100) --
+
+    def claim_page(request: Request, p: auth.Principal):
+        return page(request, "claim.html", title="Set up Nomos", open=not decide.holders(store))
+
+    def claim(request: Request, p: auth.Principal):
+        if not fresh(request):
+            return again("/claim")
+        code = request.state.form.get("code", "")
+        if claim_code is None or not hmac.compare_digest(code.encode(), claim_code.encode()):
+            return message(request, "That could not be done", "That is not the setup code.", 403)
+        try:
+            decide.claim(store, p.person, f"claim:{p.email}")
+        except (auth.Forbidden, ValueError) as e:
+            return message(request, "That could not be done", str(e), 403)
+        return RedirectResponse("/", status_code=303)
+
     def approvals(request: Request, p: auth.Principal):
         mine = tools.call(store, p, "list_my_actions", {})
         only = request.path_params.get("ident")
@@ -1080,6 +1128,8 @@ def create_app(
             Route("/findings/{ident}", signed_in(finding_page)),
             Route("/findings/{ident}/answer", posted(answer), methods=["POST"]),
             Route("/findings/{ident}/waiver", posted(decide_waiver), methods=["POST"]),
+            Route("/claim", signed_in(claim_page)),
+            Route("/claim", posted(claim), methods=["POST"]),
             Route("/approvals", signed_in(approvals)),
             Route("/approvals/{ident}", signed_in(approvals)),
             Route("/approvals/{ident}", posted(decide_draft), methods=["POST"]),

@@ -232,7 +232,12 @@ uv run nomos findings
 ```
 
 A directory's graph is `observed/directory/<name>`; `bootstrap` names the
-graph a key is in when it is given the wrong one. Do not run
+graph a key is in when it is given the wrong one. With the web view running,
+there is no need for `bootstrap`: until Nomos has an owner the server prints a
+one-time setup code to its log (or takes `NOMOS_SETUP_CODE`, at least 16
+characters), and the first person the directory knows who signs in at
+`/claim` with it, within 15 minutes of signing in, becomes the first owner
+(STACK 100). Do not run
 `nomos actuate` with a read-only key: it has nothing to do, and the
 actuator is never given the reader's key.
 

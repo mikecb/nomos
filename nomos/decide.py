@@ -91,9 +91,14 @@ def _nomos_owner(store: Store, p: Principal, action: str) -> int:
 def bootstrap(store: Store, record: int, by: str) -> int:
     """Name the first Nomos owner, by a record that stands for them. Only
     while there is none: it is how whoever runs Nomos hands it over."""
+    return claim(store, answers.person_of(store, record), by)
+
+
+def claim(store: Store, person: int, by: str) -> int:
+    """Make `person` (a view item) the first Nomos owner, while there is none:
+    `bootstrap` from the shell, or the setup code in the web view (STACK 100)."""
     if holders(store):
         raise Forbidden("Nomos already has an owner; ask them")
-    person = answers.person_of(store, record)
     if store.conn.execute("SELECT class FROM item WHERE id = %s", (person,)).fetchone()[0] != (
         "Person"
     ):
