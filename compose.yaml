@@ -26,6 +26,9 @@ x-nomos: &nomos
     NOMOS_WEB_CLIENT_SECRET: ${NOMOS_WEB_CLIENT_SECRET:-}
     NOMOS_PUBLIC_URL: ${NOMOS_PUBLIC_URL:-http://localhost:8480}
     NOMOS_SESSION_SECRET: ${NOMOS_SESSION_SECRET:-}
+    # Until Nomos has an owner, /claim takes this code, or one printed in the
+    # log (STACK 100).
+    NOMOS_SETUP_CODE: ${NOMOS_SETUP_CODE:-}
     # Which feeds each service may read: `client=feed,feed;client=feed`. A
     # client listed here may also read with its own client-credentials token,
     # made out to itself rather than to NOMOS_AUDIENCE (STACK 81).

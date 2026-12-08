@@ -6142,3 +6142,17 @@ database is touched inside a tool's transaction (a requested run, a
 notification or a remediation is a row that something else acts on
 later), so nothing escapes the rollback.
 
+## 100. Naming the first owner from the web view, 2026-12-08
+
+**A first-run claim.** As in Pallas (its STACK 23) and Aletheia: naming the
+first Nomos owner needed `nomos bootstrap` in a shell on the host. While
+there is no owner, the web view now prints a one-time setup code to its log
+at start (`secrets.token_urlsafe`, 144 bits), or takes `NOMOS_SETUP_CODE`
+(16 characters or more, not printed). A person the inventory knows by their
+verified email who signs in and sends it to `/claim`, from a form of ours
+and with a sign-in in the last 15 minutes, becomes the first owner through
+`decide.claim`, the same step `bootstrap` takes, kept in the ledger with
+`by` `claim:<email>`. It works once. Whoever can read the server's log runs
+the server, so the code proves what the shell did. A code is compared in
+constant time.
+
