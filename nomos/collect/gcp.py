@@ -63,7 +63,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from urllib.parse import quote
 
@@ -456,4 +456,57 @@ def collect(
             uncovered_items=reading.uncovered_items,
         )  # fmt: skip
         out.append((stats, reading))
+    return out
+
+
+def projects_under(fetch: Fetch, root: str) -> list[str]:
+    """The active projects under an organisation or folder (`organizations/ID`
+    or `folders/ID`), in every folder beneath it, as Resource Manager lists
+    them to these credentials. Each project's ID, in order."""
+    if not (root.startswith("organizations/") or root.startswith("folders/")):
+        raise ValueError(f"{root}: give organizations/ID or folders/ID")
+    found: set[str] = set()
+    seen: set[str] = set()
+    todo = [root]
+    while todo:
+        parent = todo.pop()
+        if parent in seen:
+            continue
+        seen.add(parent)
+        listed = fetch(f"cloudresourcemanager/v3/projects?parent={parent}")
+        for p in listed.get("projects", []):
+            if p.get("state", "ACTIVE") == "ACTIVE" and p.get("projectId"):
+                found.add(p["projectId"])
+        listed = fetch(f"cloudresourcemanager/v3/folders?parent={parent}")
+        for f in listed.get("folders", []):
+            if f.get("state", "ACTIVE") == "ACTIVE" and f.get("name"):
+                todo.append(f["name"])
+    return sorted(found)
+
+
+@dataclass
+class ProjectRun:
+    project: str
+    results: list = field(default_factory=list)  # (RunStats, Reading) per scope
+    refused: str | None = None  # why the project could not be read at all
+
+
+def collect_projects(
+    store: Store,
+    fetch: Fetch,
+    projects: Iterable[str],
+    owner_label: str = OWNER_LABEL,
+    owner_domain: str | None = None,
+) -> list[ProjectRun]:
+    """Read each project. One that cannot be read at all is reported and the
+    rest are read: its scopes stay as last seen, and go stale, rather than
+    being taken as empty."""
+    out = []
+    for project in projects:
+        try:
+            out.append(
+                ProjectRun(project, collect(store, fetch, project, owner_label, owner_domain))
+            )
+        except (Refused, Missing) as e:
+            out.append(ProjectRun(project, refused=f"{type(e).__name__}: {e}"))
     return out

@@ -269,6 +269,23 @@ run = ["collect", "aws", "--organization", "--role", "NomosReadOnly"]
 on_request = ["collect", "aws", "--role", "NomosReadOnly", "--account", "{scope}"]
 ```
 
+### Every project of a GCP organisation, every subscription of an Azure tenant
+
+GCP and Azure are read the same way. One set of read-only credentials
+granted at the top (the organisation or folder in GCP; the management group,
+whose root has the tenant's ID, in Azure) lists every active project or
+subscription beneath it, in every folder or group, and Nomos reads each. A
+new one is read on the next run.
+
+```bash
+uv run nomos collect gcp --under organizations/123456789012
+uv run nomos collect gcp --under folders/77 shop-prod      # only these, if under it
+uv run nomos collect azure --management-group TENANT-ID
+```
+
+As for AWS, one that cannot be read is reported, the rest are read, and the
+command then fails; its scopes go stale rather than empty.
+
 ### A UniFi network
 
 The UniFi reader needs an API key from the console (Settings, Control

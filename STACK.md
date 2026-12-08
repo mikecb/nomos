@@ -6052,9 +6052,9 @@ root. Why: an enterprise's accounts are many and come and go; naming each
 by hand would leave new ones unread. Adding a root and placing its
 credential stay human (DESIGN 10.3); reading under it is not.
 
-Not yet: the same for a GCP organisation or an Azure tenant's root
-management group, which read one project or subscription at a time today;
-and the partition is `aws` (not GovCloud or China).
+The same for a GCP organisation and an Azure management group came
+next (section 97). Not yet: an AWS partition other than `aws` (GovCloud or
+China).
 
 ## 96. Agents acting for a person, from any identity provider, 2026-12-08
 
@@ -6104,3 +6104,25 @@ token and never the token, until the token expires, for at most 1024 tokens;
 a refusal is not kept. A failed or refused call refuses the request with the
 endpoint's status or the kind of failure, never the token. The development
 issuer publishes no endpoint, and its tokens carry the email.
+
+## 98. Every project under a GCP organisation, every subscription under an Azure management group, 2026-12-08
+
+As section 95 did for an AWS organisation. **GCP:** `collect gcp --under
+organizations/ID` (or `folders/ID`) lists, through Resource Manager v3, the
+active projects directly under it and the active folders, and walks each
+folder in turn, so a project deep in the tree is found; a project or folder
+being deleted is left out. A listing refused is refused, not taken as an
+empty folder: the command stops before reading anything rather than read a
+part and call it the whole. **Azure:** `collect azure --management-group
+ID` asks the group's descendants (`Microsoft.Management`, 2020-05-01),
+which lists every subscription in every group beneath it; the tenant's
+root group has the tenant's ID. Unlike AWS, neither needs a role assumed in
+each child: a grant at the organisation, folder or management group holds
+on everything under it, so one set of credentials reads all.
+
+Each project or subscription is read as before, one at a time. One that
+cannot be read at all is reported and the rest are read; the command then
+fails, so the scheduler counts it, and its scopes go stale rather than
+empty. Targets given beside `--under` or `--management-group` filter what
+is found, so a run asked for one project (`on_request`) reads only it, and
+only if it is under the root.
