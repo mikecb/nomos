@@ -6083,3 +6083,24 @@ agent can run them as itself. Only the provider's published configuration
 is read: any OpenID Connect provider with the device grant will do.
 
 Not tested against a live Pocket ID, as for Pallas and Aletheia.
+
+## 97. Who an agent's token is for, from the provider's userinfo, 2026-12-08
+
+**An agent's token without an email is looked up.** Pocket ID never puts
+`email` in an access token, so the token an agent client gets by the device
+grant names the person by `sub` alone, and every one was refused for naming
+no person (Pallas found this first, its STACK 18). Where an agent's token
+(issued to a listed client, or carrying `act`), verified as before, has no
+email, Nomos asks the provider's userinfo endpoint (OpenID Connect Core 5.3,
+`userinfo_endpoint` in its published configuration, https only) with that
+token as the bearer. The answer is taken only if its `sub` is the token's
+own; its `email` and `email_verified` are then read exactly as a token's
+would be, so an unverified email still names no one. A client's own token
+is refused before anything is asked. A token that carries an email, a
+person's own token and a service's are read as before, with no call.
+
+**Asked once a token.** A verified answer is kept, by a SHA-256 hash of the
+token and never the token, until the token expires, for at most 1024 tokens;
+a refusal is not kept. A failed or refused call refuses the request with the
+endpoint's status or the kind of failure, never the token. The development
+issuer publishes no endpoint, and its tokens carry the email.

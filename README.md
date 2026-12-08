@@ -389,7 +389,8 @@ A Claude on your own machine gets such a token without the database or a
 shell on the server (STACK 96). Register a client for agents at the
 provider with the device code grant (in Pocket ID, a public OIDC client with
 device code allowed), list it in `NOMOS_AGENT_CLIENTS` on the server, and
-sign in once:
+sign in once. Pocket ID leaves the email out of such tokens; Nomos then asks
+the provider's userinfo endpoint who the token is for (STACK 97):
 
 ```bash
 uv run nomos agent-login --issuer https://ISSUER --client claude-laptop

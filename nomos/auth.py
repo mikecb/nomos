@@ -25,9 +25,12 @@ token it issues, and is for development only.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import threading
 import time
+import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -50,6 +53,10 @@ FRESH = timedelta(minutes=10)
 LEEWAY = 60
 EARLY = 60  # a token of our own is fetched again this many seconds before it expires
 DEV = "nomos-dev"
+# The most answers from the provider's userinfo endpoint kept at once, each
+# until its token expires (STACK 97).
+USERINFO_CACHE = 1024
+MAX_USERINFO = 1 << 20
 
 
 class Unauthenticated(Exception):
@@ -120,6 +127,22 @@ def _get_json(url: str) -> dict:
         return json.load(r)
 
 
+def _get_userinfo(url: str, token: str) -> dict:
+    """GET the provider's userinfo endpoint (OpenID Connect Core 5.3) with an
+    access token as the bearer, and read the JSON object answered."""
+    request = urllib.request.Request(
+        url, headers={"Accept": "application/json", "Authorization": f"Bearer {token}"}
+    )
+    with urllib.request.urlopen(request, timeout=10) as r:  # noqa: S310 - checked https below
+        body = r.read(MAX_USERINFO + 1)
+    if len(body) > MAX_USERINFO:
+        raise Unauthenticated("the identity provider's answer is too large")
+    doc = json.loads(body)
+    if not isinstance(doc, dict):
+        raise Unauthenticated("the identity provider's answer is not a JSON object")
+    return doc
+
+
 def discover(issuer: str, fetch=_get_json) -> dict:
     """The issuer's OpenID discovery document, which must name the issuer."""
     meta = fetch(issuer.rstrip("/") + "/.well-known/openid-configuration")
@@ -138,8 +161,16 @@ class Verifier:
         jwks: dict | None = None,
         fetch=_get_json,
         agent_clients: tuple[str, ...] = (),
+        userinfo=_get_userinfo,
+        wall=time.time,
     ):
         self.issuer, self.audience, self.fetch = issuer, audience, fetch
+        self._userinfo, self._wall = userinfo, wall
+        # Who an agent's token without an email is for, as the userinfo
+        # endpoint said: by a hash of the token (never the token), with the
+        # token's expiry.
+        self._who: dict[str, tuple[float, str, bool]] = {}
+        self._who_lock = threading.Lock()
         self._jwks = jwks
         self._fixed = jwks is not None
         # Clients registered at the provider for agents (STACK 96). A token
@@ -179,7 +210,59 @@ class Verifier:
         client = _client(claims)
         if client in self.agent_clients and claims.get("sub") in (client, f"client-{client}"):
             raise Unauthenticated("a client's own token does not act for a person")
+        agent = bool(claims.get("act")) or (client is not None and client in self.agent_clients)
+        if agent and not (isinstance(claims.get("email"), str) and claims["email"].strip()):
+            claims = claims | self._person(token, claims)
         return claims
+
+    def _person(self, token: str, claims: dict) -> dict:
+        """The email an agent's access token is for, where the token carries
+        none, as Pocket ID's never do: asked of the provider's userinfo
+        endpoint with the token, whose `sub` must be the token's (STACK 97)."""
+        key = hashlib.sha256(token.encode()).hexdigest()
+        now = self._wall()
+        with self._who_lock:
+            held = self._who.get(key)
+        if held is not None and held[0] > now:
+            return {"email": held[1], "email_verified": held[2]}
+        sub = claims.get("sub")
+        endpoint = (
+            ""
+            if self._fixed
+            else str(discover(self.issuer, self.fetch).get("userinfo_endpoint") or "")
+        )
+        if not isinstance(sub, str) or not sub or not endpoint:
+            raise Unauthenticated("an agent's token names no person it acts for")
+        if not endpoint.startswith("https://") and not endpoint.startswith("http://localhost"):
+            raise Unauthenticated("the identity provider's userinfo endpoint is not https")
+        try:
+            info = self._userinfo(endpoint, token)
+        except Unauthenticated:
+            raise
+        except urllib.error.HTTPError as e:
+            raise Unauthenticated(
+                f"the identity provider's userinfo endpoint refused the token (HTTP {e.code})"
+            ) from None
+        except Exception as e:  # noqa: BLE001 - any failure refuses, naming only its kind
+            raise Unauthenticated(
+                f"the identity provider's userinfo endpoint could not be asked ({type(e).__name__})"
+            ) from None
+        if info.get("sub") != sub:
+            raise Unauthenticated("the identity provider's userinfo is for someone else")
+        email = info.get("email")
+        if not isinstance(email, str) or not email.strip():
+            raise Unauthenticated("an agent's token names no person it acts for")
+        verified = info.get("email_verified") is True
+        exp = claims.get("exp")
+        until = float(exp) if isinstance(exp, int | float) else now
+        if verified:  # a refusal is not kept
+            with self._who_lock:
+                for k in [k for k, (t, _, _) in self._who.items() if t <= now]:
+                    del self._who[k]
+                while len(self._who) >= USERINFO_CACHE:
+                    del self._who[next(iter(self._who))]
+                self._who[key] = (until, email, verified)
+        return {"email": email, "email_verified": verified}
 
     def _keys(self, refresh: bool = False) -> list:
         if self._jwks is None or (refresh and not self._fixed):
