@@ -65,6 +65,11 @@ says that it stopped.
   new.
 - `rationale` (write, decide and draft tools, required): a short reason,
   kept in the ledger.
+- `dry_run` (write, decide and draft tools, default false): the call is
+  checked and worked out exactly as for real, refused for the same reasons,
+  and answers as it would, with `"dry_run": true, "written": false`; nothing
+  is kept, ids in the answer are not held, and the key is not used up. Use it
+  to show a person the plan before acting (STACK 99).
 
 **Common outputs.**
 

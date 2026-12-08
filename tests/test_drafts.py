@@ -119,3 +119,32 @@ def test_what_cannot_be_drafted(store, people):  # noqa: F811
     assert use(store, people("dee"), "get_approval", draft=d["draft"])["state"] == "expired"
     with pytest.raises(drafts.Gone, match="expired"):
         drafts.commit(store, people("dee"), number(d))
+
+
+def test_every_write_can_be_tried_first_and_a_dry_run_keeps_nothing(store, people, opa):  # noqa: F811
+    for t in tools.TOOLS.values():
+        props = t.schema()["inputSchema"]["properties"]
+        assert ("dry_run" in props) == t.records, t.name
+    bob_agent = people("bob", actor="agent:tidy")
+    dee = people("dee")
+    args = dict(kind="retire_norm", args={"norm": PLACED}, rationale="r", idempotency_key="dry")
+    tried = use(store, bob_agent, "draft_human_action", dry_run=True, **args)
+    assert tried["outcome"] == "drafted" and tried["dry_run"] and not tried["written"]
+    assert use(store, dee, "list_my_actions")["approvals_to_commit"] == []
+    # The same key afterwards is a first call, not a replay of the dry run.
+    done = use(store, bob_agent, "draft_human_action", **args)
+    assert done["outcome"] == "drafted" and "dry_run" not in done
+    waiting = use(store, dee, "list_my_actions")["approvals_to_commit"]
+    assert [w["draft"] for w in waiting] == [done["draft"]]
+    # Refused for the same reasons as the real call.
+    bad = use(
+        store,
+        bob_agent,
+        "draft_human_action",
+        dry_run=True,
+        **(args | {"kind": "nope", "idempotency_key": "bad"}),
+    )
+    assert bad["error"] == "invalid_input"
+    assert use(
+        store, bob_agent, "draft_human_action", dry_run="yes", **(args | {"idempotency_key": "b2"})
+    )["error"] == ("invalid_input")

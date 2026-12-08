@@ -6126,3 +6126,19 @@ fails, so the scheduler counts it, and its scopes go stale rather than
 empty. Targets given beside `--under` or `--management-group` filter what
 is found, so a run asked for one project (`on_request`) reads only it, and
 only if it is under the root.
+
+## 99. Every write can be tried first, 2026-12-08
+
+**`dry_run` on every tool that records.** As in Pallas (its STACK 22) and
+Aletheia: every write, decide and draft tool takes `dry_run`. `tools.call`
+runs the tool as for real (admission, input checks, scope, the tool
+itself) inside its one transaction, then rolls that transaction back
+(`psycopg.Rollback`), and answers what the call answered with `"dry_run":
+true, "written": false`. One mechanism for every tool, so it cannot drift
+from the real call. The call is logged in `tool_call` with outcome
+`dry_run` and no key, so the key is not used up; a key already used
+answers its first result, as a real call would. Nothing outside the
+database is touched inside a tool's transaction (a requested run, a
+notification or a remediation is a row that something else acts on
+later), so nothing escapes the rollback.
+

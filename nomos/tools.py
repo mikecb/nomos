@@ -49,6 +49,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 import numpy as np
+import psycopg
 from psycopg.types.json import Jsonb
 
 from nomos import (
@@ -110,6 +111,11 @@ class Tool:
                 "description": "Repeating a call with the same key returns the first result.",
             }
             props["rationale"] = {"type": "string", "description": "A short reason, kept."}
+            props["dry_run"] = {
+                "type": "boolean",
+                "description": "Check and work out the call as for real, answer as it "
+                "would, and keep nothing (STACK 99).",
+            }
             required += ["idempotency_key", "rationale"]
         return {
             "name": self.name,
@@ -2116,6 +2122,10 @@ def call(store: Store, p: auth.Principal, name: str, args: dict | None) -> dict:
     if t is None:
         raise ToolError("not_found", f"no tool {name}")
     key = args.get("idempotency_key")
+    # A dry run (STACK 99) runs the call in a transaction that is rolled back,
+    # so it is checked and answers exactly as the real call would.
+    dry = t.records and args.get("dry_run") is True
+    tried = {"dry_run": True, "written": False} if dry else {}
     if key and t.records:
         row = store.conn.execute(
             "SELECT result FROM tool_call WHERE subject = %s AND tool = %s AND idem_key = %s "
@@ -2123,14 +2133,21 @@ def call(store: Store, p: auth.Principal, name: str, args: dict | None) -> dict:
             (p.subject, name, key),
         ).fetchone()
         if row:
-            return row[0]
+            return row[0] | tried if isinstance(row[0], dict) else row[0]
     outcome, result = "error", None
     try:
         _admit(store, p, t)  # before its inputs: a tool not held is simply refused
         _check(t, args)
+        args.pop("dry_run", None)
         s = authority.scope(store, p)
         with store.conn.transaction():
             result = t.run(store, p, s, args)
+            if dry:
+                answer = result
+                raise psycopg.Rollback()
+        if dry:
+            outcome, result = "dry_run", None
+            return answer | tried if isinstance(answer, dict) else answer
         outcome = "ok"
         return result
     except tuple(ERRORS) as e:
