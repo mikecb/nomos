@@ -385,6 +385,24 @@ uv run nomos collect pallas --url https://pallas.example.com
 The same server answers the tools over MCP at `/mcp`, for an agent
 holding a person's token from the identity provider (STACK 25).
 
+A Claude on your own machine gets such a token without the database or a
+shell on the server (STACK 96). Register a client for agents at the
+provider with the device code grant (in Pocket ID, a public OIDC client with
+device code allowed), list it in `NOMOS_AGENT_CLIENTS` on the server, and
+sign in once:
+
+```bash
+uv run nomos agent-login --issuer https://ISSUER --client claude-laptop
+```
+
+Open the link it prints, sign in and approve. The token is kept in
+`~/.config/nomos/agent-token.json`, readable only by you, and renewed near
+its end. Claude Code reaches the server with `"headersHelper": "nomos
+agent-token --headers"` on an `http` MCP server at `https://NOMOS/mcp`, and
+the decision commands use it when `NOMOS_TOKEN` is not set. It acts for you
+as an agent: never as your own sign-in, so what is yours alone to approve
+still is.
+
 Platform agents run as jobs (STACK 77). `nomos agents queue` gives each batch
 of new findings to a triage job. `nomos agents run` runs the queued jobs.
 `nomos agents jobs` lists them, and what each left. The agents need the

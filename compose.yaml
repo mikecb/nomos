@@ -30,6 +30,9 @@ x-nomos: &nomos
     # client listed here may also read with its own client-credentials token,
     # made out to itself rather than to NOMOS_AUDIENCE (STACK 81).
     NOMOS_FEED_READERS: ${NOMOS_FEED_READERS:-}
+    # Clients registered for agents on people's own machines (nomos
+    # agent-login): their tokens act for a person, never as them (STACK 96).
+    NOMOS_AGENT_CLIENTS: ${NOMOS_AGENT_CLIENTS:-}
     # Nomos's own client at the identity provider for reading Pallas, by
     # client credentials; without it, the static NOMOS_PALLAS_TOKEN.
     NOMOS_PALLAS_CLIENT_ID: ${NOMOS_PALLAS_CLIENT_ID:-}
