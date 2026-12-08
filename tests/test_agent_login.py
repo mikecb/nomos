@@ -209,3 +209,92 @@ def test_agent_token_prints_headers_for_claude_code_without_a_database(
     assert main(["agent-token", "--file", str(path), "--headers"]) == 0
     assert json.loads(capsys.readouterr().out) == {"Authorization": "Bearer at-9"}
     assert main(["agent-login", "--issuer", "file:x", "--client", "c"]) == 2
+
+
+# --- who an agent's token is for, from the provider's userinfo (STACK 97) -------------
+
+USERINFO = "https://id.example.test/api/oidc/userinfo"
+
+
+def provider(issuer, answers: dict, asked: list, endpoint=USERINFO):
+    """A verifier reading `issuer`'s keys as a provider publishes them, whose
+    userinfo endpoint answers from `answers` by token subject."""
+
+    def fetch(url):
+        if url.endswith("/.well-known/openid-configuration"):
+            meta = {"issuer": issuer.issuer, "jwks_uri": "https://id.example.test/jwks"}
+            return meta | ({"userinfo_endpoint": endpoint} if endpoint else {})
+        return issuer.jwks()
+
+    def userinfo(url, token):
+        assert url == endpoint
+        sub = auth.jwt.decode(token, options={"verify_signature": False})["sub"]
+        asked.append(sub)
+        if isinstance(answers.get(sub), Exception):
+            raise answers[sub]
+        return answers.get(sub, {"sub": sub})
+
+    return auth.Verifier(
+        issuer.issuer, AUD, fetch=fetch, agent_clients=("claude-laptop",), userinfo=userinfo
+    )
+
+
+def test_an_agent_token_without_email_is_asked_of_userinfo_once(store, w2, issuer):  # noqa: F811
+    asked: list = []
+    v = provider(
+        issuer,
+        {"u-bob": {"sub": "u-bob", "email": "Bob@example.org", "email_verified": True}},
+        asked,
+    )
+    token = laptop(issuer, email=None, subject="u-bob")
+    for _ in range(2):
+        p = auth.authenticate(store, v, f"Bearer {token}")
+        assert p.kind == "agent" and p.person == who(store, "bob") and p.actor == "claude-laptop"
+    assert asked == ["u-bob"]  # kept until the token expires
+    # A token that carries the email is read with no call.
+    auth.authenticate(store, v, f"Bearer {laptop(issuer)}")
+    assert asked == ["u-bob"]
+    # A person's own token, or a service's, is not looked up.
+    p = auth.authenticate(store, v, f"Bearer {issuer.token(AUD, client='feeds')}")
+    assert p.kind == "service" and asked == ["u-bob"]
+
+
+def test_userinfo_must_be_for_the_tokens_own_subject_and_verified(store, w2, issuer):  # noqa: F811
+    import urllib.error
+
+    asked: list = []
+    answers = {
+        "u-eve": {"sub": "u-bob", "email": "bob@example.org", "email_verified": True},
+        "u-unv": {"sub": "u-unv", "email": "bob@example.org", "email_verified": False},
+        "u-none": {"sub": "u-none"},
+        "u-401": urllib.error.HTTPError(USERINFO, 401, "no", {}, None),
+        "u-down": OSError("refused"),
+    }
+    v = provider(issuer, answers, asked)
+    cases = {
+        "u-eve": "for someone else",
+        "u-unv": "names no person",
+        "u-none": "names no person",
+        "u-401": r"refused the token \(HTTP 401\)",
+        "u-down": r"could not be asked \(OSError\)",
+    }
+    for sub, why in cases.items():
+        with pytest.raises(auth.Unauthenticated, match=why):
+            auth.authenticate(store, v, f"Bearer {laptop(issuer, email=None, subject=sub)}")
+    # A refusal is not kept: asked again next time.
+    with pytest.raises(auth.Unauthenticated):
+        auth.authenticate(store, v, f"Bearer {laptop(issuer, email=None, subject='u-unv')}")
+    assert asked.count("u-unv") == 2
+    # A client's own token is refused before anything is asked.
+    asked.clear()
+    with pytest.raises(auth.Unauthenticated, match="does not act for a person"):
+        auth.authenticate(store, v, f"Bearer {laptop(issuer, email=None, subject='claude-laptop')}")
+    assert asked == []
+
+
+def test_userinfo_endpoint_must_be_published_and_https(store, w2, issuer):  # noqa: F811
+    token = laptop(issuer, email=None, subject="u-bob")
+    for endpoint, why in ((None, "names no person"), ("http://id.example.test/ui", "not https")):
+        v = provider(issuer, {}, [], endpoint=endpoint)
+        with pytest.raises(auth.Unauthenticated, match=why):
+            auth.authenticate(store, v, f"Bearer {token}")

@@ -6052,9 +6052,9 @@ root. Why: an enterprise's accounts are many and come and go; naming each
 by hand would leave new ones unread. Adding a root and placing its
 credential stay human (DESIGN 10.3); reading under it is not.
 
-Not yet: the same for a GCP organisation or an Azure tenant's root
-management group, which read one project or subscription at a time today;
-and the partition is `aws` (not GovCloud or China).
+The same for a GCP organisation and an Azure management group came
+next (section 97). Not yet: an AWS partition other than `aws` (GovCloud or
+China).
 
 ## 96. Agents acting for a person, from any identity provider, 2026-12-08
 
@@ -6083,3 +6083,62 @@ agent can run them as itself. Only the provider's published configuration
 is read: any OpenID Connect provider with the device grant will do.
 
 Not tested against a live Pocket ID, as for Pallas and Aletheia.
+
+## 97. Who an agent's token is for, from the provider's userinfo, 2026-12-08
+
+**An agent's token without an email is looked up.** Pocket ID never puts
+`email` in an access token, so the token an agent client gets by the device
+grant names the person by `sub` alone, and every one was refused for naming
+no person (Pallas found this first, its STACK 18). Where an agent's token
+(issued to a listed client, or carrying `act`), verified as before, has no
+email, Nomos asks the provider's userinfo endpoint (OpenID Connect Core 5.3,
+`userinfo_endpoint` in its published configuration, https only) with that
+token as the bearer. The answer is taken only if its `sub` is the token's
+own; its `email` and `email_verified` are then read exactly as a token's
+would be, so an unverified email still names no one. A client's own token
+is refused before anything is asked. A token that carries an email, a
+person's own token and a service's are read as before, with no call.
+
+**Asked once a token.** A verified answer is kept, by a SHA-256 hash of the
+token and never the token, until the token expires, for at most 1024 tokens;
+a refusal is not kept. A failed or refused call refuses the request with the
+endpoint's status or the kind of failure, never the token. The development
+issuer publishes no endpoint, and its tokens carry the email.
+
+## 98. Every project under a GCP organisation, every subscription under an Azure management group, 2026-12-08
+
+As section 95 did for an AWS organisation. **GCP:** `collect gcp --under
+organizations/ID` (or `folders/ID`) lists, through Resource Manager v3, the
+active projects directly under it and the active folders, and walks each
+folder in turn, so a project deep in the tree is found; a project or folder
+being deleted is left out. A listing refused is refused, not taken as an
+empty folder: the command stops before reading anything rather than read a
+part and call it the whole. **Azure:** `collect azure --management-group
+ID` asks the group's descendants (`Microsoft.Management`, 2020-05-01),
+which lists every subscription in every group beneath it; the tenant's
+root group has the tenant's ID. Unlike AWS, neither needs a role assumed in
+each child: a grant at the organisation, folder or management group holds
+on everything under it, so one set of credentials reads all.
+
+Each project or subscription is read as before, one at a time. One that
+cannot be read at all is reported and the rest are read; the command then
+fails, so the scheduler counts it, and its scopes go stale rather than
+empty. Targets given beside `--under` or `--management-group` filter what
+is found, so a run asked for one project (`on_request`) reads only it, and
+only if it is under the root.
+
+## 99. Every write can be tried first, 2026-12-08
+
+**`dry_run` on every tool that records.** As in Pallas (its STACK 22) and
+Aletheia: every write, decide and draft tool takes `dry_run`. `tools.call`
+runs the tool as for real (admission, input checks, scope, the tool
+itself) inside its one transaction, then rolls that transaction back
+(`psycopg.Rollback`), and answers what the call answered with `"dry_run":
+true, "written": false`. One mechanism for every tool, so it cannot drift
+from the real call. The call is logged in `tool_call` with outcome
+`dry_run` and no key, so the key is not used up; a key already used
+answers its first result, as a real call would. Nothing outside the
+database is touched inside a tool's transaction (a requested run, a
+notification or a remediation is a row that something else acts on
+later), so nothing escapes the rollback.
+

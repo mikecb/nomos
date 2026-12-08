@@ -41,7 +41,7 @@ from __future__ import annotations
 import json
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
 from nomos.collect import NotSignedIn, http, lit
@@ -345,4 +345,46 @@ def collect(
             GRAPH, [reading.scope], reading.assertions, uncovered=reading.uncovered
         )
         out.append((stats, reading))
+    return out
+
+
+def subscriptions_under(fetch: Fetch, group: str) -> list[str]:
+    """The subscriptions under a management group, in every group beneath
+    it (the tenant's root group is the tenant's ID), as these credentials
+    may list them. Each subscription's ID, in order."""
+    if not group or "/" in group:
+        raise ValueError(f"{group!r}: give the management group's ID")
+    got = fetch(
+        f"management/providers/Microsoft.Management/managementGroups/{group}"
+        "/descendants?api-version=2020-05-01"
+    )
+    return sorted(
+        v["name"]
+        for v in got.get("value", [])
+        if v.get("type", "").lower() == "microsoft.management/managementgroups/subscriptions"
+        or v.get("type", "").lower() == "/subscriptions"
+        if v.get("name")
+    )
+
+
+@dataclass
+class SubscriptionRun:
+    subscription: str
+    results: list = field(default_factory=list)  # (RunStats, Reading) per scope
+    refused: str | None = None  # why the subscription could not be read at all
+
+
+def collect_subscriptions(
+    store: Store, fetch: Fetch, subscriptions: Iterable[str], owner_tag: str = OWNER_TAG
+) -> list[SubscriptionRun]:
+    """Read each subscription. One that cannot be read at all is reported
+    and the rest are read: its scopes stay as last seen, and go stale."""
+    out = []
+    for subscription in subscriptions:
+        try:
+            out.append(
+                SubscriptionRun(subscription, collect(store, fetch, subscription, owner_tag))
+            )
+        except (Refused, Missing) as e:
+            out.append(SubscriptionRun(subscription, refused=f"{type(e).__name__}: {e}"))
     return out

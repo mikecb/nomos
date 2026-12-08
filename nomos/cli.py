@@ -142,6 +142,16 @@ def _main(argv: list[str] | None = None) -> int:
     )
     c.add_argument("--site", default="default", help="for unifi: the site to read")
     c.add_argument(
+        "--under",
+        help="for gcp: read every active project under organizations/ID or folders/ID, "
+        "with the target projects, if any, as a filter",
+    )
+    c.add_argument(
+        "--management-group",
+        help="for azure: read every subscription under this management group (the "
+        "tenant's ID for its root group), with the target subscriptions, if any, as a filter",
+    )
+    c.add_argument(
         "--pin",
         help="for unifi: the SHA-256 fingerprint of the console's certificate, to trust its "
         "own self-signed one; without it the system's trust store decides",
@@ -650,20 +660,28 @@ def _main(argv: list[str] | None = None) -> int:
                 )
             for call in reading.refused:
                 print(f"  refused: {call}")
-    elif args.cmd == "collect" and args.source == "gcp" and args.target:
+    elif args.cmd == "collect" and args.source == "gcp" and (args.target or args.under):
         from nomos.collect import gcp
 
         fetch = gcp.file_fetch(args.file) if args.file else gcp.google_fetch()
-        for project in args.target:
-            for stats, reading in gcp.collect(
-                store, fetch, project, args.owner_label, args.owner_domain
-            ):
+        projects = list(args.target)
+        if args.under:
+            found = gcp.projects_under(fetch, args.under)
+            projects = [p for p in found if not projects or p in projects]
+        runs = gcp.collect_projects(store, fetch, projects, args.owner_label, args.owner_domain)
+        for done in runs:
+            if done.refused:
+                print(f"gcp:project:{done.project}: not read: {done.refused}")
+            for stats, reading in done.results:
                 print(
                     f"{reading.scope}: {stats.staged} facts read, {stats.opened} new, "
                     f"{stats.closed} closed"
                 )
                 for call in reading.refused:
                     print(f"  refused: {call}")
+        if unread := [d.project for d in runs if d.refused]:
+            # Read what could be, then fail, so the scheduler counts it.
+            raise ValueError(f"{len(unread)} project(s) not read: {', '.join(unread)}")
     elif args.cmd == "collect" and args.source == "workspace" and args.target:
         from nomos.collect import workspace
 
@@ -691,18 +709,29 @@ def _main(argv: list[str] | None = None) -> int:
                 print(f"  refused: {call}")
         for scope in gone:
             print(f"{scope}: no longer assigned to; closed")
-    elif args.cmd == "collect" and args.source == "azure" and args.target:
+    elif (
+        args.cmd == "collect" and args.source == "azure" and (args.target or args.management_group)
+    ):
         from nomos.collect import azure
 
         fetch = azure.file_fetch(args.file) if args.file else azure.azure_fetch()
-        for subscription in args.target:
-            for stats, reading in azure.collect(store, fetch, subscription, args.owner_tag):
+        subscriptions = list(args.target)
+        if args.management_group:
+            found = azure.subscriptions_under(fetch, args.management_group)
+            subscriptions = [s for s in found if not subscriptions or s in subscriptions]
+        runs = azure.collect_subscriptions(store, fetch, subscriptions, args.owner_tag)
+        for done in runs:
+            if done.refused:
+                print(f"azure:subscription:{done.subscription}: not read: {done.refused}")
+            for stats, reading in done.results:
                 print(
                     f"{reading.scope}: {stats.staged} facts read, {stats.opened} new, "
                     f"{stats.closed} closed"
                 )
                 for call in reading.refused:
                     print(f"  refused: {call}")
+        if unread := [d.subscription for d in runs if d.refused]:
+            raise ValueError(f"{len(unread)} subscription(s) not read: {', '.join(unread)}")
     elif args.cmd == "collect" and args.source == "entra" and args.target:
         from nomos.collect import entra
 
