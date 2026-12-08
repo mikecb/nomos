@@ -35,7 +35,7 @@ from pathlib import Path
 
 from psycopg.types.json import Jsonb
 
-from nomos import answers, decide, graph, reconcile
+from nomos import answers, decide, evalbar, graph, reconcile
 from nomos.auth import Forbidden, Principal
 from nomos.collect import lit
 from nomos.feeds import b32, unb32
@@ -212,7 +212,10 @@ def inferred_fact(
                  "value": value}]
     )  # fmt: skip
     payload = {"predicate": predicate, "value": value}
-    if _moves(e):
+    ok, why = evalbar.earned(store, p, "inferred_fact")
+    if not ok:
+        e = e | {"held": why}
+    if _moves(e) or not ok:
         to = _owner(store, view)
         pid = _create(store, "inferred_fact", p, to, [view], payload, evidence, rationale, e)
         return pid, "proposed"
@@ -242,7 +245,10 @@ def mapping(
         raise ProposalError(str(e)) from e
     e = effect(store, [{"type": "add_mapping", "of": of, "name": name, "to": to}])
     payload = {"of": of, "name": name, "to": to, "replaces": replaces}
-    if _moves(e) or replaces:
+    ok, why = evalbar.earned(store, p, "mapping")
+    if not ok:
+        e = e | {"held": why}
+    if _moves(e) or replaces or not ok:
         pid = _create(store, "mapping", p, None, [], payload, evidence, rationale, e)
         return pid, "proposed", replaces
     with store.conn.transaction():

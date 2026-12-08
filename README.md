@@ -137,7 +137,10 @@ Building has started. What exists:
   `nomos/evals/`: scenarios
   with known right answers, run through a real runner and scored on what the
   agent leaves in the store (`nomos eval`; results in
-  `docs/agent-evals.md`).
+  `docs/agent-evals.md`). With `NOMOS_EVAL_BAR` set, an agent applies an
+  inferred fact or mapping at once only while its role's result, recorded
+  by a Nomos owner with `nomos eval --record --model M`, meets the bar on
+  the model the agents run; otherwise it proposes (STACK 102).
 - `nomos/collect/pallas.py`, `nomos/controls.py`: Pallas's three feeds, as
   Pallas specifies them (expected controls, acknowledgements, criticality
   tiers); the controls Pallas expects of each system, bindings from sub-controls to norms, and a result

@@ -14,6 +14,11 @@ x-nomos: &nomos
   build: .
   environment: &env
     NOMOS_DATABASE_URL: postgresql://nomos:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db/nomos
+    # Agents apply at once only while their role's evaluation on this model
+    # meets the bar (STACK 102): a share of runs, such as 0.8. Unset, no bar.
+    NOMOS_EVAL_BAR: ${NOMOS_EVAL_BAR:-}
+    NOMOS_EVAL_MAX_AGE_DAYS: ${NOMOS_EVAL_MAX_AGE_DAYS:-90}
+    NOMOS_AGENT_MODEL: ${NOMOS_AGENT_MODEL:-}
     # The identity provider whose tokens Nomos accepts, and the audience they
     # must name. Its discovery document must name exactly this issuer.
     NOMOS_ISSUER: ${NOMOS_ISSUER:?set NOMOS_ISSUER to the identity provider's issuer URL}
