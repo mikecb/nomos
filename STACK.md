@@ -6055,3 +6055,31 @@ credential stay human (DESIGN 10.3); reading under it is not.
 Not yet: the same for a GCP organisation or an Azure tenant's root
 management group, which read one project or subscription at a time today;
 and the partition is `aws` (not GovCloud or China).
+
+## 96. Agents acting for a person, from any identity provider, 2026-12-08
+
+**Agent clients.** An agent was a token with an `act` claim (RFC 8693),
+which only a provider with token exchange issues; Pocket ID has none. A
+provider that offers the device grant issues a token to the client that
+asked, with the person's claims and that client in `aud`. Such a client is
+now listed in `NOMOS_AGENT_CLIENTS`, as Pallas and Aletheia list theirs.
+On the tools, the API and the CLI a token is accepted when it is made out
+to `NOMOS_AUDIENCE`, as before, or to a listed client and issued to that
+same client (`azp` or `client_id`). A listed client's token is always an
+agent's, whatever its audience, so it can never be taken for the person's
+own sign-in: human-only and person-only acts stay refused. The actor is the
+`act` subject where one is sent, else the client, and the ledger keeps it
+in `via` as before. A client's own token (`sub` the client, or
+`client-<id>`) acts for nobody, and a token with no verified email is
+refused as before. The feeds and the web view are unchanged.
+
+**Signing in an agent.** `nomos agent-login` gets such a token on a
+person's own machine by the device authorization grant (RFC 8628) and
+keeps it, with its refresh token, in a file only they can read;
+`nomos agent-token --headers` renews it a minute before its end and prints
+the header for Claude Code's `headersHelper`. Neither opens the database.
+The decision commands use that token when `NOMOS_TOKEN` is not set, so an
+agent can run them as itself. Only the provider's published configuration
+is read: any OpenID Connect provider with the device grant will do.
+
+Not tested against a live Pocket ID, as for Pallas and Aletheia.

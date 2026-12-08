@@ -26,9 +26,48 @@ from nomos.store import Store
 
 
 def signed_in(store: Store, token_file: str | None = None) -> auth.Principal:
-    """Who is running a decision: the token in NOMOS_TOKEN, or in a file."""
+    """Who is running a decision: the token in NOMOS_TOKEN, or in a file, or
+    else an agent's, kept by `nomos agent-login`, which acts for its person
+    and never as their own sign-in."""
     token = open(token_file).read().strip() if token_file else os.environ.get("NOMOS_TOKEN", "")
+    if not token:
+        from nomos import agentlogin
+
+        path = agentlogin.default_file()
+        if path.exists():
+            token = agentlogin.current(path, os.environ.get("NOMOS_AGENT_CLIENT_SECRET") or None)
     return auth.authenticate(store, auth.Verifier.from_env(), f"Bearer {token}")
+
+
+def _agent_login(args) -> int:
+    """Neither needs the database: an agent on a laptop never has it."""
+    from pathlib import Path
+
+    from nomos import agentlogin
+
+    path = Path(args.file) if args.file else agentlogin.default_file()
+    secret = os.environ.get("NOMOS_AGENT_CLIENT_SECRET") or None
+    if args.cmd == "agent-token":
+        token = agentlogin.current(path, secret)
+        print(json.dumps({"Authorization": f"Bearer {token}"}) if args.headers else token)
+        return 0
+    issuer = args.issuer or os.environ.get("NOMOS_ISSUER")
+    client = args.client or os.environ.get("NOMOS_AGENT_CLIENT")
+    if not issuer or not client or issuer.startswith("file:"):
+        print(
+            "Give --issuer and --client, or set NOMOS_ISSUER (an identity provider) "
+            "and NOMOS_AGENT_CLIENT.",
+            file=sys.stderr,
+        )
+        return 2
+    login = agentlogin.DeviceLogin(issuer, client, secret)
+    started = login.start(args.scope or agentlogin.DEFAULT_SCOPE)
+    link = started.get("verification_uri_complete") or started.get("verification_uri")
+    print(f"Open {link}", file=sys.stderr)
+    print(f"and confirm the code {started.get('user_code')}.", file=sys.stderr)
+    agentlogin.save(path, login.wait(started))
+    print(f"Signed in. The token is kept in {path}.", file=sys.stderr)
+    return 0
 
 
 def _channels(args) -> dict:
@@ -368,8 +407,18 @@ def _main(argv: list[str] | None = None) -> int:
     )
     sv.add_argument("--host", default="127.0.0.1")
     sv.add_argument("--port", type=int, default=8480)
+    al = sub.add_parser("agent-login", help="sign in an agent on this machine to act for you")
+    al.add_argument("--issuer", help="the identity provider; default NOMOS_ISSUER")
+    al.add_argument("--client", help="the agent client's id; default NOMOS_AGENT_CLIENT")
+    al.add_argument("--scope", help="default 'openid email profile offline_access'")
+    al.add_argument("--file", help="where to keep the token")
+    at = sub.add_parser("agent-token", help="the agent's token, renewed if near its end")
+    at.add_argument("--file", help="where the token is kept")
+    at.add_argument("--headers", action="store_true", help="as JSON headers, for headersHelper")
     args = ap.parse_args(argv)
 
+    if args.cmd in ("agent-login", "agent-token"):
+        return _agent_login(args)
     if args.cmd == "eval":
         print(json.dumps(_eval(args), indent=2))
         return 0

@@ -9,7 +9,9 @@ out a principal from it:
 - a **person**, matched to a Person in the view by the token's verified
   email, which is the key the identity rule links people by;
 - an **agent** acting for a person: a token carrying an `act` claim
-  (RFC 8693). It may do what the person may, except what is human only;
+  (RFC 8693), or one issued to a client registered for agents
+  (NOMOS_AGENT_CLIENTS), as a provider without token exchange issues them.
+  It may do what the person may, except what is human only;
 - a **service**: a token with no person in it, such as a feed reader's,
   known by its client.
 
@@ -129,19 +131,55 @@ def discover(issuer: str, fetch=_get_json) -> dict:
 class Verifier:
     """Checks tokens from one issuer for one audience."""
 
-    def __init__(self, issuer: str, audience: str, jwks: dict | None = None, fetch=_get_json):
+    def __init__(
+        self,
+        issuer: str,
+        audience: str,
+        jwks: dict | None = None,
+        fetch=_get_json,
+        agent_clients: tuple[str, ...] = (),
+    ):
         self.issuer, self.audience, self.fetch = issuer, audience, fetch
         self._jwks = jwks
         self._fixed = jwks is not None
+        # Clients registered at the provider for agents (STACK 96). A token
+        # issued to one, for a person, is that client acting for the person:
+        # never the person's own sign-in.
+        self.agent_clients = tuple(agent_clients)
 
     @classmethod
     def from_env(cls) -> Verifier:
         issuer, audience = os.environ.get("NOMOS_ISSUER"), os.environ.get("NOMOS_AUDIENCE")
         if not issuer or not audience:
             raise Unauthenticated("NOMOS_ISSUER and NOMOS_AUDIENCE are not set")
+        agents = agent_clients_from_env()
         if issuer.startswith("file:"):
-            return DevIssuer(issuer.removeprefix("file:")).verifier(audience)
-        return cls(issuer, audience)
+            return DevIssuer(issuer.removeprefix("file:")).verifier(audience, agents)
+        return cls(issuer, audience, agent_clients=agents)
+
+    def verify_caller(self, token: str) -> dict:
+        """The claims of a token on the tools, the API or the CLI: made out
+        to Nomos, as always, or to a client registered for agents and issued
+        to that same client. A provider that puts the asking client in `aud`,
+        as Pocket ID does, issues an agent client's tokens for that client
+        alone. Either way, a client's own token (got with no person signed
+        in) is refused here; `principal` makes a listed client's token an
+        agent's."""
+        try:
+            claims = self.verify(token)
+        except WrongAudience:
+            if not self.agent_clients:
+                raise
+            claims = self.verify(token, any_audience=True)
+            client = _client(claims)
+            if client not in self.agent_clients or client not in _audiences(claims):
+                raise WrongAudience(
+                    "the token was not issued to the agent client it is for"
+                ) from None
+        client = _client(claims)
+        if client in self.agent_clients and claims.get("sub") in (client, f"client-{client}"):
+            raise Unauthenticated("a client's own token does not act for a person")
+        return claims
 
     def _keys(self, refresh: bool = False) -> list:
         if self._jwks is None or (refresh and not self._fixed):
@@ -213,18 +251,38 @@ def people_by_email(store: Store, email: str) -> list[int]:
     ]
 
 
-def principal(store: Store, claims: dict, now: float | None = None) -> Principal:
-    now = time.time() if now is None else now
+def agent_clients_from_env() -> tuple[str, ...]:
+    """NOMOS_AGENT_CLIENTS: comma-separated client ids registered for agents."""
+    raw = os.environ.get("NOMOS_AGENT_CLIENTS", "")
+    return tuple(c.strip() for c in raw.split(",") if c.strip())
+
+
+def _client(claims: dict) -> str | None:
     client = claims.get("azp") or claims.get("client_id")
+    return client.strip() if isinstance(client, str) and client.strip() else None
+
+
+def principal(
+    store: Store, claims: dict, now: float | None = None, agent_clients: tuple[str, ...] = ()
+) -> Principal:
+    """Who the claims are. A token with an `act` claim, or issued to one of
+    `agent_clients`, is an agent's: it is never the person's own sign-in,
+    whatever audience it was made out to. The agent is the `act` subject
+    where there is one, and otherwise the client."""
+    now = time.time() if now is None else now
+    client = _client(claims)
     act = claims.get("act")
+    actor = act.get("sub") if isinstance(act, dict) else None
+    actor = actor.strip() if isinstance(actor, str) and actor.strip() else None
+    agent = bool(act) or (client is not None and client in agent_clients)
     email = claims.get("email") if claims.get("email_verified") is True else None
     p = Principal(
         issuer=claims["iss"],
         subject=claims["sub"],
-        kind="agent" if act else "person" if email else "service",
+        kind="agent" if agent else "person" if email else "service",
         email=email.lower() if email else None,
         client=client,
-        actor=(act or {}).get("sub") if isinstance(act, dict) else None,
+        actor=actor or (client if agent else None),
         auth_age=now - claims["auth_time"] if "auth_time" in claims else None,
         claims=claims,
     )
@@ -244,7 +302,9 @@ def authenticate(store: Store, verifier: Verifier, header: str | None) -> Princi
     scheme, _, token = (header or "").partition(" ")
     if scheme != "Bearer" or not token:
         raise Unauthenticated("no bearer token")
-    return principal(store, verifier.verify(token.strip()))
+    return principal(
+        store, verifier.verify_caller(token.strip()), agent_clients=verifier.agent_clients
+    )
 
 
 # -- what they may do --------------------------------------------------------------------
@@ -472,8 +532,8 @@ class DevIssuer:
         public = json.loads(jwt.algorithms.ECAlgorithm.to_jwk(self.key.public_key()))
         return {"keys": [public | {"kid": "dev", "alg": "ES256", "use": "sig"}]}
 
-    def verifier(self, audience: str) -> Verifier:
-        return Verifier(self.issuer, audience, jwks=self.jwks())
+    def verifier(self, audience: str, agent_clients: tuple[str, ...] = ()) -> Verifier:
+        return Verifier(self.issuer, audience, jwks=self.jwks(), agent_clients=agent_clients)
 
     def token(
         self,
