@@ -17,6 +17,17 @@
 # run = ["collect", "aws"]
 # timeout = "30m"
 
+# Every account of an organisation, through a read-only role in each; and,
+# with `graph`, what agents ask for (`request_run`) read at once, one
+# command for each scope asked for (STACK 95).
+# [[source]]
+# name = "aws"
+# every = "1d"
+# graph = "observed/aws"
+# run = ["collect", "aws", "--organization", "--role", "NomosReadOnly"]
+# on_request = ["collect", "aws", "--role", "NomosReadOnly", "--account", "{scope}"]
+# timeout = "2h"
+
 [cycle]
 every = "1h"
 steps = [

@@ -173,16 +173,17 @@ def s3_ready_client(session, service: str):
     return session.client(service, config=config)
 
 
-def boto3_fetch(profile: str | None = None, clients: dict | None = None) -> Fetch:
+def boto3_fetch(profile: str | None = None, clients: dict | None = None, session=None) -> Fetch:
     """Read with boto3 and the credentials it finds (a profile, the
-    environment, an instance role). `clients` may supply a client per
-    service, as the tests do with botocore's stubs. Not run against AWS
-    itself from here."""
+    environment, an instance role), or a `session` already made, as for an
+    assumed role. `clients` may supply a client per service, as the tests do
+    with botocore's stubs. Not run against AWS itself from here."""
     import boto3  # an optional dependency: `uv sync --extra aws`
     from botocore import xform_name
     from botocore.exceptions import ClientError, ConnectTimeoutError, EndpointConnectionError
 
-    session = boto3.Session(profile_name=profile) if clients is None else None
+    if session is None and clients is None:
+        session = boto3.Session(profile_name=profile)
     clients = {} if clients is None else clients
 
     def fetch(service: str, operation: str, **params) -> dict:
@@ -208,6 +209,94 @@ def boto3_fetch(profile: str | None = None, clients: dict | None = None) -> Fetc
             raise Unreachable(f"{service}:{operation}: {e}") from e
 
     return fetch
+
+
+def assumed_fetch(
+    account: str,
+    role: str,
+    profile: str | None = None,
+    external_id: str | None = None,
+    partition: str = "aws",
+) -> Fetch:
+    """Read one account through a role in it, assumed with the credentials
+    boto3 finds (those of the organisation's root, or of wherever Nomos runs).
+    The role is read-only: `SecurityAudit` and `ViewOnlyAccess`, as STACK 95
+    says. A refusal to assume it is raised as Refused, so the account is
+    reported unread rather than guessed. Not run against AWS itself from here."""
+    import boto3
+    from botocore.exceptions import ClientError
+
+    if not ACCOUNT_ID.fullmatch(account):
+        raise ValueError(f"{account!r} is not an AWS account ID")
+    if not ROLE_NAME.fullmatch(role):
+        raise ValueError(f"{role!r} is not an IAM role name or path")
+    params = {
+        "RoleArn": f"arn:{partition}:iam::{account}:role/{role}",
+        "RoleSessionName": "nomos-collect",
+    }
+    if external_id:
+        params["ExternalId"] = external_id
+    try:
+        got = boto3.Session(profile_name=profile).client("sts").assume_role(**params)
+    except ClientError as e:
+        raise Refused(f"sts:AssumeRole {params['RoleArn']}") from e
+    c = got["Credentials"]
+    session = boto3.Session(
+        aws_access_key_id=c["AccessKeyId"],
+        aws_secret_access_key=c["SecretAccessKey"],
+        aws_session_token=c["SessionToken"],
+    )
+    return boto3_fetch(session=session)
+
+
+ACCOUNT_ID = re.compile(r"\d{12}")
+# A role's name, with its path if it has one: `NomosReadOnly`, `audit/Nomos`.
+ROLE_NAME = re.compile(r"[\w+=,.@-]+(/[\w+=,.@-]+)*")
+
+
+def account_of(text: str) -> str:
+    """An account ID, given as one or as a scope Nomos reads it in
+    (`aws:account:<id>`, `aws:account:<id>/iam`): what a run request names."""
+    m = re.fullmatch(r"(?:aws:account:)?(\d{12})(?:/[a-z0-9]+)?", text.strip())
+    if not m:
+        raise ValueError(f"{text!r} is not an AWS account ID or one of its scopes")
+    return m.group(1)
+
+
+def organization_accounts(fetch: Fetch) -> list[str]:
+    """The active accounts of the organisation whose management (or
+    delegated administrator) account `fetch` reads with."""
+    got = fetch("organizations", "ListAccounts")
+    return sorted(a["Id"] for a in got.get("Accounts", []) if a.get("Status", "ACTIVE") == "ACTIVE")
+
+
+@dataclass
+class AccountRun:
+    account: str
+    results: list = field(default_factory=list)  # (RunStats, Reading) per scope
+    refused: str | None = None  # why the account could not be read at all
+
+
+def collect_accounts(
+    store: Store,
+    accounts: Iterable[str],
+    fetch_for: Callable[[str], Fetch],
+    owner_tag: str = OWNER_TAG,
+    issuers: Iterable[str] = WORKLOAD_ISSUERS,
+    observed_at: datetime | None = None,
+) -> list[AccountRun]:
+    """Read each account, each through its own `fetch`. One that cannot be
+    reached (its role refused, or not there) is reported and the rest are
+    read: its scopes stay as last seen, and go stale, rather than being
+    taken as empty."""
+    out = []
+    for account in accounts:
+        try:
+            fetch = fetch_for(account)
+            out.append(AccountRun(account, collect(store, fetch, owner_tag, issuers, observed_at)))
+        except Refused as e:
+            out.append(AccountRun(account, refused=str(e)))
+    return out
 
 
 def call_key(service: str, operation: str, **params) -> str:

@@ -22,7 +22,12 @@ timetable, from a file:
     ]
 
 A source is read when it is due; each has its own cadence, as each source
-changes and costs differently. The cycle's steps run in order when it is
+changes and costs differently. A source that names the graph it writes
+(`graph = "observed/aws"`) is also read as soon as someone asks for a run
+of it (`request_run`, sources.py), once for each request: with its
+`on_request` command for each scope asked for, `{scope}` filled in, or
+else with its `run`. Agents do not collect; this is how what they ask for
+gets read without waiting for the cadence (STACK 95). The cycle's steps run in order when it is
 due, and also as soon as a source has been read since the cycle last ran,
 so that what is read is judged and told without waiting.
 
@@ -78,6 +83,14 @@ class Task:
     every: timedelta
     steps: list[list[str]]
     timeout: timedelta = DEFAULT_TIMEOUT
+    # The graph the source writes, whose run requests it answers.
+    graph: str | None = None
+    # The command for one requested scope, with `{scope}` in it.
+    on_request: list[str] | None = None
+
+
+REQUESTED = " requested"  # a source's runs for requests are kept under its name and this
+SCOPE = "{scope}"
 
 
 @dataclass
@@ -101,13 +114,22 @@ def parse(data: dict) -> Schedule:
     out, names = Schedule(), set()
     for i, s in enumerate(data.get("source", [])):
         where = f"source {i + 1}"
-        if set(s) - {"name", "every", "run", "timeout"} or not {"name", "every", "run"} <= set(s):
-            raise ScheduleError(f"{where}: a source has name, every, run and maybe timeout")
-        if s["name"] in names or s["name"] == CYCLE:
+        keys = {"name", "every", "run", "timeout", "graph", "on_request"}
+        if set(s) - keys or not {"name", "every", "run"} <= set(s):
+            raise ScheduleError(
+                f"{where}: a source has name, every, run and maybe timeout, graph and on_request"
+            )
+        if s["name"] in names or s["name"] == CYCLE or s["name"].endswith(REQUESTED):
             raise ScheduleError(f"{where}: {s['name']!r} is named twice")
         names.add(s["name"])
+        on_request = None
+        if "on_request" in s:
+            on_request = _argv(s["on_request"], f"{where} on_request")
+            if "graph" not in s or not any(SCOPE in a for a in on_request):
+                raise ScheduleError(f"{where}: on_request needs graph, and {SCOPE} in it")
         out.sources.append(Task(s["name"], duration(s["every"]), [_argv(s["run"], where)],
-                                duration(s.get("timeout", "1h"))))  # fmt: skip
+                                duration(s.get("timeout", "1h")), s.get("graph"),
+                                on_request))  # fmt: skip
     if CYCLE in data:
         c = data[CYCLE]
         if set(c) - {"every", "steps", "timeout"} or not {"every", "steps"} <= set(c):
@@ -161,6 +183,8 @@ def due(store: Store, schedule: Schedule) -> list[Task]:
         last = _last(store, t.name)
         if last is None or now - last[0] >= t.every:
             out.append(t)
+        elif t.graph and (asked := requested(store, t)):
+            out.append(asked)
     c = schedule.cycle
     if c is not None:
         last = _last(store, CYCLE)
@@ -174,6 +198,41 @@ def due(store: Store, schedule: Schedule) -> list[Task]:
         if last is None or now - last[0] >= c.every or read_since or out:
             out.append(c)
     return out
+
+
+def _safe_scope(scope: str) -> bool:
+    """A scope put into a command as one argument: never one that could be
+    read as an option, nor one with spaces or control characters in it."""
+    return bool(scope) and not scope.startswith("-") and scope.isprintable() and " " not in scope
+
+
+def requested(store: Store, t: Task) -> Task | None:
+    """The run that answers the open requests for this source made since it
+    last started, if there are any: one step for each scope asked for with
+    `on_request`, or the source's own run once. Each request is answered
+    once; one a run did not cover waits for the next cadence, or a new ask."""
+    starts = [r[0] for r in (_last(store, t.name), _last(store, t.name + REQUESTED)) if r]
+    since = max(starts) if starts else None
+    scopes = [
+        scope
+        for (scope,) in store.conn.execute(
+            "SELECT DISTINCT r.scope FROM run_request r JOIN dict_graph g ON g.id = r.g "
+            "WHERE g.name = %s AND r.withdrawn_at IS NULL "
+            "AND (%s::timestamptz IS NULL OR r.at > %s) "
+            "AND NOT EXISTS (SELECT 1 FROM scope_seen ss WHERE ss.g = r.g AND ss.scope = r.scope "
+            "  AND ss.last_seen >= r.at) ORDER BY r.scope",
+            (t.graph, since, since),
+        )
+    ]
+    if not scopes:
+        return None
+    if t.on_request is None:
+        steps = t.steps
+    else:
+        steps = [[a.replace(SCOPE, s) for a in t.on_request] for s in scopes if _safe_scope(s)]
+        if not steps:
+            return None
+    return Task(t.name + REQUESTED, t.every, steps, t.timeout, t.graph, t.on_request)
 
 
 def run_task(store: Store, task: Task, runner: Runner) -> list[dict]:

@@ -117,6 +117,24 @@ def _main(argv: list[str] | None = None) -> int:
         help="for aws, aws-last-accessed and aws-sso: the credentials profile boto3 should use",
     )
     c.add_argument(
+        "--organization",
+        action="store_true",
+        help="for aws: read every active account of the organisation whose management or "
+        "delegated administrator account the credentials are for, each through --role",
+    )
+    c.add_argument(
+        "--role",
+        help="for aws: the read-only role to assume in each account read (name or path/name)",
+    )
+    c.add_argument(
+        "--account",
+        action="append",
+        default=[],
+        help="for aws: an account to read through --role, by ID or by a scope of it "
+        "(aws:account:ID/iam); may be repeated. Narrows --organization to these",
+    )
+    c.add_argument("--external-id", help="for aws: the external ID the role's trust asks for")
+    c.add_argument(
         "--owner-tag", default="owner", help="for aws and azure: the tag that names an owner"
     )
     c.add_argument(
@@ -397,16 +415,42 @@ def _main(argv: list[str] | None = None) -> int:
     elif args.cmd == "collect" and args.source == "aws":
         from nomos.collect import aws
 
-        # One account: the one the credentials (or the recording) are for.
-        fetch = aws.file_fetch(args.file) if args.file else aws.boto3_fetch(args.profile)
         issuers = [*aws.WORKLOAD_ISSUERS, *args.workload_issuer]
-        for stats, reading in aws.collect(store, fetch, args.owner_tag, issuers):
-            print(
-                f"{reading.scope}: {stats.staged} facts read, {stats.opened} new, "
-                f"{stats.closed} closed"
-            )
-            for call in reading.refused:
-                print(f"  refused: {call}")
+        if not (args.organization or args.account):
+            # One account: the one the credentials (or the recording) are for.
+            fetch = aws.file_fetch(args.file) if args.file else aws.boto3_fetch(args.profile)
+            runs = [aws.AccountRun("", aws.collect(store, fetch, args.owner_tag, issuers))]
+        else:
+            if not args.role or args.file:
+                raise ValueError("--organization and --account read through --role, not a file")
+            root = aws.boto3_fetch(args.profile)
+            accounts = sorted({aws.account_of(a) for a in args.account})
+            if args.organization:
+                members = aws.organization_accounts(root)
+                accounts = [a for a in members if not accounts or a in accounts]
+            own = root("sts", "GetCallerIdentity")["Account"]
+
+            def fetch_for(account: str):
+                # The root's own account is read with its own credentials: a
+                # StackSet does not put the role in the management account.
+                if account == own:
+                    return root
+                return aws.assumed_fetch(account, args.role, args.profile, args.external_id)
+
+            runs = aws.collect_accounts(store, accounts, fetch_for, args.owner_tag, issuers)
+        for done in runs:
+            if done.refused:
+                print(f"aws:account:{done.account}: not read: {done.refused}")
+            for stats, reading in done.results:
+                print(
+                    f"{reading.scope}: {stats.staged} facts read, {stats.opened} new, "
+                    f"{stats.closed} closed"
+                )
+                for call in reading.refused:
+                    print(f"  refused: {call}")
+        if unread := [d.account for d in runs if d.refused]:
+            # Read what could be, then fail, so the scheduler counts it.
+            raise ValueError(f"{len(unread)} account(s) not read: {', '.join(unread)}")
     elif args.cmd == "collect" and args.source == "aws-last-accessed":
         from nomos.collect import aws, last_accessed
 
