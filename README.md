@@ -24,8 +24,9 @@ Building has started. What exists:
   measurements in STACK 13.
 
 - `nomos/collect/github.py`: the first collector. One repository per run.
-- `nomos/collect/aws.py`: one AWS account at a time, through boto3
-  (`uv sync --extra aws`) or from recorded responses: the root user, the
+- `nomos/collect/aws.py`: one AWS account at a time, or every account of
+  an organisation through a read-only role in each (`--organization
+  --role`), through boto3 (`uv sync --extra aws`) or from recorded responses: the root user, the
   password policy, IAM users and their access keys, S3 buckets, and who
   owns each user and bucket by its `owner` tag.
 - `nomos/collect/aws_sso.py`: AWS IAM Identity Center: its people and
@@ -234,6 +235,39 @@ A directory's graph is `observed/directory/<name>`; `bootstrap` names the
 graph a key is in when it is given the wrong one. Do not run
 `nomos actuate` with a read-only key: it has nothing to do, and the
 actuator is never given the reader's key.
+
+### Every account of an AWS organisation
+
+For more than one account, Nomos reads with the credentials of the
+organisation's management account (or a delegated administrator), lists
+the active accounts (`organizations:ListAccounts`), and reads each through a
+read-only role there: `SecurityAudit` and `ViewOnlyAccess`, trusting the
+account Nomos runs as, put in every account by a StackSet. A new account is
+read on the next run without anyone adding it. The management account
+itself, where a StackSet puts no role, is read with Nomos's own credentials.
+Several organisations are several sources, one root each.
+
+```bash
+uv run nomos collect aws --organization --role NomosReadOnly
+uv run nomos collect aws --role NomosReadOnly --account 444455556666   # one, through its role
+```
+
+An account whose role cannot be assumed is reported and the rest are read;
+the command then fails, so the scheduler counts it. Its scopes are not
+emptied: they go stale.
+
+Given the graph it writes and a command for one scope, the scheduler also
+reads what an agent asks for (`request_run`) as soon as it is asked, not at
+the next cadence:
+
+```toml
+[[source]]
+name = "aws"
+every = "1d"
+graph = "observed/aws"
+run = ["collect", "aws", "--organization", "--role", "NomosReadOnly"]
+on_request = ["collect", "aws", "--role", "NomosReadOnly", "--account", "{scope}"]
+```
 
 ### A UniFi network
 

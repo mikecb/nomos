@@ -6016,3 +6016,42 @@ Short of the design, and known to be:
 - **dormant_access still judges direct grants only** (§51).
 - **Membership as stated now.** A person removed from a group a minute ago
   holds nothing, even if the platform's sessions have not yet ended.
+
+## 95. What agents ask for is read, and AWS by organisation, 2026-12-08
+
+**The scheduler answers run requests.** `request_run` (§82) recorded an
+agent's request and said "whatever runs the collectors reads the open
+requests", but nothing did, so a request waited for a person or the next
+cadence. A `[[source]]` may now name the graph it writes (`graph =
+"observed/aws"`). On each tick, a source that is not otherwise due runs if
+there is an open request for its graph made since it last started, once:
+with `on_request`, a command with `{scope}` in it, one step for each scope
+asked for; without it, with its own `run`. These runs are kept as `<name>
+requested`, so they do not put off the source's own cadence, and a request
+the run did not cover waits for the cadence or a new ask rather than being
+run again every tick. A scope is put into a command as one argument, and
+never one that starts with `-` or has spaces or control characters in it.
+Why: DESIGN 10.3 makes asking for a run within approved scope auto-apply,
+and an agent that asks should see it read in minutes.
+
+**AWS by organisation.** `collect aws --organization --role NAME` reads,
+with the credentials boto3 finds, the organisation's active accounts
+(`organizations:ListAccounts`, from the management account or a delegated
+administrator), and each through `arn:aws:iam::<account>:role/NAME`, assumed
+with `sts:AssumeRole` (`--external-id` where its trust asks). The role is
+read-only: `SecurityAudit` and `ViewOnlyAccess`, put in every member account
+by a StackSet, which does not reach the management account; that one is
+read with the root's own credentials. `--account` (an ID, or a scope as a
+run request names it) narrows the read, or names accounts to read through
+the role without an organisation. An account whose role is refused or
+missing is reported and the rest are read; its scopes are not emptied, so
+they go stale (§82) rather than look clean, and the command fails so the
+scheduler counts it (§92). A deployment with one account keeps `collect
+aws` as it was. Several organisations are several sources, each its own
+root. Why: an enterprise's accounts are many and come and go; naming each
+by hand would leave new ones unread. Adding a root and placing its
+credential stay human (DESIGN 10.3); reading under it is not.
+
+Not yet: the same for a GCP organisation or an Azure tenant's root
+management group, which read one project or subscription at a time today;
+and the partition is `aws` (not GovCloud or China).
