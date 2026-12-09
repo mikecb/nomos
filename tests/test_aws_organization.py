@@ -82,3 +82,21 @@ def test_an_assumed_role_is_checked_before_anything_is_asked_of_aws():
         aws.assumed_fetch("1234", "NomosReadOnly")
     with pytest.raises(ValueError, match="role name"):
         aws.assumed_fetch(OTHER, "Nomos ReadOnly")
+
+
+def test_no_credentials_is_said_plainly_not_as_a_trace(monkeypatch, tmp_path):
+    # boto3 with nothing to read with: no keys, no profile, no instance role.
+    pytest.importorskip("boto3")
+    for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "none"))
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "none"))
+    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+    fetch = aws.boto3_fetch()
+    with pytest.raises(aws.NoCredentials, match="no AWS credentials"):
+        aws.organization_accounts(fetch)
+    with pytest.raises(aws.NoCredentials, match="no AWS credentials"):
+        aws.assumed_fetch(OTHER, "NomosReadOnly")
+    with pytest.raises(aws.NoCredentials, match="profile"):
+        aws.boto3_fetch("no-such-profile")

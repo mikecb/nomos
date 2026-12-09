@@ -99,6 +99,15 @@ services:
   scheduler:
     <<: *nomos
     command: ["schedule", "run", "/etc/nomos/schedule.toml"]
+    environment:
+      <<: *env
+      # `collect aws` reads with these, as boto3 finds them: for an
+      # organisation, the management account's (or a delegated
+      # administrator's) read-only key (STACK 95). Only the scheduler has them.
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
     volumes:
       - ${NOMOS_SCHEDULE_FILE:-./schedule.example.toml}:/etc/nomos/schedule.toml:ro
     restart: unless-stopped

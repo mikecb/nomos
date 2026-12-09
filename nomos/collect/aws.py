@@ -134,6 +134,18 @@ class Missing(Exception):
     """AWS answered that the thing asked for does not exist."""
 
 
+class NoCredentials(ValueError):
+    """boto3 found no credentials to read with, or not all of one. Nothing
+    can be read, so the command stops and says so rather than failing with a
+    trace (a ValueError, which the command line prints)."""
+
+
+_NO_CREDENTIALS = (
+    "no AWS credentials: set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY (in compose, "
+    "on the scheduler), name a profile with --profile, or run where an instance role is"
+)
+
+
 # fetch(service, operation, **params) -> the whole response, every page of it.
 Fetch = Callable[..., dict]
 
@@ -180,10 +192,20 @@ def boto3_fetch(profile: str | None = None, clients: dict | None = None, session
     with botocore's stubs. Not run against AWS itself from here."""
     import boto3  # an optional dependency: `uv sync --extra aws`
     from botocore import xform_name
-    from botocore.exceptions import ClientError, ConnectTimeoutError, EndpointConnectionError
+    from botocore.exceptions import (
+        ClientError,
+        ConnectTimeoutError,
+        EndpointConnectionError,
+        NoCredentialsError,
+        PartialCredentialsError,
+        ProfileNotFound,
+    )
 
     if session is None and clients is None:
-        session = boto3.Session(profile_name=profile)
+        try:
+            session = boto3.Session(profile_name=profile)
+        except ProfileNotFound as e:
+            raise NoCredentials(f"{e}: {_NO_CREDENTIALS}") from e
     clients = {} if clients is None else clients
 
     def fetch(service: str, operation: str, **params) -> dict:
@@ -207,6 +229,8 @@ def boto3_fetch(profile: str | None = None, clients: dict | None = None, session
         # EndpointConnectionError covers a proxy that refuses the host.
         except (EndpointConnectionError, ConnectTimeoutError) as e:
             raise Unreachable(f"{service}:{operation}: {e}") from e
+        except (NoCredentialsError, PartialCredentialsError) as e:
+            raise NoCredentials(f"{service}:{operation}: {_NO_CREDENTIALS}") from e
 
     return fetch
 
@@ -224,7 +248,12 @@ def assumed_fetch(
     says. A refusal to assume it is raised as Refused, so the account is
     reported unread rather than guessed. Not run against AWS itself from here."""
     import boto3
-    from botocore.exceptions import ClientError
+    from botocore.exceptions import (
+        ClientError,
+        NoCredentialsError,
+        PartialCredentialsError,
+        ProfileNotFound,
+    )
 
     if not ACCOUNT_ID.fullmatch(account):
         raise ValueError(f"{account!r} is not an AWS account ID")
@@ -240,6 +269,8 @@ def assumed_fetch(
         got = boto3.Session(profile_name=profile).client("sts").assume_role(**params)
     except ClientError as e:
         raise Refused(f"sts:AssumeRole {params['RoleArn']}") from e
+    except (NoCredentialsError, PartialCredentialsError, ProfileNotFound) as e:
+        raise NoCredentials(f"sts:AssumeRole: {_NO_CREDENTIALS}") from e
     c = got["Credentials"]
     session = boto3.Session(
         aws_access_key_id=c["AccessKeyId"],
