@@ -17,8 +17,9 @@ No reader exists yet. The format is version 1 in draft: it can change
 freely until the first reader is written.
 
 Built, in `nomos/feeds.py` ([STACK.md](STACK.md) sections 18 and 26):
-`catalog`, `control-results`, `findings`, and the system events of
-`inventory-changes`. Not built: the other events of `inventory-changes`.
+`catalog`, `control-results`, `findings`, and the system and asset events
+of `inventory-changes`. Not built: its dependency, tenant, exposure and
+coverage events.
 `control-results` is computed from Pallas's expected controls as section 8
 assumes them, since Pallas has not yet specified that feed. Readers are service identities from the identity provider, granted
 feeds by client (STACK 21). Where what is built falls short of a
@@ -31,7 +32,7 @@ section below, STACK 18 says so.
 | `catalog` | system | Pallas |
 | `control-results` | system and sub-control | Pallas, Aletheia |
 | `findings` | finding | Aletheia |
-| `inventory-changes` | event | Aletheia |
+| `inventory-changes` | event | Aletheia, Horae (through its Nomos connector) |
 
 Nomos calls nobody. A reader pulls, on its own schedule.
 
@@ -419,12 +420,32 @@ from the differences it sees in `catalog`.
 | `system.attribute_changed` | any catalog attribute changes value or basis |
 | `system.composition_changed` | a class of item appears in, or leaves, a system |
 | `system.operator_evidence_changed` | the system's items move between organisations, billing accounts or tenants |
+| `asset.added`, `asset.removed` | an item joins or leaves an active system |
 | `dependency.external_added`, `dependency.external_removed` | a system starts or stops depending on something outside the company |
 | `tenant.added` | a new SaaS tenant, cloud account or organisation is discovered |
 | `exposure.changed` | a system becomes, or stops being, reachable from outside |
 | `coverage.lost`, `coverage.restored` | a source stops or resumes covering a system |
 
 The set is open; readers ignore types they do not know.
+
+**Asset events.** One per item that joins or leaves an active system:
+
+```json
+{"type": "asset.added", "system": "sys_01JE6Z3K8Q",
+ "subject": {"item": "unifi:client:default/aa:bb:cc:00:11:22", "class": "Host",
+             "type": "unifi_client", "label": "unifi:client:default/aa:bb:cc:00:11:22",
+             "mac": "aa:bb:cc:00:11:22"},
+ "sources": [], "initial": false}
+```
+
+`subject.mac` is the item's MAC address where Nomos holds one, so a reader
+watching a network can match the device; otherwise null. A removed asset
+repeats the subject it was added with. `initial` is true for the members a
+system already had when it was confirmed, or when asset events were first
+published: they were there already, and a reader looking for what is new
+skips them. A retired system's members are not published as removed one by
+one; `system.retired` says it. An item whose own facts change while it stays
+in the system raises no event; its findings say what matters about it.
 
 ## 7. OSCAL
 
