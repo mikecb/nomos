@@ -417,6 +417,11 @@ def _main(argv: list[str] | None = None) -> int:
         help="keep each role's result in NOMOS_DATABASE_URL, as you (NOMOS_TOKEN), where it "
         "decides auto-apply (STACK 102)",
     )
+    ev.add_argument(
+        "--record-from",
+        help="record the runs in this results.json, made earlier and perhaps elsewhere, "
+        "instead of running any; needs --model",
+    )
     mj = sub.add_parser("mcp-job", help="the tools over stdio, as one running job (for runners)")
     mj.add_argument("job")
     sv = sub.add_parser(
@@ -439,7 +444,7 @@ def _main(argv: list[str] | None = None) -> int:
     if args.cmd in ("agent-login", "agent-token"):
         return _agent_login(args)
     if args.cmd == "eval":
-        print(json.dumps(_eval(args), indent=2))
+        print(json.dumps(_eval(args), indent=2, default=str))
         return 0
     dsn = os.environ.get("NOMOS_DATABASE_URL")
     if not dsn:
@@ -1331,6 +1336,8 @@ def _eval(args) -> dict:
     from nomos.agents import runners
     from nomos.evals import grade
 
+    if args.record_from:
+        return _record_saved(args)
     grader = None
     if args.grade or args.regrade:
         model = args.grader_model or grade.DEFAULT_GRADER_MODEL
@@ -1375,6 +1382,31 @@ def _eval(args) -> dict:
     if args.record:
         summary["recorded"] = _record_eval(args, results)
     return summary
+
+
+def _record_saved(args) -> dict:
+    """Record runs made earlier: each role's tally is counted again from the
+    runs, and every run must be one of its role's own scenarios."""
+    from pathlib import Path
+
+    from nomos import evalbar, evals
+
+    if not args.model:
+        raise SystemExit("--record-from needs --model: the file does not say which one ran")
+    try:
+        results = json.loads(Path(args.record_from).read_text())
+        runs = [(r["role"], r["scenario"], bool(r["passed"])) for r in results]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise SystemExit(f"{args.record_from} is not a results.json from `nomos eval`") from None
+    if not runs:
+        raise SystemExit("the file holds no runs")
+    known = {(s.role, s.name) for s in evals.load_scenarios()}
+    if stray := sorted(f"{role}/{name}" for role, name, _ in runs if (role, name) not in known):
+        raise SystemExit(f"not Nomos's scenarios: {', '.join(stray)}")
+    if args.role and {role for role, _, _ in runs} != {args.role}:
+        raise SystemExit(f"the file holds runs of roles other than {args.role}")
+    clean = [{"role": role, "scenario": name, "passed": ok} for role, name, ok in runs]
+    return {"roles": evalbar.by_role(clean), "recorded": _record_eval(args, clean)}
 
 
 def _record_eval(args, results: list[dict]) -> list[dict]:

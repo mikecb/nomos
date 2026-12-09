@@ -3,6 +3,7 @@ while its role's evaluation, on the model the agents run, meets the bar."""
 
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 
 import pytest
@@ -90,3 +91,34 @@ def test_an_evaluation_is_summed_for_each_role():
     ])  # fmt: skip
     assert got["triage"] == {"runs": 2, "passed": 1, "by_scenario": {"a": "1/2"}}
     assert got["norm"]["passed"] == 1
+
+
+def saved(tmp_path, runs):
+    path = tmp_path / "results.json"
+    path.write_text(json.dumps(runs))
+    return str(path)
+
+
+def test_a_saved_run_is_recorded_from_its_runs(store, estate, monkeypatch, tmp_path):
+    from nomos import cli
+    from tests.conftest import TEST_DSN
+
+    monkeypatch.setenv("NOMOS_DATABASE_URL", TEST_DSN)
+    monkeypatch.setenv("NOMOS_EVAL_DATABASE_URL", "postgresql://elsewhere/nomos_eval")
+    monkeypatch.setattr(cli, "signed_in", lambda s: evals._as(s, "ops"))
+    runs = [
+        {"role": "interpretation", "scenario": "01-an-owner-tag", "passed": True},
+        {"role": "interpretation", "scenario": "02-code-owners", "passed": False},
+    ]
+    path = saved(tmp_path, runs)
+    with pytest.raises(SystemExit, match="needs --model"):
+        cli.main(["eval", "--record-from", path])
+    assert cli.main(["eval", "--record-from", path, "--model", MODEL]) == 0
+    latest = evalbar.standing(store, "interpretation")["latest"]
+    assert (latest["runs"], latest["passed"], latest["model"]) == (2, 1, MODEL)
+
+    stray = saved(
+        tmp_path, runs + [{"role": "interpretation", "scenario": "99-made-up", "passed": True}]
+    )
+    with pytest.raises(SystemExit, match="interpretation/99-made-up"):
+        cli.main(["eval", "--record-from", stray, "--model", MODEL])
