@@ -6203,3 +6203,40 @@ evaluation database as before, then keeps each role's runs and passes in
 `auth.PERSON_ONLY`). With the Claude Code backend the model must be named,
 since its default is whatever its login has. `list_eval_standing` reads
 where each role stands and why (`evalbar.py`).
+
+## 103. Horae's anomalies, 2026-12-09
+
+**What is read.** Horae (the platform's eventing and anomaly engine)
+publishes an `anomalies` feed in the family's shape: one record per live
+anomaly, upserted when it opens and retired when it closes, each naming the
+Nomos system Horae was told it belongs to (`sys_…`, or null) and the
+device's MAC address where Horae knows it. `nomos collect horae NAME --url
+BASE` reads the snapshot whole into `observed/horae`, scope `horae:NAME`, as
+Nomos's own service client (`NOMOS_HORAE_CLIENT_ID`/`_SECRET`, granted the
+feed in Horae's `HORAE_FEED_READERS`), or with `NOMOS_HORAE_TOKEN`. A
+snapshot without its trailer, whose count disagrees, or of another feed or
+schema is refused and nothing is read. Only open anomalies are asserted, so
+one that closes has its facts closed by coverage, like any other source.
+
+**What it becomes.** An open anomaly is an `Anomaly` item (`horae_anomaly`)
+with `site`, `system` (only a well-formed `sys_` identifier), `entity`,
+`entity_kind`, `name`, `series`, `direction`, `peak_score` (forecast
+standard deviations), `peak_time`, `peak_observed`, `peak_expected`,
+`started`, `model` and `mac_address`. With a MAC, it is `observed_on` a
+`Host` record (`horae_host`, key `horae:host:NAME/MAC`) holding only the
+MAC and the name Horae gives it.
+
+**UniFi.** Mike decided (2026-12-09) that Nomos owns UniFi inventory and
+settings, and Horae takes only UniFi's events. So Horae's host record is
+never a second inventory: it carries no more than which device Horae saw.
+Joining it to the UniFi client or device with the same MAC is an identity
+question, decided as any other is (DESIGN 6.3): no identity rule joins on a
+MAC alone, so the interpretation agent proposes the link with the MAC as
+evidence, or a person makes it.
+
+**No norm yet.** Nothing here raises a finding. Aletheia already reads
+Horae's anomalies as signals, and Aletheia also reads Nomos's findings, so a
+norm that turned every anomaly into a finding would count the same event
+twice there. An anomaly is in the graph for norms, agents and people to see
+on the system and the device; a norm that reads it (for example, an
+anomaly on a device whose firmware is behind) is for a person to adopt.

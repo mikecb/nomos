@@ -119,6 +119,7 @@ def _main(argv: list[str] | None = None) -> int:
             "okta",
             "kubernetes",
             "unifi",
+            "horae",
             "sign-in",
             "usage",
         ],  # fmt: skip
@@ -130,14 +131,15 @@ def _main(argv: list[str] | None = None) -> int:
         "--url: which feeds (all three if none); for gcp: project IDs; for "
         "gcp-recommender: project IDs, folders/ID or organizations/ID; for azure: "
         "subscription IDs; for workspace, entra or okta: a name for the account, tenant "
-        "or org; for kubernetes: a name for the cluster; for unifi: a name for the console; for sign-in: the directory (entra, okta or workspace) and its name as "
+        "or org; for kubernetes: a name for the cluster; for unifi: a name for the console; for horae: a name for the Horae instance; for sign-in: the directory (entra, okta or workspace) and its name as "
         "given when it was read; for usage: the GCP project, folders/ID or organizations/ID, or the AWS "
         "account ID, whose audit log petrify read",
     )
     c.add_argument(
         "--url",
         help="for pallas: its base URL (signed in as NOMOS_PALLAS_CLIENT_ID, or with "
-        "NOMOS_PALLAS_TOKEN); for unifi: the console's, "
+        "NOMOS_PALLAS_TOKEN); for horae: its base URL (signed in as NOMOS_HORAE_CLIENT_ID, "
+        "or with NOMOS_HORAE_TOKEN); for unifi: the console's, "
         "https://HOST (API key in NOMOS_UNIFI_KEY)",
     )
     c.add_argument("--site", default="default", help="for unifi: the site to read")
@@ -210,7 +212,8 @@ def _main(argv: list[str] | None = None) -> int:
     c.add_argument("--scim", help="for a directory: its SCIM base URL (token in NOMOS_SCIM_TOKEN)")
     c.add_argument(
         "--file",
-        help="for a directory: a SCIM export; for pallas: one feed's snapshot; for aws, "
+        help="for a directory: a SCIM export; for pallas: one feed's snapshot; for horae: "
+        "its anomalies snapshot; for aws, "
         "aws-last-accessed, gcp, gcp-recommender, kubernetes and unifi: responses recorded to a file; for usage: what `petrify show --json` "
         "wrote of the audit log",
     )
@@ -599,6 +602,24 @@ def _main(argv: list[str] | None = None) -> int:
             )
             for call in reading.refused:
                 print(f"  refused: {call}")
+    elif args.cmd == "collect" and args.source == "horae":
+        from nomos.collect import horae
+
+        if len(args.target) != 1 or bool(args.url) == bool(args.file):
+            print("horae reads one instance: NAME --url BASE or --file PATH", file=sys.stderr)
+            return 2
+        fetch = horae.file_fetch(args.file) if args.file else horae.url_fetch(args.url)
+        try:
+            stats, reading = horae.collect(store, fetch, args.target[0])
+        except (horae.Incomplete, horae.Unreadable, ValueError, OSError) as e:
+            print(f"horae: {e}", file=sys.stderr)
+            return 1
+        print(
+            f"{reading.scope}: {reading.open} open anomalies of {reading.records} records; "
+            f"{stats.opened} facts new, {stats.closed} closed"
+        )
+        for key in reading.skipped:
+            print(f"  skipped, not readable as a record: {key}")
     elif args.cmd == "collect" and args.source == "sign-in":
         from nomos.collect import sign_in
 

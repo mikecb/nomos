@@ -412,6 +412,19 @@ export NOMOS_PALLAS_CLIENT_ID=... NOMOS_PALLAS_CLIENT_SECRET=...
 uv run nomos collect pallas --url https://pallas.example.com
 ```
 
+Horae, the eventing and anomaly engine, is read the same way (STACK 103):
+a third client, granted Horae's `anomalies` feed in Horae's
+`HORAE_FEED_READERS`, and a name for the Horae instance. Each open anomaly
+becomes an Anomaly item naming the system Horae was told it belongs to, and
+the device Horae saw it on, by MAC address, as a `horae_host` record. UniFi
+devices and settings stay Nomos's own collector's; Horae only says what
+behaved unusually.
+
+```bash
+export NOMOS_HORAE_CLIENT_ID=... NOMOS_HORAE_CLIENT_SECRET=...
+uv run nomos collect horae home --url https://horae.example.internal
+```
+
 The same server answers the tools over MCP at `/mcp`, for an agent
 holding a person's token from the identity provider (STACK 25).
 
