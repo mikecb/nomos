@@ -45,6 +45,10 @@ x-nomos: &nomos
     # client credentials; without it, the static NOMOS_PALLAS_TOKEN.
     NOMOS_PALLAS_CLIENT_ID: ${NOMOS_PALLAS_CLIENT_ID:-}
     NOMOS_PALLAS_CLIENT_SECRET: ${NOMOS_PALLAS_CLIENT_SECRET:-}
+    # And for reading Horae's anomalies (STACK 103); without it, NOMOS_HORAE_TOKEN.
+    NOMOS_HORAE_CLIENT_ID: ${NOMOS_HORAE_CLIENT_ID:-}
+    NOMOS_HORAE_CLIENT_SECRET: ${NOMOS_HORAE_CLIENT_SECRET:-}
+    NOMOS_HORAE_TOKEN: ${NOMOS_HORAE_TOKEN:-}
     # Tokens for sources read by `collect`, where one is read.
     NOMOS_PALLAS_TOKEN: ${NOMOS_PALLAS_TOKEN:-}
     NOMOS_SCIM_TOKEN: ${NOMOS_SCIM_TOKEN:-}

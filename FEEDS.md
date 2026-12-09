@@ -453,6 +453,12 @@ assessment plan; `import-ap` points at none.
 
 ## 8. What Nomos reads
 
+Nomos also reads Horae's `anomalies` feed (Horae's `docs/feeds.md`), by the
+same pattern: `nomos/collect/horae.py` reads the snapshot whole, refuses one
+whose trailer is missing or counts other than what it holds, and keeps each
+open anomaly as an Anomaly item in `observed/horae` (STACK 103). Closed
+anomalies are read as nothing, so their facts close.
+
 Nomos reads three feeds from Pallas, which Pallas specifies in its own
 [FEEDS.md](https://github.com/mikecb/pallas/blob/main/FEEDS.md) (draft v0.2,
 schema 1). That file is what the reader is written against; this section

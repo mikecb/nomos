@@ -28,6 +28,12 @@
 # on_request = ["collect", "aws", "--role", "NomosReadOnly", "--account", "{scope}"]
 # timeout = "2h"
 
+# Horae's open anomalies (STACK 103), as NOMOS_HORAE_CLIENT_ID.
+# [[source]]
+# name = "horae"
+# every = "15m"
+# run = ["collect", "horae", "home", "--url", "https://horae.example.internal"]
+
 [cycle]
 every = "1h"
 steps = [
