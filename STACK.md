@@ -6204,6 +6204,15 @@ evaluation database as before, then keeps each role's runs and passes in
 since its default is whatever its login has. `list_eval_standing` reads
 where each role stands and why (`evalbar.py`).
 
+**Recording a run made elsewhere** (2026-12-09). A run needs an agent's
+login, recording needs the store Nomos runs on and an owner's token, and
+the two are rarely on one machine. `nomos eval --record-from results.json
+--model M` records runs saved earlier without running any. Each role's
+tally is counted again from the runs, every run must be one of its role's
+own scenarios, and the model must be named, since the file does not say.
+The command's output is now written with dates as text, which `--record`
+also needed.
+
 ## 103. Horae's anomalies, 2026-12-09
 
 **What is read.** Horae (the platform's eventing and anomaly engine)
