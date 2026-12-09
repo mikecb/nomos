@@ -63,7 +63,8 @@ def test_the_catalog_says_what_a_system_is(store, opa):  # noqa: F811
 
 def test_what_happened_to_a_system_is_a_line_each(store, opa):  # noqa: F811
     id_ = story(store, opa)
-    events = [x["record"] for x in feeds.changes(store, "inventory-changes")]
+    lines = feeds.changes(store, "inventory-changes")
+    events = [x["record"] for x in lines if x["record"]["type"].startswith("system.")]
     assert [e["type"] for e in events] == [
         "system.confirmed",
         "system.attribute_changed",
@@ -80,6 +81,52 @@ def test_what_happened_to_a_system_is_a_line_each(store, opa):  # noqa: F811
     assert last["op"] == "retire" and last["record"]["status"] == "retired"
     # A retired system stays in the snapshot, and says it is retired.
     assert feeds.snapshot(store, "catalog")[0]["op"] == "retire"
+
+
+def test_assets_joining_and_leaving_a_system_are_events(store):
+    store.collect(G, ["s1"], estate())
+    id_ = systems.propose(store, "shop", REPO, by="ana", owner=store.item_id(G, "ana"))
+    key = systems.confirm(store, id_, by="ana")
+    feeds.publish(store)
+
+    def assets():
+        return [
+            x["record"]
+            for x in feeds.changes(store, "inventory-changes")
+            if x["record"]["type"].startswith("asset.")
+        ]
+
+    # What the system had when it was confirmed is published, marked initial.
+    first = assets()
+    assert {(e["type"], e["subject"]["label"], e["initial"]) for e in first} == {
+        ("asset.added", "repo", True),
+        ("asset.added", "flow", True),
+        ("asset.added", "job", True),
+    }
+    assert {e["system"] for e in first} == {key}
+    assert sum(feeds.publish(store).values()) == 0
+
+    # A new member, and one that leaves, each say so once.
+    store.collect(G, ["s1"], [a for a in estate() if a.s_key != "job"]
+                  + thing("deploy", "Workload", part_of=("repo",),
+                          mac_address="aa:bb:cc:00:11:22"))  # fmt: skip
+    systems.place(store)
+    feeds.publish(store)
+    later = assets()[len(first) :]
+    assert [(e["type"], e["subject"]["label"], e["initial"]) for e in later] == [
+        ("asset.added", "deploy", False),
+        ("asset.removed", "job", False),
+    ]
+    assert later[0]["subject"]["mac"] == "aa:bb:cc:00:11:22"
+    removed = later[1]["subject"]
+    assert removed["class"] == "Workload" and removed["item"]
+    assert sum(feeds.publish(store).values()) == 0
+
+    # Retiring says so once, and does not remove every member one by one.
+    systems.retire(store, id_, by="ana")
+    feeds.publish(store)
+    tail = [x["record"]["type"] for x in feeds.changes(store, "inventory-changes")]
+    assert tail[-1] == "system.retired" and tail.count("asset.removed") == 1
 
 
 def test_findings_are_published_open_and_resolved(store, opa):  # noqa: F811

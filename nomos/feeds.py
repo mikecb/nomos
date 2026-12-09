@@ -5,8 +5,8 @@ record as it stands now, compares it with the last line published for the
 same key, and appends a line where they differ. Lines are never changed, and
 all feeds draw their cursors from one sequence.
 
-Built: `catalog`, `control-results`, `findings`, and the system events of
-`inventory-changes`.
+Built: `catalog`, `control-results`, `findings`, and the system and asset
+events of `inventory-changes`.
 """
 
 from __future__ import annotations
@@ -61,8 +61,10 @@ def _t(at: datetime | None) -> str | None:
 # -- the records as they stand ---------------------------------------------------
 
 
-def _catalog(store: Store) -> dict[str, tuple]:
-    """{system identifier: (key, record, effective_at, ended)}."""
+def _catalog(store: Store, members_of: dict | None = None) -> dict[str, tuple]:
+    """{system identifier: (key, record, effective_at, ended)}. Where
+    `members_of` is given, it is filled with each active system's members,
+    {system identifier: {item key: {item, class, type, label}}}."""
     out = {}
     rows = store.conn.execute(
         "SELECT id, name, state, owner, attributes, confirmed_at, retired_at FROM system "
@@ -77,6 +79,14 @@ def _catalog(store: Store) -> dict[str, tuple]:
             for r in store.conn.execute("SELECT view FROM system_member WHERE system = %s", (id_,))
         ]
         who = graph.describe(store, members)
+        if members_of is not None and state != "retired":
+            macs = store.attributes(members, ["mac_address"])
+            members_of[key] = {
+                who[m]["key"]: {"item": who[m]["key"]}
+                | {k: who[m][k] for k in ("class", "type", "label")}
+                | {"mac": _first(macs.get(m, {}).get("mac_address"))}
+                for m in members
+            }
         classes: dict[str, int] = {}
         for m in members:
             classes[who[m]["class"]] = classes.get(who[m]["class"], 0) + 1
@@ -106,6 +116,11 @@ def _catalog(store: Store) -> dict[str, tuple]:
         }
         out[key] = ({"system": key}, record, retired_at or confirmed_at, state == "retired")
     return out
+
+
+def _first(values: list | None):
+    """The first of an item's current values under one predicate, or None."""
+    return json.loads(values[0][0]) if values else None
 
 
 def _owner(store: Store, record: int | None, since) -> dict | None:
@@ -235,6 +250,44 @@ def _events(before: dict | None, after: dict, system: str) -> list[dict]:
     return out
 
 
+ASSET_EVENTS = ("asset.added", "asset.removed")
+
+
+def _assets_published(conn) -> dict[str, dict[str, tuple[str, dict]]]:
+    """{system: {item: (type, subject) of the last asset event published for
+    it}}: the members each system had as far as the feed has said."""
+    out: dict[str, dict[str, tuple[str, dict]]] = {}
+    rows = conn.execute(
+        "SELECT DISTINCT ON (record->>'system', record->'subject'->>'item') "
+        "  record->>'system', record->'subject'->>'item', record->>'type', record->'subject' "
+        "FROM feed_log WHERE feed = 'inventory-changes' AND record->>'type' = ANY(%s) "
+        "ORDER BY record->>'system', record->'subject'->>'item', cursor DESC",
+        (list(ASSET_EVENTS),),
+    )
+    for system, item, type_, subject in rows:
+        out.setdefault(system, {})[item] = (type_, subject)
+    return out
+
+
+def _asset_events(
+    published: dict | None, members: dict[str, dict], system: str, initial: bool
+) -> list[dict]:
+    """The asset events that a system's members are, against what the feed
+    last said of them. `initial` marks the members a system already had when
+    it was confirmed, or when asset events were first published: they were
+    there already, not added then."""
+    published = published or {}
+    had = {item: subject for item, (t, subject) in published.items() if t == "asset.added"}
+
+    def event(type_, subject):
+        return {"type": type_, "system": system, "subject": subject, "sources": [],
+                "initial": initial}  # fmt: skip
+
+    out = [event("asset.added", members[i]) for i in sorted(set(members) - set(had))]
+    out += [event("asset.removed", had[i]) for i in sorted(set(had) - set(members))]
+    return out
+
+
 def _control_results(store: Store) -> dict[str, tuple[dict, dict]]:
     from nomos import controls
 
@@ -315,7 +368,15 @@ def publish(store: Store) -> dict[str, int]:
                 system, sub = ident.split("|", 1)
                 write("control-results", {"system": system, "sub_control": sub}, rec, now, True)
 
-        for feed, current in (("catalog", _catalog(store)), ("findings", _findings(store))):
+        members_of: dict[str, dict] = {}
+        catalog = _catalog(store, members_of)
+        confirmed_now: set[str] = set()
+
+        def event_line(e):
+            n = conn.execute("SELECT nextval('feed_event_seq')").fetchone()[0]
+            write("inventory-changes", {"event": f"evt_{b32(n)}"}, e, now, False)
+
+        for feed, current in (("catalog", catalog), ("findings", _findings(store))):
             before = last(feed)
             for ident, (key, record, effective_at, ended) in current.items():
                 was = before.get(ident)
@@ -326,11 +387,19 @@ def publish(store: Store) -> dict[str, int]:
                 if was and was[1] == record:
                     continue
                 if feed == "catalog":
+                    if was is None:
+                        confirmed_now.add(ident)
                     for e in _events(was[1] if was else None, record, ident):
-                        n = conn.execute("SELECT nextval('feed_event_seq')").fetchone()[0]
-                        ekey = f"evt_{b32(n)}"
-                        write("inventory-changes", {"event": ekey}, e, now, False)
+                        event_line(e)
                 write(feed, key, record, effective_at, ended)
+
+        # Asset events: an item joining or leaving an active system. A retired
+        # system's members are not published as removed: `system.retired` says it.
+        published = _assets_published(conn)
+        for ident, members in members_of.items():
+            first = ident not in published and (ident in confirmed_now or not published)
+            for e in _asset_events(published.get(ident), members, ident, first):
+                event_line(e)
     return counts
 
 

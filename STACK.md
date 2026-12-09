@@ -6249,3 +6249,29 @@ norm that turned every anomaly into a finding would count the same event
 twice there. An anomaly is in the graph for norms, agents and people to see
 on the system and the device; a norm that reads it (for example, an
 anomaly on a device whose firmware is behind) is for a person to adopt.
+
+## 104. Assets in `inventory-changes`, 2026-12-09
+
+**Why.** Nothing told Aletheia or Horae when a device or a resource joined
+or left a system, only when the system itself changed, and a change of
+class counts says nothing about which item. Aletheia's discovery and update
+agents, and Horae's search for what changed before an anomaly, both want
+the item.
+
+**What is published.** At the end of every publication, each active
+system's members are compared with what the feed last said of them: an
+`asset.added` line for each new member and an `asset.removed` line for each
+that left, with the item's key, class, type, label and MAC address where
+held (FEEDS 6). What the feed last said is read from the feed itself, the
+last asset event per system and item, so nothing new is stored and the
+feed stays a projection that can be rebuilt. The members a system had when
+confirmed, or when this was first deployed, are published once with
+`initial: true`, so readers do not take a whole estate as newly added.
+Retiring a system publishes `system.retired` and no removals.
+
+**Volume.** A system whose members churn (an autoscaling group) publishes a
+line per instance that comes and goes. Readers filter by type; Aletheia's
+reader turns only system events into signals unless told otherwise.
+
+**Tested** without OPA: a system confirmed, a member added with a MAC, one
+removed, the system retired; publishing again adds nothing.
