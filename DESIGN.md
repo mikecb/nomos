@@ -1480,6 +1480,27 @@ sought while Nomos is open source and non-commercial.
    AWS's Service Authorization Reference. Until then, how much of AWS's use
    is unknown for want of a mapping is to be measured.
 
+### Ideas for later
+
+Not decided; recorded so they are not lost.
+
+14. **Third-party inventory.** Hold third parties in the inventory, keyed to
+    Pallas's register, as the input to ariadne's third-party risk intake.
+15. **Cryptographic inventory from ariadne.** Read what ariadne's collector
+    gathers and fold it into each system's inventory and posture.
+16. **Grading web properties.** Use robertparker to grade web properties,
+    our own and third parties', and to look for phishing domains, which
+    serves corporate security and user trust and safety. minimalcsp would
+    do the same for Content-Security-Policy, for engineers and as a posture
+    signal about us and our third parties. Whether each is a collector or a
+    source of findings is open.
+17. **Operational checks.** Norms for operational risk: deployment
+    checklists, scaling factors, multi-region and the like, feeding
+    Aletheia's operational risk by criticality tier.
+18. **Outages from Horae?** Should Horae watch for outages, of our own
+    systems and of third parties' services, with Nomos attaching them to
+    systems as it does anomalies today?
+
 ## 17. Prior art and what was taken from it
 
 | From | Taken | Avoided |
