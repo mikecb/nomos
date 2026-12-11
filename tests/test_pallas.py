@@ -274,3 +274,58 @@ def test_a_grant_to_a_group_is_held_by_everyone_in_it(store, tmp_path, opa):  # 
     rules.evaluate(store, opa)
     got = {k: r for n, k, r, _ in rules.results(store) if n == ACCESS}
     assert got == {"g-admins": "deviates", "g-ops": "conforms", "g-contractors": "unknown"}
+
+
+def test_the_common_line_is_read_as_the_old_one_was(store, tmp_path):
+    """FEED-CONVENTION v0.3: Pallas serves its feeds in the common line
+    (schema 2) under /feeds/v1. The same records read the same way, and a
+    retired one is not current."""
+    old = [json.loads(x) for x in ACKS.read_text().splitlines() if x.strip()]
+    records = [x for x in old if x.get("type") == "record"]
+    common = [
+        {
+            "feed": "acknowledgements",
+            "v": 2,
+            "cursor": old[-1]["cursor"],
+            "op": "upsert",
+            "recorded_at": "2026-12-01T09:00:00Z",
+            "effective_at": "2026-12-01T09:00:00Z",
+            "key": {"email": r["person"]["email"], "document_id": r["document_id"]},
+            "record": {k: v for k, v in r.items() if k != "type"},
+        }
+        for r in records
+    ]
+    gone = dict(common[0], op="retire", key={"email": "x@example.org", "document_id": DOC})
+    trailer = {"feed": "acknowledgements", "v": 2, "trailer": True, "cursor": old[-1]["cursor"]}
+    lines = [*common, gone, trailer | {"count": len(common) + 1, "more": False}]
+    path = tmp_path / "acks.ndjson"
+    path.write_text("".join(json.dumps(x) + "\n" for x in lines))
+    _, reading = pallas.collect(store, pallas.file_fetch(str(path)), "acknowledgements")
+    assert (reading.records, reading.cursor) == (4, old[-1]["cursor"])
+    assert len(store.select_items(pallas.GRAPH, pallas.ACK)) == 4
+    # Cut short: the trailer counts more lines than came.
+    path.write_text("".join(json.dumps(x) + "\n" for x in [*lines[:2], lines[-1]]))
+    try:
+        pallas.collect(store, pallas.file_fetch(str(path)), "acknowledgements")
+    except pallas.Incomplete:
+        pass
+    else:
+        raise AssertionError("a short snapshot was read")
+
+
+def test_pallas_is_asked_for_the_common_line():
+    asked = []
+
+    class Transport:
+        def call(self, f):
+            return f()
+
+    from nomos.collect import http as nhttp
+
+    original = nhttp.urlopen
+    nhttp.urlopen = lambda url, headers, timeout=60: asked.append(url) or (200, {}, b"")
+    try:
+        pallas.url_fetch("https://pallas.example.org", "t", Transport())("expected-controls")
+    finally:
+        nhttp.urlopen = original
+    assert asked == ["https://pallas.example.org/feeds/v1/expected-controls/snapshot"]

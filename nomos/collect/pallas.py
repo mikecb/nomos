@@ -1,5 +1,6 @@
-"""The Pallas reader: the three feeds Pallas publishes for Nomos (Pallas's
-FEEDS.md, schema 1).
+"""The Pallas reader: the feeds Pallas publishes for Nomos (Pallas's
+FEEDS.md, read in the family's common line, schema 2, under /feeds/v1;
+schema 1 is still read from a file saved before Pallas served schema 2).
 
     expected-controls    which sub-controls each system is expected to meet,
                          and why
@@ -7,10 +8,10 @@ FEEDS.md, schema 1).
                          and whether they have
     criticality-tiers    what each of the three criticality tiers means
 
-Each is read as a snapshot: a header line, record lines and an end line that
-counts them. A snapshot without its end line, or with fewer records than it
-counts, is refused and nothing is read from it, because reading it would
-close everything it lost.
+Each is read as a snapshot: record lines and a trailer that counts them
+(schema 1: a header line, record lines and an end line). A snapshot without
+its trailer, or with fewer records than it counts, is refused and nothing is
+read from it, because reading it would close everything it lost.
 
 The adapter is a collector and Pallas is a source. Every feed lands in
 `observed/pallas`, in a scope of its own read whole, so what Pallas stops
@@ -38,7 +39,8 @@ from nomos.store import Assertion, RunStats, Store
 
 GRAPH = "observed/pallas"
 FEEDS = ("expected-controls", "acknowledgements", "criticality-tiers")
-SCHEMA = 1
+SCHEMA = 2  # the common line (FEED-CONVENTION v0.3)
+OLD_SCHEMA = 1
 SCOPES = {f: f"pallas:{f}" for f in FEEDS}
 SCOPE = SCOPES["expected-controls"]
 CLASS, TYPE = "ExpectedControl", "pallas_expected_control"
@@ -83,7 +85,7 @@ def url_fetch(
     transport = transport or http.Transport()
 
     def fetch(feed: str) -> list[dict]:
-        url = f"{base.rstrip('/')}/feeds/{feed}/snapshot?schema={SCHEMA}"
+        url = f"{base.rstrip('/')}/feeds/v1/{feed}/snapshot"
         bearer = token() if callable(token) else token
         headers = {"Accept": "application/x-ndjson", "Authorization": f"Bearer {bearer}"}
         status, _, raw = transport.call(lambda: http.urlopen(url, headers))
@@ -130,14 +132,36 @@ class Reading:
 
 
 def _records(lines: list[dict], feed: str) -> tuple[list[dict], str | None]:
+    end = lines[-1] if lines else {}
+    if end.get("trailer"):
+        return _common(lines, feed)
+    return _old_records(lines, feed)
+
+
+def _common(lines: list[dict], feed: str) -> tuple[list[dict], str | None]:
+    """A snapshot in the common line: each line's record, and the trailer's
+    cursor. A retired record is not current, so it is not read."""
+    *body, end = lines
+    if end.get("feed") != feed or any(x.get("feed") != feed for x in body):
+        raise Unreadable(f"this is not a snapshot of {feed}")
+    if end.get("v") != SCHEMA or any(x.get("v") != SCHEMA for x in body):
+        raise Unreadable(f"Nomos reads schema {SCHEMA} snapshots of {feed}")
+    if end.get("count") != len(body) or end.get("more"):
+        raise Incomplete(f"the {feed} snapshot from Pallas is incomplete; nothing was read")
+    records = [x["record"] for x in body if x.get("op") == "upsert"]
+    return records, end.get("cursor")
+
+
+def _old_records(lines: list[dict], feed: str) -> tuple[list[dict], str | None]:
+    """A schema-1 snapshot, as files saved before Pallas served schema 2."""
     head = lines[0] if lines else {}
     end = lines[-1] if lines else {}
     if head.get("type") != "header" or end.get("type") != "end":
         raise Incomplete(f"the {feed} snapshot from Pallas is incomplete; nothing was read")
     if head.get("feed") != feed:
         raise Unreadable(f"this is a snapshot of {head.get('feed')!r}, not {feed}")
-    if head.get("schema") != SCHEMA or head.get("kind", "snapshot") != "snapshot":
-        raise Unreadable(f"Nomos reads schema {SCHEMA} snapshots of {feed}")
+    if head.get("schema") != OLD_SCHEMA or head.get("kind", "snapshot") != "snapshot":
+        raise Unreadable(f"Nomos reads schema {OLD_SCHEMA} snapshots of {feed} from a file")
     records = [x for x in lines[1:-1] if x.get("type") == "record"]
     if end.get("count") != len(records) or end.get("more"):
         raise Incomplete(f"the {feed} snapshot from Pallas is incomplete; nothing was read")

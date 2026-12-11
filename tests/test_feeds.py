@@ -218,8 +218,10 @@ def test_a_reader_gets_the_feeds_it_was_granted_and_no_others(store, opa):  # no
     status, lines = call(app, "/feeds/v1/catalog/snapshot", "pallas")
     assert status == 200 and lines == feeds.snapshot(store, "catalog")
     after = lines[-1]["cursor"]
-    assert call(app, f"/feeds/v1/findings/changes?after={after}", "aletheia") == (200, [])
-    assert call(app, "/feeds/v1/findings/changes?after=0", "aletheia")[1] == feeds.changes(
+    empty = {"feed": "findings", "v": 1, "trailer": True, "cursor": after, "count": 0}
+    got = call(app, f"/feeds/v1/findings/changes?after={after}", "aletheia")
+    assert got == (200, [empty | {"more": False}])
+    assert call(app, "/feeds/v1/findings/changes?after=0", "aletheia")[1][:-1] == feeds.changes(
         store, "findings"
     )
     assert call(app, "/feeds/v1/findings/snapshot", "pallas")[0] == 403
@@ -230,6 +232,8 @@ def test_a_reader_gets_the_feeds_it_was_granted_and_no_others(store, opa):  # no
     assert call(app, "/feeds/v1/no-such-feed/snapshot", "pallas")[0] == 404
     assert call(app, "/feeds/v1/catalog/changes?after=x", "pallas")[0] == 400
     assert call(app, "/feeds/v1/catalog/changes?since=1", "pallas")[0] == 400
+    assert call(app, "/feeds/v1/catalog/changes", "pallas")[0] == 400
+    assert call(app, "/feeds/v1/catalog/changes?after=0&limit=0", "pallas")[0] == 400
     assert call(app, "/feeds/v1/catalog/snapshot", "pallas", method="POST")[0] == 405
 
 
@@ -243,3 +247,75 @@ def test_a_published_line_cannot_be_changed(store, opa):  # noqa: F811
 def test_tokens_are_read_from_the_environment(monkeypatch):
     monkeypatch.setenv("NOMOS_FEED_TOKENS", "a=catalog,inventory-changes; b=findings")
     assert feeds.tokens_from_env() == {"a": {"catalog", "inventory-changes"}, "b": {"findings"}}
+
+
+def lines_written(store):
+    """A few lines in each feed, written straight to the log: a key changed
+    and one retired, so that the snapshot is not the log."""
+    from datetime import UTC, datetime
+
+    from psycopg.types.json import Jsonb
+
+    at = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+    for feed in feeds.FEEDS:
+        for n, (key, op) in enumerate(
+            [("a", "upsert"), ("b", "upsert"), ("a", "upsert"), ("b", "retire"), ("c", "upsert")]
+        ):
+            store.conn.execute(
+                "INSERT INTO feed_log (feed, v, op, key, key_text, record, recorded_at, effective_at)"
+                " VALUES (%s, 1, %s, %s, %s, %s, %s, %s)",
+                (feed, op, Jsonb({"id": key}), key, Jsonb({"id": key, "n": n}), at, at),
+            )
+
+
+def test_changes_come_a_page_at_a_time(store):
+    """Issue #101: a page holds at most `limit` lines and its trailer says
+    whether there are more; following the pages gives every change once."""
+    lines_written(store)
+    everything = feeds.changes(store, "catalog")
+    app = feeds.app(store, {"t": {"catalog"}})
+    seen, after, pages = [], "0", 0
+    while True:
+        status, lines = call(app, f"/feeds/v1/catalog/changes?after={after}&limit=2")
+        assert status == 200 and len(lines) <= 3
+        *body, trailer = lines
+        assert trailer["trailer"] and trailer["count"] == len(body)
+        seen, after, pages = seen + body, trailer["cursor"], pages + 1
+        if not trailer["more"]:
+            break
+    assert seen == everything and pages == 3
+    assert after == everything[-1]["cursor"]
+
+
+def test_the_feeds_keep_the_convention(store):
+    """The family's conformance kit (FEED-CONVENTION v0.3), run on every feed."""
+    from tests import feedcheck
+
+    lines_written(store)
+    app = feeds.app(store, {"t": set(feeds.FEEDS)})
+
+    def get(path, query, token="t"):
+        from urllib.parse import urlencode
+
+        url = f"{path}?{urlencode(query)}" if query else path
+        environ = {
+            "REQUEST_METHOD": "GET",
+            "PATH_INFO": path,
+            "QUERY_STRING": url.partition("?")[2],
+        }
+        environ["wsgi.input"] = io.BytesIO()
+        if token:
+            environ["HTTP_AUTHORIZATION"] = f"Bearer {token}"
+        got = {}
+        body = b"".join(app(environ, lambda status, headers: got.update(status=status)))
+        return int(got["status"][:3]), body.decode()
+
+    for feed in feeds.FEEDS:
+        problems = feedcheck.check_publisher(
+            get,
+            feed,
+            anonymous=lambda p, q: get(p, q, None),
+            # The inventory-changes snapshot is the last ninety days of events.
+            replays_from_zero=feed != "inventory-changes",
+        )
+        assert problems == [], feed

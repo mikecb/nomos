@@ -48,11 +48,14 @@ object per line, UTF-8.
 ```
 GET /feeds/v1/{feed}/snapshot               every current record
 GET /feeds/v1/{feed}/snapshot?as_of=DATE    the records as of that date
-GET /feeds/v1/{feed}/changes?after=CURSOR   every change after that cursor, in order
+GET /feeds/v1/{feed}/changes?after=CURSOR[&limit=N]
+                                            the changes after that cursor, in order,
+                                            a page of at most N (default and most 10,000)
 ```
 
 There is nothing else: no manifest, no query parameters beyond these, no
-other carrier. A feed endpoint accepts no writes. Anything a sibling needs
+other carrier. An unknown parameter, a missing `after`, or a `limit` outside
+1 to 10,000 is refused with 400. A feed endpoint accepts no writes. Anything a sibling needs
 Nomos to change is asked of a person, in Nomos.
 
 ### 2.2 The line
@@ -86,10 +89,15 @@ The nine rules of the convention, as they hold here.
    Changes are never rewritten: a correction is a later line with the same
    key.
 3. **No gap.** A snapshot ends with a trailer line,
-   `{"feed": "catalog", "v": 1, "trailer": true, "cursor": "48211", "count": 1873}`,
+   `{"feed": "catalog", "v": 1, "trailer": true, "cursor": "48211", "count": 1873, "more": false}`,
    naming the cursor the snapshot is consistent with. A reader takes a
    snapshot and follows changes from that cursor. An as-of snapshot names
    the last cursor at or before its date.
+   A page of changes ends with a trailer too (FEED-CONVENTION v0.3): its
+   `cursor` is the last line's, or `after` when there are none, and
+   `more: true` means ask again from that cursor. A response without its
+   trailer was cut short. Each cursor is one line, so a page never splits a
+   change.
 4. **As of a date.** A snapshot can be asked for as of any past date. The
    date is in recorded time: what Nomos would have published then.
    Corrections made later do not appear in it.
@@ -481,17 +489,19 @@ open anomaly as an Anomaly item in `observed/horae` (STACK 103). Closed
 anomalies are read as nothing, so their facts close.
 
 Nomos reads three feeds from Pallas, which Pallas specifies in its own
-[FEEDS.md](https://github.com/mikecb/pallas/blob/main/FEEDS.md) (draft v0.2,
-schema 1). That file is what the reader is written against; this section
+[FEEDS.md](https://github.com/mikecb/pallas/blob/main/FEEDS.md) (draft v0.4,
+the common line, schema 2, under `/feeds/v1`). That file is what the reader is written against; this section
 says only what Nomos does with each. STACK 28 has the detail.
 
 **How Nomos reads.** One adapter, `nomos/collect/pallas.py`, the only code
 that knows Pallas's record format. It reads each feed's snapshot whole and
 keeps it as a cache of Pallas's record, in Pallas's own graph, with a run
-and coverage like any other source (STACK 5). A snapshot without its header
-or end line, of another feed, in another schema, or with fewer records than
-its end line counts is refused, and nothing is read from it, because reading
-it would close everything it lost. The change logs are not read yet.
+and coverage like any other source (STACK 5). A snapshot without its
+trailer, of another feed, in another schema, or with fewer records than its
+trailer counts is refused, and nothing is read from it, because reading it
+would close everything it lost. A retired line is not current and is not
+read. A schema-1 snapshot saved to a file (`pallas feed`) is still read. The
+change logs are not read yet.
 
 | Feed | Read as | Used for |
 |---|---|---|
