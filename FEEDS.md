@@ -436,6 +436,15 @@ from the differences it sees in `catalog`.
 
 The set is open; readers ignore types they do not know.
 
+**One event, one id.** `key.event` (`evt_…`) is the event's permanent
+identifier. The same change can reach a reader by other ways: Horae's
+`horae-nomos` connector carries the id on the change event it sends Horae
+(`nomos_event`), and Horae lists it in `nomos_events` on an anomaly that
+may follow that change, which `collect horae` keeps on the Anomaly item.
+A reader that sees the same id on an inventory change and an anomaly is
+seeing one event, and should weigh it once. An Anomaly is never a member
+of a system, so it is never published back as `asset.added`.
+
 **Asset events.** One per item that joins or leaves an active system:
 
 ```json

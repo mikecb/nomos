@@ -6326,3 +6326,23 @@ no supplier recorded, which Pallas treats as unknown (its DESIGN 4.7).
 
 **Tested** without OPA: two third parties, one ended, each with a system,
 and a record with an id that is not Pallas's skipped.
+
+## 107. One inventory change seen as one, 2026-12-11
+
+**Why (issue #104).** One real change could reach Aletheia three ways: as
+an `inventory-changes` event; as a Horae anomaly following it, after the
+`horae-nomos` connector pushed the change into Horae; and as that anomaly
+attached to a system by `collect horae`. Nothing tied them together.
+
+**What ties them.** The event's `key.event` was already permanent, and the
+connector already carried it as `nomos_event`. Horae now lists, on each
+anomaly, the `nomos_event` ids of the changes sent for the same entity in
+its look-back window (`nomos_events`, mikecb/horae#37). `collect horae`
+keeps them on the Anomaly item (`nomos_event`), and the site's own system
+as `site_system` (Horae no longer gives the site's default as an anomaly's
+`system`). Aletheia collapses an anomaly signal onto the inventory signal
+with the same id (mikecb/aletheia#79).
+
+**No loop.** An Anomaly is never a member of a system, whatever a rule says
+(`systems.NOT_ASSETS`), so it is never published as `asset.added` and sent
+back to Horae.

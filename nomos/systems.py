@@ -246,6 +246,22 @@ def _check(rule: dict) -> None:
         raise ValueError("a rule needs `under`, `any`, or a class or type")
 
 
+# What is observed about a system, not part of it: never a member, so never
+# published as `asset.added` (nomos#104: an anomaly read from Horae would go
+# back to Horae through the horae-nomos connector).
+NOT_ASSETS = ("Anomaly",)
+
+
+def _assets(store: Store, items: set[int]) -> set[int]:
+    if not items:
+        return items
+    rows = store.conn.execute(
+        "SELECT id FROM item WHERE id = ANY(%s) AND class = ANY(%s)",
+        (list(items), list(NOT_ASSETS)),
+    )
+    return items - {r[0] for r in rows}
+
+
 def _members(store: Store, rule: dict) -> set[int]:
     if "any" in rule:
         return set().union(*(_members(store, r) for r in rule["any"]))
@@ -308,7 +324,7 @@ def place(store: Store) -> dict[str, int]:
             item = reconcile.view_item(store, GRAPH, f"system:{id_}")
             counts["systems"] += 1
             origin = f"system:{id_}"
-            for member in _members(store, rule) - {item}:
+            for member in _assets(store, _members(store, rule)) - {item}:
                 members.add((id_, member))
                 want.add((member, preds[graph.UP_OUT], item, origin))
             owner_item = conn.execute(
