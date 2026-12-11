@@ -313,6 +313,14 @@ def _main(argv: list[str] | None = None) -> int:
     bs = sub.add_parser("bootstrap", help="name the first Nomos owner, while there is none")
     bs.add_argument("graph")
     bs.add_argument("key")
+    for verb in ("grant-feed", "revoke-feed"):
+        g = sub.add_parser(
+            verb,
+            help=f"{verb.split('-')[0]} a service client's reading of a feed (a Nomos owner only)",
+        )
+        g.add_argument("client", help="the identity provider's client id")
+        g.add_argument("feed")
+    sub.add_parser("feed-grants", help="which service client may read which feed")
     for verb in ("grant", "revoke"):
         g = sub.add_parser(verb, help=f"{verb} a role (a Nomos owner only)")
         g.add_argument("graph")
@@ -1123,6 +1131,16 @@ def _main(argv: list[str] | None = None) -> int:
     elif args.cmd in ("grant", "revoke"):
         record = answers.record(store, args.graph, args.key)
         getattr(decide, args.cmd)(store, signed_in(store), record, args.role)
+    elif args.cmd in ("grant-feed", "revoke-feed"):
+        act = decide.grant_feed if args.cmd == "grant-feed" else decide.revoke_feed
+        act(store, signed_in(store), args.client, args.feed)
+        done = "granted" if args.cmd == "grant-feed" else "revoked"
+        print(
+            f"{done}: {args.client} may {'' if done == 'granted' else 'no longer '}read {args.feed}"
+        )
+    elif args.cmd == "feed-grants":
+        for g in decide.feed_grants(store):
+            print(f"{g['client']:40} {g['feed']:20} since {g['granted_at']:%Y-%m-%d}")
     elif args.cmd == "decisions":
         for d in decide.ledger(store):
             who = d["by"] or d["via"].get("by", "-")
@@ -1246,9 +1264,18 @@ def _main(argv: list[str] | None = None) -> int:
         except auth.Unauthenticated as e:
             print(e)
             return 1
-        readers = feeds.tokens_from_env() or auth.feed_readers(
-            store, verifier, auth.readers_from_env()
-        )
+        import getpass
+
+        static = feeds.tokens_from_env()
+        if static and not auth.static_tokens_allowed():
+            print("NOMOS_FEED_TOKENS is ignored: static tokens are for development, and need ")
+            print("NOMOS_ALLOW_STATIC_TOKENS=1")
+            static = {}
+        if recorded := decide.record_feed_readers(
+            store, auth.readers_from_env(), getpass.getuser()
+        ):
+            print("recorded feed grants from NOMOS_FEED_READERS: " + ", ".join(recorded))
+        readers = static or auth.feed_readers(store, verifier, decide.FeedGrants(store))
         settings = web.WebSettings.from_env()
         if problems := settings.problems():
             settings = None

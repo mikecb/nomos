@@ -138,10 +138,11 @@ def test_an_agent_may_answer_for_its_person_but_a_service_may_not(store, w2, iss
 
 def call(app, method, path, token=None, body=None):
     raw = json.dumps(body).encode() if body is not None else b""
+    path, _, query = path.partition("?")
     environ = {
         "REQUEST_METHOD": method,
         "PATH_INFO": path,
-        "QUERY_STRING": "",
+        "QUERY_STRING": query,
         "CONTENT_LENGTH": str(len(raw)),
         "wsgi.input": io.BytesIO(raw),
     }
@@ -231,7 +232,7 @@ def test_a_reader_s_own_client_token_reads_only_the_feeds_listed_for_it(store, w
     with pytest.raises(auth.WrongAudience):
         verifier.verify(own)  # still not made out to Nomos
     assert call(app, "GET", "/feeds/v1/catalog/snapshot", own)[0] == 200
-    assert call(app, "GET", "/feeds/v1/catalog/changes", own)[0] == 200
+    assert call(app, "GET", "/feeds/v1/catalog/changes?after=0", own)[0] == 200
     assert call(app, "GET", "/feeds/v1/findings/snapshot", own)[0] == 403
     assert call(app, "GET", "/exports/v1/ocsf", own)[0] == 403
 

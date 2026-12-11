@@ -407,6 +407,8 @@ HUMAN_ONLY = {
     "set_severity_rule",
     "grant_role",
     "revoke_role",
+    "grant_feed",
+    "revoke_feed",
     "approve_source_scope",
     "set_source_owner",
     "add_source",
@@ -503,8 +505,16 @@ def feed_readers(store: Store, verifier: Verifier, readers: dict[str, set[str]])
     return authorize
 
 
+def static_tokens_allowed() -> bool:
+    """Static bearer tokens (NOMOS_FEED_TOKENS to read Nomos's feeds, and
+    NOMOS_PALLAS_TOKEN and NOMOS_HORAE_TOKEN to read the siblings') are for
+    development, and are used only when NOMOS_ALLOW_STATIC_TOKENS=1."""
+    return os.environ.get("NOMOS_ALLOW_STATIC_TOKENS") == "1"
+
+
 def readers_from_env() -> dict[str, set[str]]:
-    """NOMOS_FEED_READERS is `client=feed,feed;client=feed`."""
+    """NOMOS_FEED_READERS is `client=feed,feed;client=feed`: grants that
+    `serve` records in the ledger when it starts (decide.record_feed_readers)."""
     out: dict[str, set[str]] = {}
     for part in filter(None, os.environ.get("NOMOS_FEED_READERS", "").split(";")):
         client, _, names = part.partition("=")

@@ -1011,3 +1011,14 @@ CREATE TABLE IF NOT EXISTS verb_mapping (
     at        timestamptz NOT NULL,
     proposal  bigint
 );
+
+-- Which service client may read which feed (FEEDS 2.3 rule 8, issue #102).
+-- Granted and revoked by a Nomos owner; each grant and revocation is in
+-- `decision`. Grants named in NOMOS_FEED_READERS are recorded here once, by
+-- the operator, when `serve` starts.
+CREATE TABLE IF NOT EXISTS feed_grant (
+    client     text NOT NULL,
+    feed       text NOT NULL,
+    granted_at timestamptz NOT NULL,
+    PRIMARY KEY (client, feed)
+);

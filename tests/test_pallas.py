@@ -241,6 +241,9 @@ def test_pallas_is_read_with_a_client_token_or_else_the_static_one(monkeypatch):
 
     monkeypatch.setenv("NOMOS_PALLAS_TOKEN", "static")
     monkeypatch.delenv("NOMOS_PALLAS_CLIENT_ID", raising=False)
+    monkeypatch.delenv("NOMOS_ALLOW_STATIC_TOKENS", raising=False)
+    assert pallas.token_from_env() is None  # a static token is for development only
+    monkeypatch.setenv("NOMOS_ALLOW_STATIC_TOKENS", "1")
     assert pallas.token_from_env() == "static"
     monkeypatch.setenv("NOMOS_PALLAS_CLIENT_ID", "reader")
     monkeypatch.setenv("NOMOS_PALLAS_CLIENT_SECRET", "s3cret")
@@ -274,3 +277,114 @@ def test_a_grant_to_a_group_is_held_by_everyone_in_it(store, tmp_path, opa):  # 
     rules.evaluate(store, opa)
     got = {k: r for n, k, r, _ in rules.results(store) if n == ACCESS}
     assert got == {"g-admins": "deviates", "g-ops": "conforms", "g-contractors": "unknown"}
+
+
+def test_the_common_line_is_read_as_the_old_one_was(store, tmp_path):
+    """FEED-CONVENTION v0.3: Pallas serves its feeds in the common line
+    (schema 2) under /feeds/v1. The same records read the same way, and a
+    retired one is not current."""
+    old = [json.loads(x) for x in ACKS.read_text().splitlines() if x.strip()]
+    records = [x for x in old if x.get("type") == "record"]
+    common = [
+        {
+            "feed": "acknowledgements",
+            "v": 2,
+            "cursor": old[-1]["cursor"],
+            "op": "upsert",
+            "recorded_at": "2026-12-01T09:00:00Z",
+            "effective_at": "2026-12-01T09:00:00Z",
+            "key": {"email": r["person"]["email"], "document_id": r["document_id"]},
+            "record": {k: v for k, v in r.items() if k != "type"},
+        }
+        for r in records
+    ]
+    gone = dict(common[0], op="retire", key={"email": "x@example.org", "document_id": DOC})
+    trailer = {"feed": "acknowledgements", "v": 2, "trailer": True, "cursor": old[-1]["cursor"]}
+    lines = [*common, gone, trailer | {"count": len(common) + 1, "more": False}]
+    path = tmp_path / "acks.ndjson"
+    path.write_text("".join(json.dumps(x) + "\n" for x in lines))
+    _, reading = pallas.collect(store, pallas.file_fetch(str(path)), "acknowledgements")
+    assert (reading.records, reading.cursor) == (4, old[-1]["cursor"])
+    assert len(store.select_items(pallas.GRAPH, pallas.ACK)) == 4
+    # Cut short: the trailer counts more lines than came.
+    path.write_text("".join(json.dumps(x) + "\n" for x in [*lines[:2], lines[-1]]))
+    try:
+        pallas.collect(store, pallas.file_fetch(str(path)), "acknowledgements")
+    except pallas.Incomplete:
+        pass
+    else:
+        raise AssertionError("a short snapshot was read")
+
+
+def test_pallas_is_asked_for_the_common_line():
+    asked = []
+
+    class Transport:
+        def call(self, f):
+            return f()
+
+    from nomos.collect import http as nhttp
+
+    original = nhttp.urlopen
+    nhttp.urlopen = lambda url, headers, timeout=60: asked.append(url) or (200, {}, b"")
+    try:
+        pallas.url_fetch("https://pallas.example.org", "t", Transport())("expected-controls")
+    finally:
+        nhttp.urlopen = original
+    assert asked == ["https://pallas.example.org/feeds/v1/expected-controls/snapshot"]
+
+
+def test_the_register_of_third_parties_is_read(store, tmp_path):
+    """Issue #103: each third party is a ThirdParty item keyed to Pallas's
+    register, and each system decided to depend on it a SupplierLink."""
+
+    def record(party, name, systems, ended=False, **facts):
+        return {
+            "third_party": party,
+            "name": name,
+            "parent": None,
+            "jurisdictions": facts.get("jurisdictions"),
+            "data_kinds": facts.get("data_kinds"),
+            "services": facts.get("services"),
+            "contract": {"reference": facts.get("contract"), "start": None, "end": None},
+            "other_facts": {},
+            "systems": systems,
+            "ended": ended,
+        }
+
+    acme = record(
+        "ent_acme",
+        "Acme Payments Ltd",
+        [{"system_id": "sys_pay", "service": "card processing"}],
+        jurisdictions=["GB"],
+        data_kinds=["cardholder", "personal"],
+        contract="MSA-1",
+    )
+    gone = record(
+        "ent_old", "Old Co", [{"system_id": "sys_wiki", "service": "hosting"}], ended=True
+    )
+    lines = [
+        {"feed": "third-parties", "v": 2, "cursor": str(n), "op": "upsert",
+         "recorded_at": "2026-12-01T09:00:00Z", "effective_at": "2026-12-01T09:00:00Z",
+         "key": {"third_party": r["third_party"]}, "record": r}
+        for n, r in enumerate([acme, gone, record("bad", "x", [])], 1)
+    ]  # fmt: skip
+    trailer = {"feed": "third-parties", "v": 2, "trailer": True, "cursor": "3", "count": 3}
+    path = tmp_path / "tp.ndjson"
+    path.write_text("".join(json.dumps(x) + "\n" for x in [*lines, trailer | {"more": False}]))
+    _, reading = pallas.collect(store, pallas.file_fetch(str(path)), "third-parties")
+    assert reading.records == 2 and reading.skipped == ['"bad"']
+    parties = store.select_items(pallas.GRAPH, pallas.PARTY)
+    links = store.select_items(pallas.GRAPH, pallas.LINK)
+    assert len(parties) == 2 and len(links) == 2
+    facts = store.attributes(
+        [i[0] for i in parties], ["name", "jurisdiction", "ended", "data_kind"]
+    )
+    by_name = {json.loads(f["name"][0][0]): f for f in facts.values()}
+    assert {json.loads(v[0]) for v in by_name["Acme Payments Ltd"]["data_kind"]} == {
+        "cardholder",
+        "personal",
+    }
+    assert json.loads(by_name["Old Co"]["ended"][0][0]) is True
+    link = store.attributes([i[0] for i in links], ["system", "service"])
+    assert sorted(json.loads(f["system"][0][0]) for f in link.values()) == ["sys_pay", "sys_wiki"]

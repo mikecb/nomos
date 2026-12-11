@@ -385,13 +385,22 @@ NOMOS_FEED_READERS='pallas=catalog' uv run nomos serve
 ```
 
 A reader of the feeds is a service: a confidential client at the identity
-provider, named in `NOMOS_FEED_READERS` with the feeds it may read. For
-Pallas reading Nomos, create a confidential client (in Pocket ID, an OIDC
-client with a secret), give its id and secret to Pallas, and list the id:
+provider, granted the feeds it may read by a Nomos owner. Each grant is in
+the ledger (`nomos decisions`) and takes effect at once. For Pallas reading
+Nomos, create a confidential client (in Pocket ID, an OIDC client with a
+secret), give its id and secret to Pallas, and grant it:
 
 ```bash
-NOMOS_FEED_READERS='<pallas-client-id>=catalog,control-results' uv run nomos serve
+uv run nomos grant-feed <pallas-client-id> catalog
+uv run nomos grant-feed <pallas-client-id> control-results
+uv run nomos feed-grants                      # who may read what
+uv run nomos revoke-feed <pallas-client-id> catalog
 ```
+
+`NOMOS_FEED_READERS` (`client=feed,feed;client=feed`) still works as a way to
+set up grants: `serve` records any it lists that the ledger does not hold,
+as granted by whoever runs Nomos. Taking one out of the setting revokes
+nothing; `revoke-feed` does.
 
 Pallas asks the identity provider for a token by client credentials. Pocket
 ID makes such a token out to the client that asked for it, not to Nomos, so
@@ -399,14 +408,16 @@ on the feeds (and only there) Nomos accepts a service token whose audience
 is its own client, if that client is listed; the tools, answers and the web
 view still require `NOMOS_AUDIENCE` (STACK 81). `NOMOS_FEED_TOKENS`
 (`token=feed,feed`) replaces all of this with static tokens, for development
-only.
+only: it is ignored unless `NOMOS_ALLOW_STATIC_TOKENS=1`.
 
 Nomos reads Pallas the same way. Create a second confidential client for
 Nomos, and give its id and secret to `collect pallas`; it gets a token from
 `NOMOS_ISSUER`'s token endpoint and keeps it until a minute before it ends.
 Pallas knows this reader as `client:<client-id>` and grants it a
 `reader:<feed>` role for each of its three feeds. Without a client,
-`NOMOS_PALLAS_TOKEN` is sent as it is.
+`NOMOS_PALLAS_TOKEN` is sent as it is, but only with
+`NOMOS_ALLOW_STATIC_TOKENS=1` (development; the same holds for
+`NOMOS_HORAE_TOKEN`).
 
 ```bash
 export NOMOS_PALLAS_CLIENT_ID=... NOMOS_PALLAS_CLIENT_SECRET=...

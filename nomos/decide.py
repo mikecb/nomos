@@ -12,6 +12,8 @@ may make it and recorded with how they signed in (DESIGN 10.3, 12.1, 12.3).
       sub-control stays unbound          person, not an agent
     granting and revoking roles        a Nomos owner, signed in recently;
       (Nomos owner, auditor)             each grant is in the ledger
+    granting and revoking a service's  a Nomos owner, signed in recently;
+      reading of a feed                  each grant is in the ledger
     proposing a system                 anyone signed in, an agent included
     confirming a system                the person who will own it; one
                                        with no likely owner, anyone signed
@@ -30,6 +32,8 @@ suggests candidate systems) is not a decision and is not checked here.
 """
 
 from __future__ import annotations
+
+from collections.abc import Mapping
 
 from psycopg.types.json import Jsonb
 
@@ -136,6 +140,115 @@ def revoke(store: Store, p: Principal, record: int, role: str = "nomos_owner") -
     with store.conn.transaction():
         store.conn.execute("DELETE FROM role WHERE person = %s AND role = %s", (person, role))
         _record(store, "revoke_role", _key(store, person), me, p.record(), role=role)
+
+
+# -- feed grants ------------------------------------------------------------------------
+
+
+class FeedGrants(Mapping):
+    """The feeds each service client is granted, read from the ledger on
+    every lookup, so a grant or revocation takes effect at once. Passed to
+    `auth.feed_readers` as its `readers`."""
+
+    def __init__(self, store: Store):
+        self.store = store
+
+    def __getitem__(self, client: str) -> set[str]:
+        feeds = {
+            r[0]
+            for r in self.store.conn.execute(
+                "SELECT feed FROM feed_grant WHERE client = %s", (client,)
+            )
+        }
+        if not feeds:
+            raise KeyError(client)
+        return feeds
+
+    def __iter__(self):
+        rows = self.store.conn.execute("SELECT DISTINCT client FROM feed_grant ORDER BY client")
+        return iter([r[0] for r in rows])
+
+    def __len__(self) -> int:
+        return self.store.conn.execute("SELECT count(DISTINCT client) FROM feed_grant").fetchone()[
+            0
+        ]
+
+
+def _feed(feed: str) -> str:
+    from nomos import feeds
+
+    if feed not in feeds.FEEDS:
+        raise ValueError(f"no feed {feed}; Nomos publishes {', '.join(feeds.FEEDS)}")
+    return feed
+
+
+def _client(client: str) -> str:
+    client = client.strip()
+    if not client or len(client) > 200 or any(c.isspace() for c in client):
+        raise ValueError("a client is the identity provider's client id")
+    return client
+
+
+def grant_feed(store: Store, p: Principal, client: str, feed: str) -> bool:
+    """Let a service client read a feed. False if it already could."""
+    me = _nomos_owner(store, p, "grant_feed")
+    client, feed = _client(client), _feed(feed)
+    with store.conn.transaction():
+        done = store.conn.execute(
+            "INSERT INTO feed_grant (client, feed, granted_at) VALUES (%s, %s, %s) "
+            "ON CONFLICT DO NOTHING",
+            (client, feed, store.clock()),
+        ).rowcount
+        if done:
+            _record(store, "grant_feed", f"client:{client}", me, p.record(), feed=feed)
+    return bool(done)
+
+
+def revoke_feed(store: Store, p: Principal, client: str, feed: str) -> None:
+    me = _nomos_owner(store, p, "revoke_feed")
+    client, feed = _client(client), _feed(feed)
+    with store.conn.transaction():
+        gone = store.conn.execute(
+            "DELETE FROM feed_grant WHERE client = %s AND feed = %s", (client, feed)
+        ).rowcount
+        if not gone:
+            raise ValueError(f"{client} is not granted {feed}")
+        _record(store, "revoke_feed", f"client:{client}", me, p.record(), feed=feed)
+
+
+def record_feed_readers(store: Store, readers: dict[str, set[str]], by: str) -> list[str]:
+    """Record the grants named in NOMOS_FEED_READERS that the ledger does not
+    hold yet, as made by whoever runs Nomos, as `bootstrap` records the
+    first owner. Removing one from the setting revokes nothing: a Nomos
+    owner revokes it (`nomos revoke-feed`). Returns what was recorded."""
+    done = []
+    with store.conn.transaction():
+        for client in sorted(readers):
+            for feed in sorted(readers[client]):
+                _feed(feed)
+                added = store.conn.execute(
+                    "INSERT INTO feed_grant (client, feed, granted_at) VALUES (%s, %s, %s) "
+                    "ON CONFLICT DO NOTHING",
+                    (_client(client), feed, store.clock()),
+                ).rowcount
+                if added:
+                    _record(
+                        store,
+                        "grant_feed",
+                        f"client:{client}",
+                        None,
+                        {"kind": "operator", "by": by, "from": "NOMOS_FEED_READERS"},
+                        feed=feed,
+                    )
+                    done.append(f"{client}={feed}")
+    return done
+
+
+def feed_grants(store: Store) -> list[dict]:
+    rows = store.conn.execute(
+        "SELECT client, feed, granted_at FROM feed_grant ORDER BY client, feed"
+    )
+    return [{"client": c, "feed": f, "granted_at": at} for c, f, at in rows]
 
 
 # -- norms ------------------------------------------------------------------------------

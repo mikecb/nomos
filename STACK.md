@@ -6275,3 +6275,74 @@ reader turns only system events into signals unless told otherwise.
 
 **Tested** without OPA: a system confirmed, a member added with a MAC, one
 removed, the system retired; publishing again adds nothing.
+
+## 105. Paged changes, feed grants in the ledger, 2026-12-11
+
+**Paging (issue #101).** FEED-CONVENTION v0.3 fixes the line, the
+parameters and paging for the family. `changes` takes `limit` (default and
+most 10,000) and requires `after`; every response, snapshot or page of
+changes, ends with a trailer `{trailer, cursor, count, more}`. A page's
+cursor is its last line's, or `after` when there are none. Each cursor is
+one line, so a page never splits a change. `tests/feedcheck.py`, a copy of
+the conformance kit kept in Pallas, runs against every feed. The Pallas
+reader asks for `/feeds/v1/{feed}/snapshot` in the common line (Pallas
+schema 2) and still reads a schema-1 file.
+
+**Grants (issue #102).** Which service client may read which feed was
+`NOMOS_FEED_READERS`, an environment setting with no record of who granted
+what or when. It is now the `feed_grant` table, granted and revoked by a
+Nomos owner signed in themselves and recently (`grant-feed`, `revoke-feed`,
+both human-only), with each in `decision`. `serve` reads grants on every
+request, so a revocation takes effect at once. `NOMOS_FEED_READERS` is kept
+as a way to set grants up: at start, `serve` records any it lists that the
+table lacks, as granted by the operator (`via.kind = operator`), as
+`bootstrap` records the first owner. Removing one from the setting revokes
+nothing.
+
+**Static tokens.** `NOMOS_FEED_TOKENS` used to replace the service-identity
+check whenever it was set, and `NOMOS_PALLAS_TOKEN` and `NOMOS_HORAE_TOKEN`
+were sent whenever no client was configured. All three are now for
+development only and are ignored unless `NOMOS_ALLOW_STATIC_TOKENS=1`.
+
+**Tested** without OPA: a grant by a Nomos owner reads at once and a
+revocation stops it; a person who is not an owner, an agent and an unknown
+feed are refused; the setting's grants are recorded once.
+
+## 106. Pallas's third parties, 2026-12-11
+
+**Why (issue #103).** Pallas publishes its register of third parties and the
+systems decided to depend on each, and names Nomos as a reader; nothing read
+it, so a system's link to a supplier had no counterpart here.
+
+**What is read.** `collect pallas` reads `third-parties` beside its other
+three feeds, as a snapshot in the common line, into `observed/pallas` in a
+scope of its own read whole. Each third party is a ThirdParty item
+(`pallas:third-party:<ent_id>`: name, parent, jurisdictions, data kinds,
+services, contract reference and dates, ended) and each system that depends
+on it a SupplierLink item (`pallas:supplier-link:<sys>:<ent>`: system,
+supplier, service, ended). Nomos needs `reader:third-parties` granted to its
+client in Pallas. No norm reads them yet; a system with no SupplierLink has
+no supplier recorded, which Pallas treats as unknown (its DESIGN 4.7).
+
+**Tested** without OPA: two third parties, one ended, each with a system,
+and a record with an id that is not Pallas's skipped.
+
+## 107. One inventory change seen as one, 2026-12-11
+
+**Why (issue #104).** One real change could reach Aletheia three ways: as
+an `inventory-changes` event; as a Horae anomaly following it, after the
+`horae-nomos` connector pushed the change into Horae; and as that anomaly
+attached to a system by `collect horae`. Nothing tied them together.
+
+**What ties them.** The event's `key.event` was already permanent, and the
+connector already carried it as `nomos_event`. Horae now lists, on each
+anomaly, the `nomos_event` ids of the changes sent for the same entity in
+its look-back window (`nomos_events`, mikecb/horae#37). `collect horae`
+keeps them on the Anomaly item (`nomos_event`), and the site's own system
+as `site_system` (Horae no longer gives the site's default as an anomaly's
+`system`). Aletheia collapses an anomaly signal onto the inventory signal
+with the same id (mikecb/aletheia#79).
+
+**No loop.** An Anomaly is never a member of a system, whatever a rule says
+(`systems.NOT_ASSETS`), so it is never published as `asset.added` and sent
+back to Horae.

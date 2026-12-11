@@ -1,5 +1,6 @@
-"""The Pallas reader: the three feeds Pallas publishes for Nomos (Pallas's
-FEEDS.md, schema 1).
+"""The Pallas reader: the feeds Pallas publishes for Nomos (Pallas's
+FEEDS.md, read in the family's common line, schema 2, under /feeds/v1;
+schema 1 is still read from a file saved before Pallas served schema 2).
 
     expected-controls    which sub-controls each system is expected to meet,
                          and why
@@ -7,10 +8,10 @@ FEEDS.md, schema 1).
                          and whether they have
     criticality-tiers    what each of the three criticality tiers means
 
-Each is read as a snapshot: a header line, record lines and an end line that
-counts them. A snapshot without its end line, or with fewer records than it
-counts, is refused and nothing is read from it, because reading it would
-close everything it lost.
+Each is read as a snapshot: record lines and a trailer that counts them
+(schema 1: a header line, record lines and an end line). A snapshot without
+its trailer, or with fewer records than it counts, is refused and nothing is
+read from it, because reading it would close everything it lost.
 
 The adapter is a collector and Pallas is a source. Every feed lands in
 `observed/pallas`, in a scope of its own read whole, so what Pallas stops
@@ -21,7 +22,12 @@ saying has its facts closed:
 - an acknowledgement is one Acknowledgement item per person and document,
   owned by that person, who is a Person item keyed by the email Pallas gives
   (the identity rule on verified email links them to the directory's);
-- a tier is one CriticalityTier item.
+- a tier is one CriticalityTier item;
+- a third party in Pallas's register is one ThirdParty item, keyed by
+  Pallas's identifier, and each system decided to depend on it is one
+  SupplierLink item naming the system and the third party. A system with
+  no link is not "a system with no suppliers": Pallas has none recorded,
+  which is unknown (Pallas DESIGN 4.7).
 
 This module is the only code that knows Pallas's record format.
 """
@@ -37,13 +43,16 @@ from nomos.collect import NotSignedIn, http, lit
 from nomos.store import Assertion, RunStats, Store
 
 GRAPH = "observed/pallas"
-FEEDS = ("expected-controls", "acknowledgements", "criticality-tiers")
-SCHEMA = 1
+FEEDS = ("expected-controls", "acknowledgements", "criticality-tiers", "third-parties")
+SCHEMA = 2  # the common line (FEED-CONVENTION v0.3)
+OLD_SCHEMA = 1
 SCOPES = {f: f"pallas:{f}" for f in FEEDS}
 SCOPE = SCOPES["expected-controls"]
 CLASS, TYPE = "ExpectedControl", "pallas_expected_control"
 ACK, ACK_TYPE = "Acknowledgement", "pallas_acknowledgement"
 TIER, TIER_TYPE = "CriticalityTier", "pallas_criticality_tier"
+PARTY, PARTY_TYPE = "ThirdParty", "pallas_third_party"
+LINK, LINK_TYPE = "SupplierLink", "pallas_supplier_link"
 
 # Returns a feed's snapshot as its lines, header first and end line last.
 Fetch = Callable[[str], list[dict]]
@@ -61,6 +70,14 @@ def ack_key(email: str, document: str) -> str:
     return f"pallas:ack:{email}:{document}"
 
 
+def party_key(third_party: str) -> str:
+    return f"pallas:third-party:{third_party}"
+
+
+def link_key(system: str, third_party: str) -> str:
+    return f"pallas:supplier-link:{system}:{third_party}"
+
+
 def token_from_env() -> str | Callable[[], str] | None:
     """How Nomos signs in to Pallas: as a service, with a client-credentials
     token for NOMOS_PALLAS_CLIENT_ID (Pallas knows the reader as
@@ -68,7 +85,10 @@ def token_from_env() -> str | Callable[[], str] | None:
     from nomos import auth
 
     client = auth.ClientCredentials.from_env("NOMOS_PALLAS")
-    return client.token if client else os.environ.get("NOMOS_PALLAS_TOKEN")
+    if client:
+        return client.token
+    # A static token is for development only (auth.static_tokens_allowed).
+    return os.environ.get("NOMOS_PALLAS_TOKEN") if auth.static_tokens_allowed() else None
 
 
 def url_fetch(
@@ -83,7 +103,7 @@ def url_fetch(
     transport = transport or http.Transport()
 
     def fetch(feed: str) -> list[dict]:
-        url = f"{base.rstrip('/')}/feeds/{feed}/snapshot?schema={SCHEMA}"
+        url = f"{base.rstrip('/')}/feeds/v1/{feed}/snapshot"
         bearer = token() if callable(token) else token
         headers = {"Accept": "application/x-ndjson", "Authorization": f"Bearer {bearer}"}
         status, _, raw = transport.call(lambda: http.urlopen(url, headers))
@@ -130,14 +150,36 @@ class Reading:
 
 
 def _records(lines: list[dict], feed: str) -> tuple[list[dict], str | None]:
+    end = lines[-1] if lines else {}
+    if end.get("trailer"):
+        return _common(lines, feed)
+    return _old_records(lines, feed)
+
+
+def _common(lines: list[dict], feed: str) -> tuple[list[dict], str | None]:
+    """A snapshot in the common line: each line's record, and the trailer's
+    cursor. A retired record is not current, so it is not read."""
+    *body, end = lines
+    if end.get("feed") != feed or any(x.get("feed") != feed for x in body):
+        raise Unreadable(f"this is not a snapshot of {feed}")
+    if end.get("v") != SCHEMA or any(x.get("v") != SCHEMA for x in body):
+        raise Unreadable(f"Nomos reads schema {SCHEMA} snapshots of {feed}")
+    if end.get("count") != len(body) or end.get("more"):
+        raise Incomplete(f"the {feed} snapshot from Pallas is incomplete; nothing was read")
+    records = [x["record"] for x in body if x.get("op") == "upsert"]
+    return records, end.get("cursor")
+
+
+def _old_records(lines: list[dict], feed: str) -> tuple[list[dict], str | None]:
+    """A schema-1 snapshot, as files saved before Pallas served schema 2."""
     head = lines[0] if lines else {}
     end = lines[-1] if lines else {}
     if head.get("type") != "header" or end.get("type") != "end":
         raise Incomplete(f"the {feed} snapshot from Pallas is incomplete; nothing was read")
     if head.get("feed") != feed:
         raise Unreadable(f"this is a snapshot of {head.get('feed')!r}, not {feed}")
-    if head.get("schema") != SCHEMA or head.get("kind", "snapshot") != "snapshot":
-        raise Unreadable(f"Nomos reads schema {SCHEMA} snapshots of {feed}")
+    if head.get("schema") != OLD_SCHEMA or head.get("kind", "snapshot") != "snapshot":
+        raise Unreadable(f"Nomos reads schema {OLD_SCHEMA} snapshots of {feed} from a file")
     records = [x for x in lines[1:-1] if x.get("type") == "record"]
     if end.get("count") != len(records) or end.get("more"):
         raise Incomplete(f"the {feed} snapshot from Pallas is incomplete; nothing was read")
@@ -203,6 +245,41 @@ def read(fetch: Fetch, feed: str = "expected-controls") -> Reading:
             say(k, ACK, ACK_TYPE, "owned_by", p, is_item=True)
             for pred in ("document_id", "required_version", "required_since", "met", "met_since"):
                 say(k, ACK, ACK_TYPE, pred.removesuffix("_id"), r.get(pred))
+
+        elif feed == "third-parties":
+            party = r.get("third_party")
+            if not (isinstance(party, str) and party.startswith("ent_")):
+                out.skipped.append(json.dumps(party)[:200])
+                continue
+            k = party_key(party)
+            contract = r.get("contract") or {}
+            for pred, value in [
+                ("third_party", party),
+                ("name", r.get("name")),
+                ("parent", r.get("parent")),
+                ("contract", contract.get("reference")),
+                ("contract_start", contract.get("start")),
+                ("contract_end", contract.get("end")),
+                ("ended", bool(r.get("ended"))),
+            ]:
+                say(k, PARTY, PARTY_TYPE, pred, value)
+            for pred, field_ in (
+                ("jurisdiction", "jurisdictions"),
+                ("data_kind", "data_kinds"),
+                ("service", "services"),
+            ):
+                for value in r.get(field_) or []:
+                    say(k, PARTY, PARTY_TYPE, pred, value)
+            for link in r.get("systems") or []:
+                system = (link or {}).get("system_id")
+                if not (isinstance(system, str) and system.startswith("sys_")):
+                    out.skipped.append(json.dumps([party, system])[:200])
+                    continue
+                lk = link_key(system, party)
+                say(lk, LINK, LINK_TYPE, "system", system)
+                say(lk, LINK, LINK_TYPE, "supplier", k, is_item=True)
+                say(lk, LINK, LINK_TYPE, "service", link.get("service"))
+                say(lk, LINK, LINK_TYPE, "ended", bool(r.get("ended")))
 
         else:  # criticality-tiers
             tier = r.get("tier")

@@ -423,15 +423,33 @@ def _line(row) -> dict:
 _COLS = "cursor, feed, v, op, key, record, recorded_at, effective_at"
 
 
-def changes(store: Store, feed: str, after: str = "0") -> list[dict]:
-    """Every line of a feed after a cursor, in order. The cursor may have
-    come from any of Nomos's feeds."""
+LIMIT = 10_000  # the most lines in one page of changes (FEED-CONVENTION v0.3)
+
+
+def changes(store: Store, feed: str, after: str = "0", limit: int | None = None) -> list[dict]:
+    """The lines of a feed after a cursor, in order: all of them, or the
+    first `limit`. The cursor may have come from any of Nomos's feeds."""
     _known(feed)
-    rows = store.conn.execute(
-        f"SELECT {_COLS} FROM feed_log WHERE feed = %s AND cursor > %s ORDER BY cursor",
-        (feed, _cursor(after)),
-    )
-    return [_line(r) for r in rows]
+    sql = f"SELECT {_COLS} FROM feed_log WHERE feed = %s AND cursor > %s ORDER BY cursor"
+    args: list = [feed, _cursor(after)]
+    if limit is not None:
+        sql += " LIMIT %s"
+        args.append(limit)
+    return [_line(r) for r in store.conn.execute(sql, args)]
+
+
+def page(store: Store, feed: str, after: str, limit: int = LIMIT) -> list[dict]:
+    """One page of changes after a cursor, ending with a trailer that names
+    the last cursor covered and says whether there is more (FEEDS 2.3).
+    Every cursor is one line, so a page never splits a change."""
+    if not 1 <= limit <= LIMIT:
+        raise ValueError("limit out of range")
+    lines = changes(store, feed, after, limit + 1)
+    more = len(lines) > limit
+    lines = lines[:limit]
+    cursor = lines[-1]["cursor"] if lines else str(_cursor(after))
+    trailer = {"feed": feed, "v": V, "trailer": True, "cursor": cursor, "count": len(lines)}
+    return [*lines, trailer | {"more": more}]
 
 
 def snapshot(store: Store, feed: str, as_of: datetime | None = None) -> list[dict]:
@@ -456,7 +474,8 @@ def snapshot(store: Store, feed: str, as_of: datetime | None = None) -> list[dic
         # Events do not change; the snapshot is the last ninety days of them.
         end = as_of or store.clock()
         lines = [x for x in lines if x["recorded_at"] >= _t(end - EVENT_WINDOW)]
-    return [*lines, {"feed": feed, "v": V, "trailer": True, "cursor": str(at), "count": len(lines)}]
+    trailer = {"feed": feed, "v": V, "trailer": True, "cursor": str(at), "count": len(lines)}
+    return [*lines, trailer | {"more": False}]
 
 
 def _known(feed: str) -> None:
@@ -517,12 +536,15 @@ def app(store: Store, readers):
         if feed not in granted:
             return respond(start, "403 Forbidden")
         query = parse_qs(environ.get("QUERY_STRING", ""))
-        allowed = {"as_of"} if what == "snapshot" else {"after"}
+        allowed = {"as_of"} if what == "snapshot" else {"after", "limit"}
         if set(query) - allowed:
             return respond(start, "400 Bad Request", b"unknown parameter\n")
+        if what == "changes" and "after" not in query:
+            return respond(start, "400 Bad Request", b"after: a cursor, or 0 for everything\n")
         try:
             if what == "changes":
-                lines = changes(store, feed, query.get("after", ["0"])[0])
+                limit = int(query.get("limit", [str(LIMIT)])[0])
+                lines = page(store, feed, query["after"][0], limit)
             else:
                 lines = snapshot(store, feed, _as_of(store, query.get("as_of", [None])[0]))
         except ValueError:

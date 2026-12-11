@@ -115,3 +115,29 @@ def test_the_cli_reads_a_saved_snapshot(store, tmp_path, monkeypatch, capsys):
     assert cli.main(["collect", "horae", "home", "--file", str(path)]) == 0
     assert "1 open anomalies of 1 records" in capsys.readouterr().out
     assert cli.main(["collect", "horae", "home"]) == 2
+
+
+def test_an_anomaly_keeps_the_nomos_changes_it_may_follow(store):
+    """nomos#104: Horae names the inventory changes an anomaly may follow,
+    and they are kept on the anomaly, so one event is seen as one."""
+    lines = snapshot(
+        anomaly(3, nomos_events=["evt_0007", "not-an-event"], site_system="sys_01JE6Z3HOME")
+    )
+    horae.collect(store, lambda: lines, "home")
+    (item,) = store.select_items(horae.GRAPH, horae.CLASS)
+    found = store.attributes([item[0]], ["nomos_event", "site_system"])[item[0]]
+    assert [json.loads(v[0]) for v in found["nomos_event"]] == ["evt_0007"]
+    assert [json.loads(v[0]) for v in found["site_system"]] == ["sys_01JE6Z3HOME"]
+
+
+def test_an_anomaly_is_never_a_member_of_a_system(store):
+    """nomos#104: an Anomaly read from Horae is never a system's member, so
+    it is never published as asset.added and sent back to Horae."""
+    from nomos import reconcile, systems
+
+    horae.collect(store, lambda: snapshot(anomaly(3)), "home")
+    reconcile.reconcile(store)
+    (item,) = store.select_items(reconcile.VIEW, horae.CLASS)
+    assert systems._assets(store, {item[0]}) == set()
+    host = store.select_items(reconcile.VIEW, horae.HOST)
+    assert systems._assets(store, {h[0] for h in host}) == {h[0] for h in host}

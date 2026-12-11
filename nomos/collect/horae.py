@@ -67,7 +67,10 @@ def token_from_env() -> str | Callable[[], str] | None:
     from nomos import auth
 
     client = auth.ClientCredentials.from_env("NOMOS_HORAE")
-    return client.token if client else os.environ.get("NOMOS_HORAE_TOKEN")
+    if client:
+        return client.token
+    # A static token is for development only (auth.static_tokens_allowed).
+    return os.environ.get("NOMOS_HORAE_TOKEN") if auth.static_tokens_allowed() else None
 
 
 def url_fetch(
@@ -122,6 +125,10 @@ class Reading:
     skipped: list[str] = field(default_factory=list)
 
 
+def _system(value) -> str | None:
+    return value if isinstance(value, str) and _SYSTEM.match(value) else None
+
+
 def read(fetch: Fetch, name: str) -> Reading:
     """Read the anomalies snapshot of one Horae instance into assertions."""
     lines = fetch()
@@ -159,7 +166,7 @@ def read(fetch: Fetch, name: str) -> Reading:
         mac = (r.get("mac") or "").strip().lower() if isinstance(r.get("mac"), str) else ""
         for pred, value in [
             ("site", r.get("site")),
-            ("system", system if isinstance(system, str) and _SYSTEM.match(system) else None),
+            ("system", _system(system)),
             ("entity", r.get("entity")),
             ("entity_kind", r.get("entity_kind")),
             ("name", r.get("entity_name") or r.get("entity") or r.get("series")),
@@ -172,8 +179,14 @@ def read(fetch: Fetch, name: str) -> Reading:
             ("started", r.get("start_time")),
             ("model", r.get("model")),
             ("mac_address", mac if _MAC.match(mac) else None),
+            ("site_system", _system(r.get("site_system"))),
         ]:
             say(k, CLASS, TYPE, pred, value)
+        # The Nomos inventory changes Horae says this may follow (nomos#104):
+        # a reader of both sees one event, not two.
+        for event in r.get("nomos_events") or []:
+            if isinstance(event, str) and event.startswith("evt_"):
+                say(k, CLASS, TYPE, "nomos_event", event)
         if _MAC.match(mac):
             h = host_key(name, mac)
             say(h, HOST, HOST_TYPE, "mac_address", mac)
