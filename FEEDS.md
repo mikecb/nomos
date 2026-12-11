@@ -488,7 +488,7 @@ whose trailer is missing or counts other than what it holds, and keeps each
 open anomaly as an Anomaly item in `observed/horae` (STACK 103). Closed
 anomalies are read as nothing, so their facts close.
 
-Nomos reads three feeds from Pallas, which Pallas specifies in its own
+Nomos reads four feeds from Pallas, which Pallas specifies in its own
 [FEEDS.md](https://github.com/mikecb/pallas/blob/main/FEEDS.md) (draft v0.4,
 the common line, schema 2, under `/feeds/v1`). That file is what the reader is written against; this section
 says only what Nomos does with each. STACK 28 has the detail.
@@ -508,6 +508,7 @@ change logs are not read yet.
 | `expected-controls` | one ExpectedControl item per system and sub-control | bindings and control results (4); the severity rule (5) |
 | `acknowledgements` | one Acknowledgement item per person and document, owned by that person | the norm `people.acknowledged`, and through it any sub-control bound to it |
 | `criticality-tiers` | one CriticalityTier item per tier | the wording shown to an owner choosing a tier, and the `tier_version` the catalog publishes |
+| `third-parties` | one ThirdParty item per third party in the register (ended ones included, marked `ended`), and one SupplierLink item per system decided to depend on it | the third-party inventory keyed to Pallas's register (DESIGN idea 14); a system with no SupplierLink has no supplier *recorded*, which is unknown, not none |
 
 **Expected controls.** Of each record Nomos keeps the system, the
 sub-control's identifier, statement, type, owner and relevant kinds, the

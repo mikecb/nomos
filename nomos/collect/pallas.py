@@ -22,7 +22,12 @@ saying has its facts closed:
 - an acknowledgement is one Acknowledgement item per person and document,
   owned by that person, who is a Person item keyed by the email Pallas gives
   (the identity rule on verified email links them to the directory's);
-- a tier is one CriticalityTier item.
+- a tier is one CriticalityTier item;
+- a third party in Pallas's register is one ThirdParty item, keyed by
+  Pallas's identifier, and each system decided to depend on it is one
+  SupplierLink item naming the system and the third party. A system with
+  no link is not "a system with no suppliers": Pallas has none recorded,
+  which is unknown (Pallas DESIGN 4.7).
 
 This module is the only code that knows Pallas's record format.
 """
@@ -38,7 +43,7 @@ from nomos.collect import NotSignedIn, http, lit
 from nomos.store import Assertion, RunStats, Store
 
 GRAPH = "observed/pallas"
-FEEDS = ("expected-controls", "acknowledgements", "criticality-tiers")
+FEEDS = ("expected-controls", "acknowledgements", "criticality-tiers", "third-parties")
 SCHEMA = 2  # the common line (FEED-CONVENTION v0.3)
 OLD_SCHEMA = 1
 SCOPES = {f: f"pallas:{f}" for f in FEEDS}
@@ -46,6 +51,8 @@ SCOPE = SCOPES["expected-controls"]
 CLASS, TYPE = "ExpectedControl", "pallas_expected_control"
 ACK, ACK_TYPE = "Acknowledgement", "pallas_acknowledgement"
 TIER, TIER_TYPE = "CriticalityTier", "pallas_criticality_tier"
+PARTY, PARTY_TYPE = "ThirdParty", "pallas_third_party"
+LINK, LINK_TYPE = "SupplierLink", "pallas_supplier_link"
 
 # Returns a feed's snapshot as its lines, header first and end line last.
 Fetch = Callable[[str], list[dict]]
@@ -61,6 +68,14 @@ def person_key(email: str) -> str:
 
 def ack_key(email: str, document: str) -> str:
     return f"pallas:ack:{email}:{document}"
+
+
+def party_key(third_party: str) -> str:
+    return f"pallas:third-party:{third_party}"
+
+
+def link_key(system: str, third_party: str) -> str:
+    return f"pallas:supplier-link:{system}:{third_party}"
 
 
 def token_from_env() -> str | Callable[[], str] | None:
@@ -230,6 +245,41 @@ def read(fetch: Fetch, feed: str = "expected-controls") -> Reading:
             say(k, ACK, ACK_TYPE, "owned_by", p, is_item=True)
             for pred in ("document_id", "required_version", "required_since", "met", "met_since"):
                 say(k, ACK, ACK_TYPE, pred.removesuffix("_id"), r.get(pred))
+
+        elif feed == "third-parties":
+            party = r.get("third_party")
+            if not (isinstance(party, str) and party.startswith("ent_")):
+                out.skipped.append(json.dumps(party)[:200])
+                continue
+            k = party_key(party)
+            contract = r.get("contract") or {}
+            for pred, value in [
+                ("third_party", party),
+                ("name", r.get("name")),
+                ("parent", r.get("parent")),
+                ("contract", contract.get("reference")),
+                ("contract_start", contract.get("start")),
+                ("contract_end", contract.get("end")),
+                ("ended", bool(r.get("ended"))),
+            ]:
+                say(k, PARTY, PARTY_TYPE, pred, value)
+            for pred, field_ in (
+                ("jurisdiction", "jurisdictions"),
+                ("data_kind", "data_kinds"),
+                ("service", "services"),
+            ):
+                for value in r.get(field_) or []:
+                    say(k, PARTY, PARTY_TYPE, pred, value)
+            for link in r.get("systems") or []:
+                system = (link or {}).get("system_id")
+                if not (isinstance(system, str) and system.startswith("sys_")):
+                    out.skipped.append(json.dumps([party, system])[:200])
+                    continue
+                lk = link_key(system, party)
+                say(lk, LINK, LINK_TYPE, "system", system)
+                say(lk, LINK, LINK_TYPE, "supplier", k, is_item=True)
+                say(lk, LINK, LINK_TYPE, "service", link.get("service"))
+                say(lk, LINK, LINK_TYPE, "ended", bool(r.get("ended")))
 
         else:  # criticality-tiers
             tier = r.get("tier")

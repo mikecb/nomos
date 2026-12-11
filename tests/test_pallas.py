@@ -332,3 +332,59 @@ def test_pallas_is_asked_for_the_common_line():
     finally:
         nhttp.urlopen = original
     assert asked == ["https://pallas.example.org/feeds/v1/expected-controls/snapshot"]
+
+
+def test_the_register_of_third_parties_is_read(store, tmp_path):
+    """Issue #103: each third party is a ThirdParty item keyed to Pallas's
+    register, and each system decided to depend on it a SupplierLink."""
+
+    def record(party, name, systems, ended=False, **facts):
+        return {
+            "third_party": party,
+            "name": name,
+            "parent": None,
+            "jurisdictions": facts.get("jurisdictions"),
+            "data_kinds": facts.get("data_kinds"),
+            "services": facts.get("services"),
+            "contract": {"reference": facts.get("contract"), "start": None, "end": None},
+            "other_facts": {},
+            "systems": systems,
+            "ended": ended,
+        }
+
+    acme = record(
+        "ent_acme",
+        "Acme Payments Ltd",
+        [{"system_id": "sys_pay", "service": "card processing"}],
+        jurisdictions=["GB"],
+        data_kinds=["cardholder", "personal"],
+        contract="MSA-1",
+    )
+    gone = record(
+        "ent_old", "Old Co", [{"system_id": "sys_wiki", "service": "hosting"}], ended=True
+    )
+    lines = [
+        {"feed": "third-parties", "v": 2, "cursor": str(n), "op": "upsert",
+         "recorded_at": "2026-12-01T09:00:00Z", "effective_at": "2026-12-01T09:00:00Z",
+         "key": {"third_party": r["third_party"]}, "record": r}
+        for n, r in enumerate([acme, gone, record("bad", "x", [])], 1)
+    ]  # fmt: skip
+    trailer = {"feed": "third-parties", "v": 2, "trailer": True, "cursor": "3", "count": 3}
+    path = tmp_path / "tp.ndjson"
+    path.write_text("".join(json.dumps(x) + "\n" for x in [*lines, trailer | {"more": False}]))
+    _, reading = pallas.collect(store, pallas.file_fetch(str(path)), "third-parties")
+    assert reading.records == 2 and reading.skipped == ['"bad"']
+    parties = store.select_items(pallas.GRAPH, pallas.PARTY)
+    links = store.select_items(pallas.GRAPH, pallas.LINK)
+    assert len(parties) == 2 and len(links) == 2
+    facts = store.attributes(
+        [i[0] for i in parties], ["name", "jurisdiction", "ended", "data_kind"]
+    )
+    by_name = {json.loads(f["name"][0][0]): f for f in facts.values()}
+    assert {json.loads(v[0]) for v in by_name["Acme Payments Ltd"]["data_kind"]} == {
+        "cardholder",
+        "personal",
+    }
+    assert json.loads(by_name["Old Co"]["ended"][0][0]) is True
+    link = store.attributes([i[0] for i in links], ["system", "service"])
+    assert sorted(json.loads(f["system"][0][0]) for f in link.values()) == ["sys_pay", "sys_wiki"]

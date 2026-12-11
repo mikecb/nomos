@@ -6307,3 +6307,22 @@ development only and are ignored unless `NOMOS_ALLOW_STATIC_TOKENS=1`.
 **Tested** without OPA: a grant by a Nomos owner reads at once and a
 revocation stops it; a person who is not an owner, an agent and an unknown
 feed are refused; the setting's grants are recorded once.
+
+## 106. Pallas's third parties, 2026-12-11
+
+**Why (issue #103).** Pallas publishes its register of third parties and the
+systems decided to depend on each, and names Nomos as a reader; nothing read
+it, so a system's link to a supplier had no counterpart here.
+
+**What is read.** `collect pallas` reads `third-parties` beside its other
+three feeds, as a snapshot in the common line, into `observed/pallas` in a
+scope of its own read whole. Each third party is a ThirdParty item
+(`pallas:third-party:<ent_id>`: name, parent, jurisdictions, data kinds,
+services, contract reference and dates, ended) and each system that depends
+on it a SupplierLink item (`pallas:supplier-link:<sys>:<ent>`: system,
+supplier, service, ended). Nomos needs `reader:third-parties` granted to its
+client in Pallas. No norm reads them yet; a system with no SupplierLink has
+no supplier recorded, which Pallas treats as unknown (its DESIGN 4.7).
+
+**Tested** without OPA: two third parties, one ended, each with a system,
+and a record with an id that is not Pallas's skipped.

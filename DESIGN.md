@@ -1486,6 +1486,9 @@ Not decided; recorded so they are not lost.
 
 14. **Third-party inventory.** Hold third parties in the inventory, keyed to
     Pallas's register, as the input to ariadne's third-party risk intake.
+    The register itself is now read (`collect pallas third-parties`: a
+    ThirdParty item per supplier and a SupplierLink per system that depends
+    on it; STACK 106); nothing yet acts on it.
 15. **Cryptographic inventory from ariadne.** Read what ariadne's collector
     gathers and fold it into each system's inventory and posture.
 16. **Grading web properties.** Use robertparker to grade web properties,
