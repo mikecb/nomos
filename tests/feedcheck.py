@@ -126,10 +126,10 @@ def check_response(
         # lines it is `after`, unless the publisher skipped ahead.
         if not body and trailer.get("more"):
             problems.append("changes: more is true on an empty page")
-        if limit is not None and len(body) > limit:
-            # Allowed only to finish the lines of one cursor.
-            if len({x.get("cursor") for x in body[limit - 1 :]}) > 1:
-                problems.append(f"changes: {len(body)} lines for a limit of {limit}")
+        # Past the limit only to finish the lines of one cursor.
+        over = limit is not None and len(body) > limit
+        if over and len({x.get("cursor") for x in body[limit - 1 :]}) > 1:
+            problems.append(f"changes: {len(body)} lines for a limit of {limit}")
     return problems
 
 
