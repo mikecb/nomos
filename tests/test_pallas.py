@@ -241,6 +241,9 @@ def test_pallas_is_read_with_a_client_token_or_else_the_static_one(monkeypatch):
 
     monkeypatch.setenv("NOMOS_PALLAS_TOKEN", "static")
     monkeypatch.delenv("NOMOS_PALLAS_CLIENT_ID", raising=False)
+    monkeypatch.delenv("NOMOS_ALLOW_STATIC_TOKENS", raising=False)
+    assert pallas.token_from_env() is None  # a static token is for development only
+    monkeypatch.setenv("NOMOS_ALLOW_STATIC_TOKENS", "1")
     assert pallas.token_from_env() == "static"
     monkeypatch.setenv("NOMOS_PALLAS_CLIENT_ID", "reader")
     monkeypatch.setenv("NOMOS_PALLAS_CLIENT_SECRET", "s3cret")

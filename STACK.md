@@ -6275,3 +6275,35 @@ reader turns only system events into signals unless told otherwise.
 
 **Tested** without OPA: a system confirmed, a member added with a MAC, one
 removed, the system retired; publishing again adds nothing.
+
+## 105. Paged changes, feed grants in the ledger, 2026-12-11
+
+**Paging (issue #101).** FEED-CONVENTION v0.3 fixes the line, the
+parameters and paging for the family. `changes` takes `limit` (default and
+most 10,000) and requires `after`; every response, snapshot or page of
+changes, ends with a trailer `{trailer, cursor, count, more}`. A page's
+cursor is its last line's, or `after` when there are none. Each cursor is
+one line, so a page never splits a change. `tests/feedcheck.py`, a copy of
+the conformance kit kept in Pallas, runs against every feed. The Pallas
+reader asks for `/feeds/v1/{feed}/snapshot` in the common line (Pallas
+schema 2) and still reads a schema-1 file.
+
+**Grants (issue #102).** Which service client may read which feed was
+`NOMOS_FEED_READERS`, an environment setting with no record of who granted
+what or when. It is now the `feed_grant` table, granted and revoked by a
+Nomos owner signed in themselves and recently (`grant-feed`, `revoke-feed`,
+both human-only), with each in `decision`. `serve` reads grants on every
+request, so a revocation takes effect at once. `NOMOS_FEED_READERS` is kept
+as a way to set grants up: at start, `serve` records any it lists that the
+table lacks, as granted by the operator (`via.kind = operator`), as
+`bootstrap` records the first owner. Removing one from the setting revokes
+nothing.
+
+**Static tokens.** `NOMOS_FEED_TOKENS` used to replace the service-identity
+check whenever it was set, and `NOMOS_PALLAS_TOKEN` and `NOMOS_HORAE_TOKEN`
+were sent whenever no client was configured. All three are now for
+development only and are ignored unless `NOMOS_ALLOW_STATIC_TOKENS=1`.
+
+**Tested** without OPA: a grant by a Nomos owner reads at once and a
+revocation stops it; a person who is not an owner, an agent and an unknown
+feed are refused; the setting's grants are recorded once.

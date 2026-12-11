@@ -126,3 +126,72 @@ def test_the_ledger_cannot_be_changed(store, people):
         with pytest.raises(Exception, match="append"), store.conn.transaction():
             store.conn.execute(sql)
     assert rules.adopted(store)
+
+
+@pytest.fixture
+def owners(store, issuer):  # noqa: F811
+    """dee runs Nomos and bob does not, with no norms (so no OPA) needed."""
+    from nomos import reconcile
+    from tests.test_systems import estate, thing
+
+    store.collect(
+        G,
+        ["s1"],
+        estate(
+            thing("dee", "Person", verified_email="dee@example.org"),
+            thing("bob", "Person", verified_email="bob@example.org"),
+        ),
+    )
+    reconcile.reconcile(store)
+    decide.bootstrap(store, store.item_id(G, "dee"), by="operator")
+    return lambda name, **kw: principal(store, issuer, email=f"{name}@example.org", **kw)
+
+
+def test_feed_grants_are_made_by_a_nomos_owner_and_recorded(store, owners, issuer):  # noqa: F811
+    """Issue #102: which service may read which feed is a grant in the
+    ledger, not only a setting, and takes effect at once."""
+    from nomos import api
+
+    people = owners
+
+    with pytest.raises(auth.Forbidden, match="only a Nomos owner"):
+        decide.grant_feed(store, people("bob"), "pallas", "catalog")
+    with pytest.raises(auth.Forbidden, match="not an agent"):
+        decide.grant_feed(store, people("dee", actor="agent:drafter"), "pallas", "catalog")
+    with pytest.raises(ValueError, match="no feed"):
+        decide.grant_feed(store, people("dee"), "pallas", "everything")
+    grants = decide.FeedGrants(store)
+    readers = auth.feed_readers(store, issuer.verifier(AUD), grants)
+    app = api.app(store, issuer.verifier(AUD), readers)
+    from tests.test_auth import call
+
+    token = issuer.token(AUD, client="pallas")
+    assert call(app, "GET", "/feeds/v1/catalog/snapshot", token)[0] == 403
+    assert decide.grant_feed(store, people("dee"), "pallas", "catalog") is True
+    assert decide.grant_feed(store, people("dee"), "pallas", "catalog") is False  # held already
+    assert call(app, "GET", "/feeds/v1/catalog/snapshot", token)[0] == 200
+    assert dict(grants) == {"pallas": {"catalog"}}
+    (last,) = decide.ledger(store, 1)
+    assert (last["action"], last["subject"], last["detail"]) == (
+        "grant_feed",
+        "client:pallas",
+        {"feed": "catalog"},
+    )
+    decide.revoke_feed(store, people("dee"), "pallas", "catalog")
+    assert call(app, "GET", "/feeds/v1/catalog/snapshot", token)[0] == 403
+    assert decide.ledger(store, 1)[0]["action"] == "revoke_feed"
+    with pytest.raises(ValueError, match="not granted"):
+        decide.revoke_feed(store, people("dee"), "pallas", "catalog")
+
+
+def test_grants_in_the_setting_are_recorded_once_by_the_operator(store):
+    readers = {"aletheia": {"findings", "control-results"}}
+    assert decide.record_feed_readers(store, readers, "ops") == [
+        "aletheia=control-results",
+        "aletheia=findings",
+    ]
+    assert decide.record_feed_readers(store, readers, "ops") == []
+    first = decide.ledger(store)[-1]
+    assert first["action"] == "grant_feed" and first["via"]["kind"] == "operator"
+    assert first["via"]["from"] == "NOMOS_FEED_READERS"
+    assert decide.FeedGrants(store)["aletheia"] == {"findings", "control-results"}

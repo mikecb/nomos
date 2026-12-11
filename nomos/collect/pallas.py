@@ -70,7 +70,10 @@ def token_from_env() -> str | Callable[[], str] | None:
     from nomos import auth
 
     client = auth.ClientCredentials.from_env("NOMOS_PALLAS")
-    return client.token if client else os.environ.get("NOMOS_PALLAS_TOKEN")
+    if client:
+        return client.token
+    # A static token is for development only (auth.static_tokens_allowed).
+    return os.environ.get("NOMOS_PALLAS_TOKEN") if auth.static_tokens_allowed() else None
 
 
 def url_fetch(
