@@ -6401,3 +6401,32 @@ Pallas marks it stale by when it last read it (its STACK 5.4b).
 stale, all stale after 27 hours and fresh again under a longer allowance or
 after an empty read; feeds hidden from someone who may not see the source;
 bindings' `expectations` before, after and long after a read.
+
+## 110. Readings, 2026-12-12
+
+**Why (Aletheia DESIGN 10.9).** Aletheia's conditions, such as a backlog
+nobody is clearing or a change in flight, need indicators, and Nomos already
+holds the numbers. Horae publishes such numbers as a `readings` feed; Nomos
+now does too, in the same line, so Aletheia's one reader serves both.
+
+**What is published** (FEEDS 6a): six counts, each for the estate, for every
+criticality tier with an active system, and for every active system, under
+`nomos:<where>:<measure>`. They are worked out in `publish`, from the same
+catalog, findings and control results the other feeds publish in that run,
+and from the `inventory-changes` lines of the last seven days. Each record
+carries `counts`, the records it counts by the fields of their own feed, so
+Aletheia can keep a finding an indicator counts from also being weighed as
+a signal.
+
+**Change only.** A line is written when a value or `counts` changes, never
+for time alone, so a quiet estate adds nothing. A retired system's readings,
+and a tier's once no active system has it, are retired.
+
+**Not published.** The share of results that deviate, since Aletheia already
+counts each as a test of the controls that meet it.
+
+**Tested**: the estate's, the tier's and the system's counts against the
+findings feed, what a reading counts, a quiet publish adding nothing, the
+backlog and change counts a month on, retirement with the system; the
+coverage share from given results; and the conformance kit on the new feed.
+

@@ -148,7 +148,7 @@ Building has started. What exists:
   for each system and sub-control. `nomos/severity.py`: a finding's
   severity raised for outside obligations and tier 1 systems.
 - `nomos/feeds.py`: the feeds of FEEDS.md (`catalog`, `control-results`,
-  `findings`, system events), as an append-only log read by snapshot and by
+  `findings`, inventory changes, `readings`), as an append-only log read by snapshot and by
   cursor. `nomos/exports.py`: control results as OSCAL assessment results,
   and findings as OCSF Compliance Finding events.
 

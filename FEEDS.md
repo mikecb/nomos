@@ -17,8 +17,8 @@ No reader exists yet. The format is version 1 in draft: it can change
 freely until the first reader is written.
 
 Built, in `nomos/feeds.py` ([STACK.md](STACK.md) sections 18 and 26):
-`catalog`, `control-results`, `findings`, and the system and asset events
-of `inventory-changes`. Not built: its dependency, tenant, exposure and
+`catalog`, `control-results`, `findings`, the system and asset events
+of `inventory-changes`, and `readings`. Not built: its dependency, tenant, exposure and
 coverage events.
 `control-results` is computed from Pallas's expected controls as section 8
 assumes them, since Pallas has not yet specified that feed. Readers are service identities from the identity provider, granted
@@ -33,6 +33,7 @@ section below, STACK 18 says so.
 | `control-results` | system and sub-control | Pallas, Aletheia |
 | `findings` | finding | Aletheia |
 | `inventory-changes` | event | Aletheia, Horae (through its Nomos connector) |
+| `readings` | indicator: one count, for the estate, a tier or a system | Aletheia |
 
 Nomos calls nobody. A reader pulls, on its own schedule.
 
@@ -463,6 +464,54 @@ published: they were there already, and a reader looking for what is new
 skips them. A retired system's members are not published as removed one by
 one; `system.retired` says it. An item whose own facts change while it stays
 in the system raises no event; its findings say what matters about it.
+
+## 6a. `readings`
+
+Counts about the estate that a risk register can read as key risk
+indicators (Aletheia DESIGN 10.9). One record per indicator, in the same
+line Horae's `readings` has, so one reader serves both. Nomos counts and
+says what it counted; it says nothing about bands, conditions or risk.
+
+```json
+{"feed": "readings", "v": 1, "cursor": "3304602", "op": "upsert",
+ "recorded_at": "2026-12-12T10:05:00Z", "effective_at": "2026-12-12T10:05:00Z",
+ "key": {"indicator": "nomos:sys_01JE6Z3K8Q:findings.open_high"},
+ "record": {
+   "indicator": "nomos:sys_01JE6Z3K8Q:findings.open_high",
+   "name": "Open high or critical findings, Payments platform",
+   "value": 3, "unit": "count", "at": "2026-12-12T10:05:00Z", "ref": null,
+   "where": "sys_01JE6Z3K8Q",
+   "counts": {"feed": "findings", "state": ["open", "acknowledged", "remediating"],
+              "severity": ["high", "critical"], "older_than_days": null,
+              "system": "sys_01JE6Z3K8Q", "tier": null}
+ }}
+```
+
+The identifier is `nomos:<where>:<measure>`. `<where>` is `all` for the
+whole estate, a criticality tier (`tier_1`) for the active systems the
+catalog gives that tier, or a system identifier. Every measure is published
+for each.
+
+| Measure | Value |
+|---|---|
+| `findings.open` | Findings `open`, `acknowledged` or `remediating`, as section 5 publishes them |
+| `findings.open_high` | Of those, effective severity `high` or `critical` |
+| `findings.open_high_over_30d` | Of those, opened more than 30 days ago |
+| `findings.waived` | Findings `waived` |
+| `coverage.unknown_share` | The share of expected (system, sub-control) results that are `unknown`, `partial` or `unbound` (section 4); null where nothing is expected |
+| `inventory.changes_7d` | `inventory-changes` events in the last seven days, leaving out `initial` asset events |
+
+`counts` says which records a value counts, by the fields of their own
+feed: a reader that also reads those records sees which of them a reading
+already covers, and can weigh them once. A finding without a system counts
+only for `all`. The share of results that deviate is not published: each
+is already a result a reader counts as a test (section 4).
+
+A line is written when a value, or what it counts, changes; not when only
+the time does. A reading holds until the feed says otherwise, so a reader
+takes its age from when it last read the feed, not from `at`. When a
+system retires, or no active system has a tier any more, the readings for
+it are retired.
 
 ## 7. OSCAL
 

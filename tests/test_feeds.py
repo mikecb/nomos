@@ -319,3 +319,87 @@ def test_the_feeds_keep_the_convention(store):
             replays_from_zero=feed != "inventory-changes",
         )
         assert problems == [], feed
+
+
+def readings_now(store):
+    return {
+        x["key"]["indicator"]: x for x in feeds.snapshot(store, "readings") if not x.get("trailer")
+    }
+
+
+def test_readings_count_the_estate_by_tier_and_by_system(store, opa):  # noqa: F811
+    from datetime import timedelta
+
+    id_ = story(store, opa)
+    key = systems.identifier(store, id_)
+    got = readings_now(store)
+    places = {i.split(":")[1] for i in got}
+    assert places == {"all", "tier_1", key}
+    assert all(i.startswith("nomos:") for i in got)
+
+    # The estate's count is the findings feed's own count of live findings.
+    live = [
+        x["record"]
+        for x in latest(feeds.snapshot(store, "findings")).values()
+        if x["record"]["state"] in feeds.LIVE
+    ]
+    assert live, "the story leaves findings open"
+    open_all = got["nomos:all:findings.open"]["record"]
+    assert open_all["value"] == len(live) and open_all["unit"] == "count"
+    on_system = sum(1 for r in live if r["system"] == key)
+    assert got[f"nomos:{key}:findings.open"]["record"]["value"] == on_system
+    assert got["nomos:tier_1:findings.open"]["record"]["value"] == on_system
+
+    # Each reading says what it counts, and nothing about risk.
+    counts = got[f"nomos:{key}:findings.open_high"]["record"]["counts"]
+    assert counts == {
+        "feed": "findings",
+        "state": ["open", "acknowledged", "remediating"],
+        "severity": ["high", "critical"],
+        "older_than_days": None,
+        "system": key,
+        "tier": None,
+    }
+    assert got["nomos:tier_1:inventory.changes_7d"]["record"]["counts"]["tier"] == "tier_1"
+    # No control is expected of the system, so what Nomos cannot see is not known.
+    assert got["nomos:all:coverage.unknown_share"]["record"]["value"] is None
+    # The system's confirmation and later changes are changes; its first members are not.
+    assert got[f"nomos:{key}:inventory.changes_7d"]["record"]["value"] >= 2
+
+    # Only a change of value is a line: time passing alone adds nothing...
+    assert feeds.publish(store)["readings"] == 0
+    # ...until a count moves: a month on, the changes are old and the open
+    # findings older than thirty days are the backlog.
+    store.clock.now += timedelta(days=31)
+    feeds.publish(store)
+    later = readings_now(store)
+    assert later[f"nomos:{key}:inventory.changes_7d"]["record"]["value"] == 0
+    high = later["nomos:all:findings.open_high"]["record"]["value"]
+    assert later["nomos:all:findings.open_high_over_30d"]["record"]["value"] == high
+
+    # A retired system's readings are retired; the estate's go on.
+    systems.retire(store, id_, by="ana")
+    feeds.publish(store)
+    last = readings_now(store)
+    assert last[f"nomos:{key}:findings.open"]["op"] == "retire"
+    assert last["nomos:tier_1:findings.open"]["op"] == "retire"
+    assert last["nomos:all:findings.open"]["op"] == "upsert"
+
+
+def test_coverage_is_the_share_nomos_cannot_see(store, monkeypatch):
+    from nomos import controls
+
+    store.collect(G, ["s1"], estate())
+    id_ = systems.propose(store, "shop", REPO, by="ana", owner=store.item_id(G, "ana"))
+    key = systems.confirm(store, id_, by="ana")
+    results = {
+        (key, "A"): {"result": "conforms"},
+        (key, "B"): {"result": "unknown"},
+        (key, "C"): {"result": "unbound"},
+        (key, "D"): {"result": "deviates"},
+    }
+    monkeypatch.setattr(controls, "results", lambda store, now=None: results)
+    feeds.publish(store)
+    got = readings_now(store)
+    assert got[f"nomos:{key}:coverage.unknown_share"]["record"]["value"] == 0.5
+    assert got["nomos:all:coverage.unknown_share"]["record"]["value"] == 0.5

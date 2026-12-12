@@ -5,8 +5,9 @@ record as it stands now, compares it with the last line published for the
 same key, and appends a line where they differ. Lines are never changed, and
 all feeds draw their cursors from one sequence.
 
-Built: `catalog`, `control-results`, `findings`, and the system and asset
-events of `inventory-changes`.
+Built: `catalog`, `control-results`, `findings`, the system and asset
+events of `inventory-changes`, and `readings` (FEEDS 6a): counts about the
+estate that a risk register can read as indicators.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from nomos import graph, severity, systems
 from nomos.store import Store
 
 V = 1
-FEEDS = ("catalog", "control-results", "findings", "inventory-changes")
+FEEDS = ("catalog", "control-results", "findings", "inventory-changes", "readings")
 EVENT_WINDOW = timedelta(days=90)
 _ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _CAUSE = {
@@ -302,6 +303,109 @@ def _key_text(key: dict) -> str:
     return "|".join(str(v) for v in key.values())
 
 
+# -- readings (FEEDS 6a) -----------------------------------------------------------
+
+LIVE = ["open", "acknowledged", "remediating"]
+HIGH = ["high", "critical"]
+BACKLOG_DAYS = 30
+CHANGE_DAYS = 7
+NOT_SEEN = ("unknown", "partial", "unbound")
+
+
+def _measures() -> list[tuple[str, str, str, dict]]:
+    """(measure, label, unit, what it counts) for every reading, before
+    narrowing to a place."""
+    findings = {"feed": "findings", "state": LIVE, "severity": None, "older_than_days": None}
+    return [
+        ("findings.open", "Open findings", "count", findings),
+        ("findings.open_high", "Open high or critical findings", "count",
+         findings | {"severity": HIGH}),
+        (f"findings.open_high_over_{BACKLOG_DAYS}d",
+         f"Open high or critical findings older than {BACKLOG_DAYS} days", "count",
+         findings | {"severity": HIGH, "older_than_days": BACKLOG_DAYS}),
+        ("findings.waived", "Waived findings", "count",
+         findings | {"state": ["waived"]}),
+        ("coverage.unknown_share",
+         "Share of expected control results Nomos cannot see or does not check", "share",
+         {"feed": "control-results", "result": list(NOT_SEEN)}),
+        (f"inventory.changes_{CHANGE_DAYS}d",
+         f"Inventory changes in the last {CHANGE_DAYS} days", "count",
+         {"feed": "inventory-changes", "within_days": CHANGE_DAYS, "initial": False}),
+    ]  # fmt: skip
+
+
+def _readings(
+    conn, now: datetime, catalog: dict, findings: dict, results: dict
+) -> dict[str, tuple[dict, dict, bool]]:
+    """{indicator: (key, record, ended)}: each measure for the whole estate,
+    each criticality tier and each active system. Nomos counts; what a count
+    means for risk is the reader's (FEEDS 6a)."""
+    active = {s: rec for s, (_, rec, _, ended) in catalog.items() if not ended}
+    tier_of = {
+        s: (rec["attributes"]["criticality"] or {}).get("value") for s, rec in active.items()
+    }
+    places: list[tuple[str, str, set[str] | None, dict]] = [("all", "all systems", None, {})]
+    for tier in sorted({t for t in tier_of.values() if t}):
+        members = {s for s, t in tier_of.items() if t == tier}
+        places.append((tier, f"{tier} systems", members, {"tier": tier}))
+    for s, rec in sorted(active.items()):
+        places.append((s, rec["name"], {s}, {"system": s}))
+
+    # The raw material, each once.
+    live_findings = []
+    for _, rec, _, _ in findings.values():
+        opened = datetime.fromisoformat(rec["opened_at"].replace("Z", "+00:00"))
+        live_findings.append((rec["system"], rec["state"], rec["severity"]["effective"], opened))
+    since = now - timedelta(days=CHANGE_DAYS)
+    events = [
+        r[0]
+        for r in conn.execute(
+            "SELECT record->>'system' FROM feed_log WHERE feed = 'inventory-changes' "
+            "AND recorded_at >= %s AND coalesce((record->>'initial')::boolean, false) = false",
+            (since,),
+        )
+    ]
+
+    def value(measure: str, counts: dict, inside) -> float | None:
+        if counts["feed"] == "findings":
+            n = 0
+            for system, state, sev, opened in live_findings:
+                if not inside(system) or state not in counts["state"]:
+                    continue
+                if counts["severity"] and sev not in counts["severity"]:
+                    continue
+                if counts["older_than_days"] and now - opened <= timedelta(
+                    days=counts["older_than_days"]
+                ):
+                    continue
+                n += 1
+            return n
+        if counts["feed"] == "control-results":
+            mine = [rec["result"] for (key, rec) in results.values() if inside(key["system"])]
+            if not mine:
+                return None  # nothing expected here: not known, not none
+            return round(sum(r in NOT_SEEN for r in mine) / len(mine), 4)
+        return sum(1 for system in events if inside(system))
+
+    out = {}
+    for where, label, members, narrowed in places:
+        inside = (lambda s: True) if members is None else (lambda s, m=members: s in m)
+        for measure, what, unit, counts in _measures():
+            ident = f"nomos:{where}:{measure}"
+            record = {
+                "indicator": ident,
+                "name": f"{what}, {label}",
+                "value": value(measure, counts, inside),
+                "unit": unit,
+                "at": _t(now),
+                "ref": None,
+                "where": where,
+                "counts": counts | {"system": None, "tier": None} | narrowed,
+            }
+            out[ident] = ({"indicator": ident}, record, False)
+    return out
+
+
 # -- publishing ------------------------------------------------------------------
 
 
@@ -345,7 +449,7 @@ def publish(store: Store) -> dict[str, int]:
         # `since` kept while the result holds, and a retirement when Pallas stops
         # expecting the control or the system goes.
         before = last("control-results")
-        current = _control_results(store)
+        current = _control_results_now = _control_results(store)
         for ident, (key, record) in current.items():
             was = before.get(ident)
             if was and was[0] == "upsert":
@@ -376,7 +480,8 @@ def publish(store: Store) -> dict[str, int]:
             n = conn.execute("SELECT nextval('feed_event_seq')").fetchone()[0]
             write("inventory-changes", {"event": f"evt_{b32(n)}"}, e, now, False)
 
-        for feed, current in (("catalog", catalog), ("findings", _findings(store))):
+        findings_now = _findings(store)
+        for feed, current in (("catalog", catalog), ("findings", findings_now)):
             before = last(feed)
             for ident, (key, record, effective_at, ended) in current.items():
                 was = before.get(ident)
@@ -400,6 +505,23 @@ def publish(store: Store) -> dict[str, int]:
             first = ident not in published and (ident in confirmed_now or not published)
             for e in _asset_events(published.get(ident), members, ident, first):
                 event_line(e)
+
+        # Readings: a line when a value (or what it counts) changes, not when
+        # only the time does; a reader holds a reading until the feed says
+        # otherwise. A place that goes, a retired system, is retired.
+        before = last("readings")
+        current = _readings(conn, now, catalog, findings_now, _control_results_now)
+        for ident, (key, record, _) in current.items():
+            was = before.get(ident)
+            if was and was[0] == "upsert":
+                if {k: v for k, v in was[1].items() if k != "at"} == {
+                    k: v for k, v in record.items() if k != "at"
+                }:
+                    continue
+            write("readings", key, record, now, False)
+        for ident, (op, rec) in before.items():
+            if op == "upsert" and ident not in current:
+                write("readings", {"indicator": ident}, rec, now, True)
     return counts
 
 
