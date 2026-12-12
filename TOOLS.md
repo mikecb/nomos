@@ -133,7 +133,7 @@ effective severity, then age.
 |---|---|---|
 | `list_sources` | Read | Each source: what it covers, its last complete run, its lag, and its owner. |
 | `get_coverage` | Read | For a system, selector or norm: which sources cover it, what is stale or uncovered, and why. |
-| `list_leads` | Read | References to things not yet inventoried, with what named them and how long they have been open. |
+| `list_leads` | Read | References to things not yet inventoried, with what named them, how long they have been open, and the systems they would connect to with the suppliers Pallas's register records for each (`null` where the register is not read; empty where none is recorded, which is unknown). |
 | `get_run` | Read | One collector run: scope, coverage, counts, whether it completed. |
 | `request_run` | Write | Ask for a collector run over a scope. Applied if the scope is within what is approved for that source; otherwise `outside_scope`. Agents do not collect; this is how they look. |
 
