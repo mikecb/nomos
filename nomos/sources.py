@@ -13,16 +13,22 @@ run has covered its scope since it was made, so nothing has to mark it.
 
 A lead is a reference to something no source describes: a reconciled item
 of class `Lead`. It is resolved when a source describes what it names, and
-until then it is reported, with what named it.
+until then it is reported, with what named it, and with the systems those
+belong to and the suppliers Pallas's register records for each. A lead
+outside the company is a connection to a third party: no run resolves it,
+and where the register records no supplier for it, it is unknown and is
+reported so that it is recorded (DESIGN 6.2).
 """
 
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 from fnmatch import fnmatchcase
 
-from nomos import decide, graph, reconcile
+from nomos import decide, graph, reconcile, systems
 from nomos.auth import Forbidden, Principal
+from nomos.collect import pallas
 from nomos.feeds import b32, unb32
 from nomos.store import Store
 
@@ -336,6 +342,75 @@ def leads(store: Store, only: set[int] | None = None) -> list[dict]:
         if by is not None:
             e["named_by"].append({"item": by, "as": pred})
     return list(out.values())
+
+
+def register_read(store: Store) -> bool:
+    """Whether Pallas's register of third parties has been read at all."""
+    return (
+        store.conn.execute(
+            "SELECT 1 FROM scope_seen WHERE g = %s AND scope = %s",
+            (store.graph(pallas.GRAPH), pallas.SCOPES["third-parties"]),
+        ).fetchone()
+        is not None
+    )
+
+
+def systems_of(store: Store, views: set[int]) -> dict[int, list[dict]]:
+    """The confirmed systems each view is a member of, and the suppliers
+    Pallas's register records for each: {view: [{system, name, suppliers}]}.
+    `suppliers` is None where the register has not been read, and empty
+    where it records none, which is unknown, never "no suppliers"."""
+    out: dict[int, list[dict]] = {v: [] for v in views}
+    if not views:
+        return out
+    rows = store.conn.execute(
+        "SELECT m.view, s.id, s.name FROM system_member m JOIN system s "
+        "ON s.id = m.system AND s.state = 'confirmed' WHERE m.view = ANY(%s) ORDER BY 2",
+        (list(views),),
+    ).fetchall()
+    idents = {sid: systems.identifier(store, sid) for sid in {r[1] for r in rows}}
+    recorded = suppliers(store) if register_read(store) else None
+    for view, sid, name in rows:
+        ident = idents[sid]
+        out[view].append(
+            {
+                "system": ident,
+                "name": name,
+                "suppliers": None if recorded is None else recorded.get(ident, []),
+            }
+        )
+    return out
+
+
+def suppliers(store: Store) -> dict[str, list[dict]]:
+    """The suppliers Pallas's register records, by Nomos system identifier:
+    each third party's id, name, what it provides the system, and whether
+    the relationship has ended."""
+
+    def one(facts: dict, pred: str):
+        v = facts.get(pred)
+        return json.loads(v[0][0]) if v and not v[0][1] else (v[0][0] if v else None)
+
+    parties = store.select_items(pallas.GRAPH, pallas.PARTY)
+    named = store.attributes([p[0] for p in parties], ["third_party", "name"])
+    by_key = {p[1]: named.get(p[0], {}) for p in parties}
+    links = store.select_items(pallas.GRAPH, pallas.LINK)
+    out: dict[str, list[dict]] = {}
+    for facts in store.attributes(
+        [x[0] for x in links], ["system", "supplier", "service", "ended"]
+    ).values():
+        party = by_key.get(one(facts, "supplier"), {})
+        out.setdefault(one(facts, "system"), []).append(
+            {
+                "third_party": one(party, "third_party"),
+                "name": one(party, "name"),
+                "service": one(facts, "service"),
+                "ended": bool(one(facts, "ended")),
+            }
+        )
+    for v in out.values():
+        v.sort(key=lambda x: (x["third_party"] or "", x["service"] or ""))
+    return out
 
 
 def coverage_of(store: Store, view: int) -> dict:

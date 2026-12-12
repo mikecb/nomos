@@ -182,3 +182,57 @@ def test_coverage_says_what_a_source_could_not_read(store):
         "SELECT max(r.id) FROM run r JOIN dict_graph g ON g.id = r.g WHERE g.name = %s", (AWS,)
     ).fetchone()[0]))  # fmt: skip
     assert run["complete"] and run["uncovered_items"] == 1
+
+
+def test_a_lead_names_its_systems_and_the_suppliers_pallas_records(store, tmp_path):
+    """Mike's rule (Pallas DESIGN 4.7): a system with no supplier recorded is
+    unknown, not out of scope, and discovery reports the connection so that
+    it is recorded. A lead says which systems it would connect to and what
+    Pallas's register records for each."""
+    import json
+
+    from nomos import systems
+    from nomos.collect import pallas
+
+    build(store)
+    id_ = systems.propose(store, "ci", {"under": {"graph": AWS, "key": "acct"}}, by="t")
+    sys_ = systems.confirm(store, id_, by="ops", owner=store.item_id(evals.GRAPH, "ops"))
+    systems.place(store)
+
+    def lead():
+        (x,) = call(store, "ops", "list_leads")["leads"]
+        (held,) = x["systems"]
+        assert held["system"] == sys_ and held["name"] == "ci"
+        return held["suppliers"]
+
+    assert lead() is None  # the register has not been read
+
+    def register(systems_):
+        record = {
+            "third_party": "ent_acme", "name": "Acme Deploy Ltd", "parent": None,
+            "jurisdictions": None, "data_kinds": None, "services": None,
+            "contract": {"reference": None, "start": None, "end": None},
+            "other_facts": {}, "systems": systems_, "ended": False,
+        }  # fmt: skip
+        lines = [
+            {"feed": "third-parties", "v": 2, "cursor": "1", "op": "upsert",
+             "recorded_at": "2026-12-01T09:00:00Z", "effective_at": "2026-12-01T09:00:00Z",
+             "key": {"third_party": "ent_acme"}, "record": record},
+            {"feed": "third-parties", "v": 2, "trailer": True, "cursor": "1", "count": 1,
+             "more": False},
+        ]  # fmt: skip
+        path = tmp_path / "tp.ndjson"
+        path.write_text("".join(json.dumps(x) + "\n" for x in lines))
+        pallas.collect(store, pallas.file_fetch(str(path)), "third-parties")
+
+    register([{"system_id": "sys_other", "service": "hosting"}])
+    assert lead() == []  # read, and none recorded for this system: unknown
+
+    register([{"system_id": sys_, "service": "deployments"}])
+    assert lead() == [
+        {
+            "third_party": "ent_acme",
+            "ended": False,
+            "observed": {"untrusted_name": "Acme Deploy Ltd", "untrusted_service": "deployments"},
+        }
+    ]

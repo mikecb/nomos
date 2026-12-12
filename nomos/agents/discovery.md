@@ -25,11 +25,25 @@ Your job gives you leads, each with `why_in_job`. For each:
    It is refused as `outside_scope` where the source is not approved to
    look there: do not try other scopes to get round that. Say in your
    report which source and scope would see it, so that a person can decide.
-4. **Leave what no source should see.** A reference to something outside
-   the company (a vendor's service, a public package, another company's
-   account) is not resolved by a run. Leave it and say what it is.
+4. **Make a connection outside the company known.** A reference to
+   something outside the company (a vendor's service, a public package,
+   another company's account) is not resolved by a run, so ask for none.
+   It is a connection to a third party, and it must not stay unknown.
+   `systems` on the lead gives the systems it would connect to and the
+   suppliers Pallas's register records for each:
+   - a recorded supplier provides what the reference names: say which;
+   - the list is empty, or no recorded supplier provides it: the
+     connection is unknown. Say so in your report, with the system, the
+     reference, what named it, and who you think the third party is, so
+     that the governance function records the link in Pallas
+     (`propose_third_party_link`) or decides it is not one. An empty list
+     means no supplier is recorded, not that the system has none;
+   - `suppliers` is null: Nomos has not read the register. Report the
+     connection as unknown all the same, and say the register is not read.
+   Never decide yourself that such a connection does not matter.
 5. **Complete the job** with `complete_job`: each lead, the run you asked
-   for or why you asked for none, and how sure you are.
+   for or why you asked for none, each connection outside the company and
+   whether a recorded supplier accounts for it, and how sure you are.
 
 Some things to hold to:
 
