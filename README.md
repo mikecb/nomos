@@ -439,7 +439,7 @@ uv run nomos collect horae home --url https://horae.example.internal
 
 A feed from Pallas or Horae not read in full for 26 hours
 (`NOMOS_FEED_STALE_HOURS`) is shown stale, and so is whatever rests on it,
-such as control results resting on Pallas's expected controls (STACK 108):
+such as control results resting on Pallas's expected controls (STACK 109):
 
 ```bash
 uv run nomos feeds

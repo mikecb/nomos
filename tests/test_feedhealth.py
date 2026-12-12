@@ -1,4 +1,4 @@
-"""How fresh what Nomos reads from Pallas and Horae is (STACK 108)."""
+"""How fresh what Nomos reads from Pallas and Horae is (STACK 109)."""
 
 from __future__ import annotations
 

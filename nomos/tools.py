@@ -2323,14 +2323,33 @@ def get_coverage(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
     }  # fmt: skip
 
 
+def _with_suppliers(placed: dict) -> dict:
+    recorded = placed["suppliers"]
+    return {
+        "system": placed["system"],
+        "name": placed["name"],
+        "suppliers": None
+        if recorded is None
+        else [
+            {"third_party": x["third_party"], "ended": x["ended"]}
+            # Written into Pallas's register by people, not by Nomos.
+            | _observed(name=x["name"], service=x["service"])
+            for x in recorded
+        ],
+    }
+
+
 @tool(
     "list_leads",
     "Read",
     "References to things no source describes yet: the reference as it was written, what "
-    "named it and how, and since when. A lead is resolved when a source describes it.",
+    "named it and how, since when, and the systems it would connect to with the suppliers "
+    "Pallas's register records for each (null: register not read; empty: none recorded, "
+    "which is unknown). A lead is resolved when a source describes it.",
 )
 def list_leads(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
     out = []
+    found = []
     for lead in sources.leads(store):
         namers = [n for n in lead["named_by"] if s.sees(n["item"])]
         if p.job is not None:
@@ -2338,12 +2357,23 @@ def list_leads(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
                 continue
         elif not (s.everything or namers):
             continue
+        found.append((lead, namers))
+    placed = sources.systems_of(store, {n["item"] for _, ns in found for n in ns})
+    for lead, namers in found:
         who = _summaries(store, {n["item"] for n in namers})
+        held: dict[str, dict] = {}
+        for n in namers:
+            for sys_ in placed[n["item"]]:
+                held.setdefault(sys_["system"], sys_)
         out.append(
             {
                 "lead": _summaries(store, [lead["item"]])[lead["item"]]["id"],
                 "since": _t(lead["since"]),
                 "named_by": [who[n["item"]] | {"as": n["as"]} for n in namers],
+                # The systems it would connect to, and the suppliers Pallas's
+                # register records for each: null where the register is not
+                # read, empty where it records none, which is unknown.
+                "systems": [_with_suppliers(x) for x in held.values()],
             }
             # The reference is what the estate wrote.
             | _observed(reference=lead["ref"])

@@ -21,7 +21,7 @@ changes, norms, baselines, retirements and mappings),
 `propose_identity_link`, `record_inferred_fact`, `propose_owner` and
 `list_sources`, `get_coverage` (for an item or a source; a selector or norm
 is not yet), `list_leads`, `get_run` and `request_run` (STACK 82), `list_feeds`
-(STACK 108), and
+(STACK 109), and
 `accept_ownership` (STACK 80; an owner is proposed only for an item that
 has none, and accepted or declined, not handed on, so far), and for
 remediation `list_actions`, `plan_remediation`, `request_remediation`,
@@ -134,8 +134,8 @@ effective severity, then age.
 |---|---|---|
 | `list_sources` | Read | Each source: what it covers, its last complete run, its lag, and its owner. |
 | `get_coverage` | Read | For a system, selector or norm: which sources cover it, what is stale or uncovered, and why. |
-| `list_feeds` | Read | Each feed read from Pallas or Horae: the source and scope it lands in, when it was last read in full, and `stale` past `NOMOS_FEED_STALE_HOURS` (26 by default). A Pallas feed never read is stale. |
-| `list_leads` | Read | References to things not yet inventoried, with what named them and how long they have been open. |
+| `list_feeds` | Read | Each feed read from Pallas or Horae: the source and scope it lands in, when it was last read in full, and `stale` past `NOMOS_FEED_STALE_HOURS` (26 by default; STACK 109). A Pallas feed never read is stale. |
+| `list_leads` | Read | References to things not yet inventoried, with what named them, how long they have been open, and the systems they would connect to with the suppliers Pallas's register records for each (`null` where the register is not read; empty where none is recorded, which is unknown). |
 | `get_run` | Read | One collector run: scope, coverage, counts, whether it completed. |
 | `request_run` | Write | Ask for a collector run over a scope. Applied if the scope is within what is approved for that source; otherwise `outside_scope`. Agents do not collect; this is how they look. |
 

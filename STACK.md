@@ -6347,7 +6347,32 @@ with the same id (mikecb/aletheia#79).
 (`systems.NOT_ASSETS`), so it is never published as `asset.added` and sent
 back to Horae.
 
-## 108. Stale feeds, 2026-12-12
+## 108. A connection outside the company is made known, 2026-12-12
+
+**Why.** Mike decided (2026-12-10) that a system with no recorded supplier
+is unknown, not out of scope, and that any unknown connection that is found
+must be investigated and made known, which is discovery's job. Pallas
+already scopes such a system as unknown and its catalog agent leaves the
+link to "Nomos's discovery agent, or its owner" (Pallas DESIGN 4.7). Our
+discovery agent was told to leave a reference outside the company and stop.
+
+**What changed.** `list_leads` gives each lead's `systems`: the confirmed
+systems its namers belong to, each with the suppliers Pallas's register
+records for it (read by `collect pallas`, STACK 106), `null` where the
+register has not been read and empty where none is recorded. The discovery
+agent asks for no run for a lead outside the company, but checks it
+against those suppliers and reports any connection they do not account
+for, with the system and the reference, so that the governance function
+records it in Pallas with `propose_third_party_link` or decides it is not
+one. Eval scenario `discovery/02` grades that.
+
+**Not yet.** Nomos does not yet raise `dependency.external_added`, so the
+report is the only way the connection reaches Pallas; a person carries it.
+
+**Tested** without OPA: a lead's system with the register unread, read with
+no supplier for it, and read with one.
+
+## 109. Stale feeds, 2026-12-12
 
 **Why (from Aletheia's issue 76).** When Pallas or Horae is down, Nomos's
 grant is removed, or the identity provider cannot be reached, the collector
@@ -6376,4 +6401,3 @@ Pallas marks it stale by when it last read it (its STACK 5.4b).
 stale, all stale after 27 hours and fresh again under a longer allowance or
 after an empty read; feeds hidden from someone who may not see the source;
 bindings' `expectations` before, after and long after a read.
-

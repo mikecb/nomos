@@ -1,4 +1,4 @@
-"""How fresh what Nomos reads from its siblings' feeds is (STACK 108).
+"""How fresh what Nomos reads from its siblings' feeds is (STACK 109).
 
 Every complete read of a feed is a full run of its collector, which notes the
 time in `scope_seen` whether or not it brought anything new: Pallas's feeds
