@@ -98,6 +98,7 @@ def test_effective_severity_sets_the_deadline(store, failing, issuer):  # noqa: 
 def test_bindings_and_results_through_the_tools(store, tmp_path, shop, issuer, opa):  # noqa: F811
     read(store, tmp_path, expectation(shop, relevant=("Workload", "Repository")))
     listed = use(store, issuer, "bob", "list_bindings")
+    assert listed.pop("expectations")["stale"] is False  # just read
     assert listed == {"bindings": [], "unbound": [{"sub_control": "CC-1", "reason": "no_binding"}]}
 
     got = use(
