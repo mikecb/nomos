@@ -62,6 +62,7 @@ from nomos import (
     controls,
     decide,
     drafts,
+    feedhealth,
     graph,
     jobs,
     narrow,
@@ -1090,6 +1091,7 @@ def list_bindings(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict
     notes = dict(store.conn.execute("SELECT sub_control, reason FROM unbindable").fetchall())
     unbound = sorted({e["sub_control"] for e in controls.expected(store)} - bound)
     return {
+        "expectations": _feed_out(feedhealth.expectations(store)),
         "bindings": [_binding_summary(b) for b in listed],
         "unbound": [
             {"sub_control": sub, "reason": notes.get(sub, "no_binding")}
@@ -1128,7 +1130,11 @@ def get_control_result(store: Store, p: auth.Principal, s: Scope, args: dict) ->
             (f"{system}|{sub}",),
         )
     ]  # fmt: skip
-    return {"system": system, "sub_control": sub} | record | {"history": history}
+    return (
+        {"system": system, "sub_control": sub}
+        | record
+        | {"history": history, "expectations": _feed_out(feedhealth.expectations(store))}
+    )
 
 
 # -- write and decide --------------------------------------------------------------------
@@ -2235,6 +2241,30 @@ def list_sources(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
             for n in sources.names(store)
             if sources.may_see(store, p, n)
         ]
+    }
+
+
+def _feed_out(health: dict) -> dict:
+    return {"read_at": _t(health["read_at"]), "stale": health["stale"]}
+
+
+@tool(
+    "list_feeds",
+    "Read",
+    "Each feed Nomos reads from a sibling (Pallas's expected controls, acknowledgements, "
+    "criticality tiers and third parties; each Horae instance's anomalies): the source and "
+    "scope it is read into, when it was last read in full, and whether that is long enough "
+    "ago to be stale (NOMOS_FEED_STALE_HOURS). What came from a stale feed is not changed, "
+    "only shown so. Nomos's owners and audit see every feed; a source's owner its own.",
+)
+def list_feeds(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    return {
+        "stale_after_hours": feedhealth.stale_after().total_seconds() / 3600,
+        "feeds": [
+            {k: f[k] for k in ("publisher", "feed", "source", "scope")} | _feed_out(f)
+            for f in feedhealth.feeds(store)
+            if sources.may_see(store, p, f["source"])
+        ],
     }
 
 

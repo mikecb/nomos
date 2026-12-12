@@ -54,6 +54,9 @@ x-nomos: &nomos
     NOMOS_HORAE_CLIENT_ID: ${NOMOS_HORAE_CLIENT_ID:-}
     NOMOS_HORAE_CLIENT_SECRET: ${NOMOS_HORAE_CLIENT_SECRET:-}
     NOMOS_HORAE_TOKEN: ${NOMOS_HORAE_TOKEN:-}
+    # What is read from Pallas and Horae is shown stale when its feed has not
+    # been read in full for this many hours (STACK 109).
+    NOMOS_FEED_STALE_HOURS: ${NOMOS_FEED_STALE_HOURS:-26}
     # Tokens for sources read by `collect`, where one is read.
     NOMOS_PALLAS_TOKEN: ${NOMOS_PALLAS_TOKEN:-}
     NOMOS_SCIM_TOKEN: ${NOMOS_SCIM_TOKEN:-}
