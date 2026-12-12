@@ -304,6 +304,9 @@ def _main(argv: list[str] | None = None) -> int:
     so.add_argument(
         "rest", nargs="*", help="for owner: the person's GRAPH KEY; for approve: a scope or pattern"
     )
+    sub.add_parser(
+        "feeds", help="feeds read from Pallas and Horae: when last read, which are stale"
+    )
     tl = sub.add_parser("team-lead", help="name who answers for a team")
     tl.add_argument("graph", help="a source record of the team")
     tl.add_argument("key")
@@ -1052,6 +1055,13 @@ def _main(argv: list[str] | None = None) -> int:
         else:
             print("nomos sources owner SOURCE GRAPH KEY, or nomos sources approve SOURCE PATTERN")
             return 2
+    elif args.cmd == "feeds":
+        from nomos import feedhealth
+
+        for f in feedhealth.feeds(store):
+            at = f"{f['read_at']:%Y-%m-%d %H:%M}" if f["read_at"] else "never"
+            mark = "  STALE" if f["stale"] else ""
+            print(f"{f['publisher']:20} {f['feed']:20} read {at}{mark}")
     elif args.cmd == "team-lead":
         if bool(args.lead) == args.clear:
             print("name a lead with --lead GRAPH KEY, or --clear")

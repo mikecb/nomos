@@ -20,7 +20,8 @@ and `assert_not_same` (STACK 85), `propose_system` and `assert_attribute`
 changes, norms, baselines, retirements and mappings),
 `propose_identity_link`, `record_inferred_fact`, `propose_owner` and
 `list_sources`, `get_coverage` (for an item or a source; a selector or norm
-is not yet), `list_leads`, `get_run` and `request_run` (STACK 82), and
+is not yet), `list_leads`, `get_run` and `request_run` (STACK 82), `list_feeds`
+(STACK 108), and
 `accept_ownership` (STACK 80; an owner is proposed only for an item that
 has none, and accepted or declined, not handed on, so far), and for
 remediation `list_actions`, `plan_remediation`, `request_remediation`,
@@ -133,6 +134,7 @@ effective severity, then age.
 |---|---|---|
 | `list_sources` | Read | Each source: what it covers, its last complete run, its lag, and its owner. |
 | `get_coverage` | Read | For a system, selector or norm: which sources cover it, what is stale or uncovered, and why. |
+| `list_feeds` | Read | Each feed read from Pallas or Horae: the source and scope it lands in, when it was last read in full, and `stale` past `NOMOS_FEED_STALE_HOURS` (26 by default). A Pallas feed never read is stale. |
 | `list_leads` | Read | References to things not yet inventoried, with what named them and how long they have been open. |
 | `get_run` | Read | One collector run: scope, coverage, counts, whether it completed. |
 | `request_run` | Write | Ask for a collector run over a scope. Applied if the scope is within what is approved for that source; otherwise `outside_scope`. Agents do not collect; this is how they look. |
@@ -170,9 +172,9 @@ effective severity, then age.
 | `propose_baseline` | Write | A norm drafted from what is observed to be usual, with the share that already conforms and the exceptions listed. Always a proposal. |
 | `propose_retirement` | Write | That an adopted norm be retired, with what shows it is no longer needed. Always a proposal to the norm's owner, shown with the findings it would close. |
 | `dispute_norm` | Write | An item's owner objects to a norm as it applies to them, with reasons. Opens a proposal for the norm's owner. |
-| `list_bindings` | Read | Bindings by sub-control and class, and the sub-controls that have none, with why. |
+| `list_bindings` | Read | Bindings by sub-control and class, and the sub-controls that have none, with why; `expectations` says when Pallas's expected controls were last read, and whether that is stale. |
 | `propose_binding` | Write | Which norms together show that a Pallas sub-control is in place for a class of item. Refused if any norm in it cannot be evaluated. Always a proposal to the sub-control's owner. |
-| `get_control_result` | Read | For a system and sub-control: the result, each binding's result, coverage counts, the evidence, and the history. |
+| `get_control_result` | Read | For a system and sub-control: the result, each binding's result, coverage counts, the evidence, and the history; `expectations` as in `list_bindings`. |
 | `decide_proposal` | Decide | Accept, amend or reject a proposal addressed to the caller. |
 
 ### 2.7 Findings

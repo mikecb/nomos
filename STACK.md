@@ -6346,3 +6346,34 @@ with the same id (mikecb/aletheia#79).
 **No loop.** An Anomaly is never a member of a system, whatever a rule says
 (`systems.NOT_ASSETS`), so it is never published as `asset.added` and sent
 back to Horae.
+
+## 108. Stale feeds, 2026-12-12
+
+**Why (from Aletheia's issue 76).** When Pallas or Horae is down, Nomos's
+grant is removed, or the identity provider cannot be reached, the collector
+fails and what was last read stays. Facts from a scope not read for two
+days already become unknown to the norms (`graph.STALE_AFTER`), but nothing
+said sooner, or at the level of a feed, that Nomos was resting on an old
+reading: control results went on being published from expectations Pallas
+might have changed since.
+
+**What is shown.** Every complete read of a sibling's feed is a full run
+that notes the time in `scope_seen`, whether or not it brought anything new
+(Pallas's feeds each in a scope of `observed/pallas`, each Horae instance's
+anomalies in one of `observed/horae`). `nomos/feedhealth.py` reads that: a
+feed not read for longer than `NOMOS_FEED_STALE_HOURS` (26 by default, to
+cover a daily read) is stale, and once any Pallas feed has been read, one
+never read is stale too. `list_feeds` (and `nomos feeds`) lists each, to
+whoever may see its source. `list_bindings` and `get_control_result` carry
+`expectations`, the health of Pallas's `expected-controls` feed that every
+control result rests on.
+
+**Not changed.** Nothing read is closed or dropped because its feed has
+gone quiet, and the `control-results` feed Nomos publishes is unchanged:
+Pallas marks it stale by when it last read it (its STACK 5.4b).
+
+**Tested** without OPA: each feed listed once read, a Pallas feed never read
+stale, all stale after 27 hours and fresh again under a longer allowance or
+after an empty read; feeds hidden from someone who may not see the source;
+bindings' `expectations` before, after and long after a read.
+
