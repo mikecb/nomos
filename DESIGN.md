@@ -341,8 +341,10 @@ an external item with what is known; no collector run resolves them. Each is
 a connection to a third party, and a connection nobody recorded is unknown,
 not out of scope (Pallas DESIGN 4.7). The discovery agent checks it against
 the suppliers Pallas's register records for the systems it would connect to,
-and reports any it does not account for, so that the governance function
-records the link in Pallas or decides it is not one.
+and reports any it does not account for. Nomos publishes each report as
+`dependency.external_added` on its inventory changes, which Pallas reads, so
+that the governance function records the link in Pallas or decides it is
+not one, without anyone carrying it by hand.
 
 Nomos does not probe the estate itself. It reads from the tools that do:
 scanners, osquery, flow collectors, the providers' own inventories. Where a

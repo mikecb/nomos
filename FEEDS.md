@@ -437,6 +437,28 @@ from the differences it sees in `catalog`.
 
 The set is open; readers ignore types they do not know.
 
+**Dependency events.** One when a connection outside the company is
+reported (STACK 112): the discovery agent, or a person, found a lead that
+names something outside the company from a system, and no supplier Pallas's
+register records for the system accounts for it.
+
+```json
+{"type": "dependency.external_added", "system": "sys_01JE6Z3K8Q",
+ "subject": {"item": "itm_00D3", "class": "Lead", "type": "lead",
+             "label": "https://api.stripe.com", "connection": "ext_0001"},
+ "sources": [], "provider_hint": "Stripe", "service_hint": "card payments",
+ "why": "charge-card calls it; no supplier is recorded for the system",
+ "reported_by": "platform:discovery"}
+```
+
+`subject.connection` is the report's permanent id; `label` is the reference
+as the estate wrote it. `provider_hint` and `service_hint` are the
+reporter's reading of it, not a fact: who the third party is, is the
+governance function's to record in Pallas. `dependency.external_removed`
+repeats the subject when the system no longer names the reference, or a
+person withdraws the report as not a connection outside the company, with
+`why` saying which.
+
 **One event, one id.** `key.event` (`evt_…`) is the event's permanent
 identifier. The same change can reach a reader by other ways: Horae's
 `horae-nomos` connector carries the id on the change event it sends Horae
