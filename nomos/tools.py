@@ -2372,7 +2372,8 @@ def _with_suppliers(placed: dict) -> dict:
     "References to things no source describes yet: the reference as it was written, what "
     "named it and how, since when, and the systems it would connect to with the suppliers "
     "Pallas's register records for each (null: register not read; empty: none recorded, "
-    "which is unknown). A lead is resolved when a source describes it.",
+    "which is unknown), and the connection outside the company reported from each, if any. "
+    "A lead is resolved when a source describes it.",
 )
 def list_leads(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
     out = []
@@ -2386,6 +2387,10 @@ def list_leads(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
             continue
         found.append((lead, namers))
     placed = sources.systems_of(store, {n["item"] for _, ns in found for n in ns})
+    from nomos import external
+
+    # The connection outside the company already reported from each system.
+    reported = {(c["system"], c["lead"]): c["id"] for c in external.listing(store, True)}
     for lead, namers in found:
         who = _summaries(store, {n["item"] for n in namers})
         held: dict[str, dict] = {}
@@ -2400,12 +2405,103 @@ def list_leads(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
                 # The systems it would connect to, and the suppliers Pallas's
                 # register records for each: null where the register is not
                 # read, empty where it records none, which is unknown.
-                "systems": [_with_suppliers(x) for x in held.values()],
+                "systems": [
+                    _with_suppliers(x) | {"reported": reported.get((x["system"], lead["item"]))}
+                    for x in held.values()
+                ],
             }
             # The reference is what the estate wrote.
             | _observed(reference=lead["ref"])
         )
     return {"leads": out[:PAGE], "more": max(0, len(out) - PAGE)}
+
+
+def _connection(c: dict) -> dict:
+    return {
+        "connection": c["id"],
+        "system": c["system"],
+        "state": c["state"],
+        "reported_by": c["reported_by"],
+        "at": _t(c["at"]),
+        "ended_at": _t(c["ended_at"]),
+    } | _observed(
+        reference=c["reference"],
+        provider=c["provider"],
+        service=c["service"],
+        why=c["why"],
+        ended_why=c["ended_why"],
+    )
+
+
+@tool(
+    "report_external_connection",
+    "Write",
+    "Make a connection outside the company known: a lead that names a vendor's service, a "
+    "public package or another company's account, from a system, where no supplier Pallas "
+    "records for that system accounts for it. Published to Pallas as "
+    "dependency.external_added, for the governance function to record the third party. Say "
+    "who the third party seems to be and what it seems to provide, if you can tell.",
+    required=("lead", "system"),
+    lead={"type": "string", "description": "the lead, as list_leads gives it"},
+    system={"type": "string", "description": "the sys_ identifier that names it"},
+    provider={"type": "string", "description": "who the third party seems to be"},
+    service={"type": "string", "description": "what it seems to provide the system"},
+)
+def report_external_connection(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    from nomos import external
+
+    lead = store.conn.execute(
+        "SELECT id FROM item WHERE key = %s AND g = %s AND class = 'Lead'",
+        (args["lead"], store.graph(reconcile.VIEW)),
+    ).fetchone()
+    if lead is None:
+        raise NotFound(f"no lead {args['lead']}")
+    if p.job is not None:
+        if lead[0] not in s.job_items:
+            raise NotFound(f"no lead {args['lead']}")
+    elif not s.everything:
+        (held,) = sources.leads(store, only={lead[0]}) or [{"named_by": []}]
+        if not any(s.sees(n["item"]) for n in held["named_by"]):
+            raise NotFound(f"no lead {args['lead']}")
+    try:
+        c = external.report(
+            store, p, lead[0], args["system"], provider=args.get("provider"),
+            service=args.get("service"), why=args.get("rationale") or "",
+        )  # fmt: skip
+    except ValueError as e:
+        raise InvalidInput("system" if "names" in str(e) else "lead", str(e)) from e
+    return {"outcome": "already_reported" if c.get("already") else "reported"} | _connection(c)
+
+
+@tool(
+    "withdraw_external_connection",
+    "Write",
+    "As a person, say that a reported connection is not one outside the company; it is "
+    "published as dependency.external_removed. The reporter, the system's owner or Nomos's "
+    "owners.",
+    required=("connection",),
+    connection={"type": "string", "description": "an ext_ identifier"},
+)
+def withdraw_external_connection(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    from nomos import external
+
+    try:
+        n = external.number(args["connection"])
+        c = external.get(store, n)
+    except ValueError as e:
+        raise NotFound(f"no connection {args['connection']}") from e
+    owner = next((x for x in systems.listing(store) if x["identifier"] == c["system"]), {}).get(
+        "owner"
+    )
+    me = sources._by(store, p)
+    mine = s.everything or me in (c["reported_by"], owner)
+    if not mine:
+        raise NotFound(f"no connection {args['connection']}")
+    try:
+        c = external.withdraw(store, p, n, args.get("rationale") or "")
+    except ValueError as e:
+        raise InvalidInput("connection", str(e)) from e
+    return {"outcome": "withdrawn"} | _connection(c)
 
 
 @tool(

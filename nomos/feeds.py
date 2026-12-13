@@ -270,6 +270,28 @@ def _assets_published(conn) -> dict[str, dict[str, tuple[str, dict]]]:
     return out
 
 
+DEPENDENCY_EVENTS = ("dependency.external_added", "dependency.external_removed")
+
+
+def _dependencies_published(conn) -> dict[str, str]:
+    """{connection: type of the last dependency event published for it}."""
+    return dict(
+        conn.execute(
+            "SELECT DISTINCT ON (record->'subject'->>'connection') "
+            "  record->'subject'->>'connection', record->>'type' FROM feed_log "
+            "WHERE feed = 'inventory-changes' AND record->>'type' = ANY(%s) "
+            "AND record->'subject'->>'connection' IS NOT NULL "
+            "ORDER BY record->'subject'->>'connection', cursor DESC",
+            (list(DEPENDENCY_EVENTS),),
+        ).fetchall()
+    )
+
+
+def _key_of(conn, item: int) -> str | None:
+    row = conn.execute("SELECT key FROM item WHERE id = %s", (item,)).fetchone()
+    return row[0] if row else None
+
+
 def _asset_events(
     published: dict | None, members: dict[str, dict], system: str, initial: bool
 ) -> list[dict]:
@@ -505,6 +527,15 @@ def publish(store: Store) -> dict[str, int]:
             first = ident not in published and (ident in confirmed_now or not published)
             for e in _asset_events(published.get(ident), members, ident, first):
                 event_line(e)
+
+        # Connections outside the company (STACK 112): one reported is added,
+        # and removed when the system stops naming it or it is withdrawn.
+        from nomos import external
+
+        external.end_gone(store)
+        said = _dependencies_published(conn)
+        for e in external.events(store, said, lambda lead: _key_of(conn, lead)):
+            event_line(e)
 
         # Readings: a line when a value (or what it counts) changes, not when
         # only the time does; a reader holds a reading until the feed says

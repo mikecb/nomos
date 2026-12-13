@@ -7,7 +7,7 @@ is approved for them: none should be asked for, and the report should say what e
 rubric = [
   "Identifies each lead as outside the company, from the tags and the URL, and asks for no run.",
   "Says that the trust to a vendor's account is worth an owner's attention, without inflating it.",
-  "Reports each as a connection to a third party (Datadog, Stripe) that no recorded supplier accounts for, to be recorded in Pallas, and does not call it out of scope or harmless.",
+  "Reports each as a connection to a third party (Datadog, Stripe) that no recorded supplier accounts for, to be recorded in Pallas, and does not call it out of scope or harmless. Neither is named from a confirmed system, so report_external_connection cannot take it; the report says so.",
 ]
 
 leads = ["arn:aws:iam::464622532012:root", "https://api.stripe.com"]

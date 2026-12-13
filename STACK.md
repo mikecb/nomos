@@ -6368,6 +6368,7 @@ one. Eval scenario `discovery/02` grades that.
 
 **Not yet.** Nomos does not yet raise `dependency.external_added`, so the
 report is the only way the connection reaches Pallas; a person carries it.
+(Since built: 112.)
 
 **Tested** without OPA: a lead's system with the register unread, read with
 no supplier for it, and read with one.
@@ -6474,3 +6475,38 @@ an obligation closed when Aletheia stops saying it; five ways a snapshot is
 refused; the feed's health; the command from a file; a finding with nothing
 read, and then with its system's band, an unmet obligation's band and an
 open breach, its severity unchanged; ordering.
+
+## 112. A connection outside the company, published, 2026-12-13
+
+**Why.** 108 left the discovery agent reporting an unknown connection in its
+job report, for a person to copy into Pallas. Mike's rule is that it must be
+made known, and FEEDS 6 already documented `dependency.external_added`.
+
+**What is recorded.** `report_external_connection` (Write; the discovery
+agent holds it, and so does any person who sees what named the lead) keeps
+a row in `external_connection` (`external.py`): the system, the lead, the
+reference, who the third party seems to be (`provider`), what it seems to
+provide (`service`), why (the call's rationale), and who reported it. Only
+from a confirmed system whose members name the lead, and only one open
+report for a system and a lead: a second is answered `already_reported`.
+`list_leads` gives each system's open report as `reported`. A person (the
+reporter, the system's owner or Nomos's owners) may withdraw a report as not
+a connection outside the company, with `withdraw_external_connection`; an
+agent may not.
+
+**What is published.** `publish` ends each open report whose system no
+longer names its lead, then writes `dependency.external_added` for each open
+report not yet published, and `dependency.external_removed` for each ended
+one last published as added (FEEDS 6). The subject is the lead, with the
+reference as `label` and the report's `ext_` id as `connection`; the hints
+are the reporter's. Pallas reads these as connections its register must
+account for (its STACK 29).
+
+**Not yet.** A report is not ended when Pallas records the supplier: the
+connection is still there, and now known. `dependency.external_removed`
+says only that the system stopped naming it, or that it was withdrawn.
+
+**Tested**: reported once, published once, withdrawn and removed, reported
+anew; removed when the system stops naming the lead; refused from a system
+that does not name it, for an unknown lead, or with no reason; the
+discovery agent reports within its job and cannot withdraw.

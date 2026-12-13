@@ -1022,3 +1022,25 @@ CREATE TABLE IF NOT EXISTS feed_grant (
     granted_at timestamptz NOT NULL,
     PRIMARY KEY (client, feed)
 );
+
+-- Connections outside the company that no recorded supplier accounts for
+-- (STACK 112, nomos/external.py): reported by the discovery agent or a person
+-- from a lead, and published as dependency.external_added until the lead is
+-- no longer named from the system, or someone withdraws it.
+CREATE TABLE IF NOT EXISTS external_connection (
+    id          bigserial PRIMARY KEY,
+    system      text NOT NULL,
+    lead        bigint NOT NULL,
+    reference   text NOT NULL,
+    provider    text,
+    service     text,
+    why         text NOT NULL,
+    reported_by text NOT NULL,
+    via         jsonb NOT NULL,
+    job         bigint,
+    at          timestamptz NOT NULL,
+    ended_at    timestamptz,
+    ended_why   text
+);
+CREATE UNIQUE INDEX IF NOT EXISTS external_connection_open
+    ON external_connection (system, lead) WHERE ended_at IS NULL;

@@ -21,7 +21,8 @@ changes, norms, baselines, retirements and mappings),
 `propose_identity_link`, `record_inferred_fact`, `propose_owner` and
 `list_sources`, `get_coverage` (for an item or a source; a selector or norm
 is not yet), `list_leads`, `get_run` and `request_run` (STACK 82), `list_feeds`
-(STACK 109), and
+(STACK 109), `report_external_connection` and `withdraw_external_connection`
+(STACK 112), and
 `accept_ownership` (STACK 80; an owner is proposed only for an item that
 has none, and accepted or declined, not handed on, so far), and for
 remediation `list_actions`, `plan_remediation`, `request_remediation`,
@@ -137,6 +138,8 @@ effective severity, then age.
 | `list_feeds` | Read | Each feed read from Pallas or Horae: the source and scope it lands in, when it was last read in full, and `stale` past `NOMOS_FEED_STALE_HOURS` (26 by default; STACK 109). A Pallas feed never read is stale. |
 | `list_leads` | Read | References to things not yet inventoried, with what named them, how long they have been open, and the systems they would connect to with the suppliers Pallas's register records for each (`null` where the register is not read; empty where none is recorded, which is unknown). |
 | `get_run` | Read | One collector run: scope, coverage, counts, whether it completed. |
+| `report_external_connection` | Write | Make a connection outside the company known: a lead, the system that names it, who the third party seems to be and what it seems to provide, where no supplier Pallas records accounts for it. Published as `dependency.external_added` (STACK 112). |
+| `withdraw_external_connection` | Write | A person (the reporter, the system's owner or Nomos's owners) says a reported connection is not one outside the company; published as `dependency.external_removed`. |
 | `request_run` | Write | Ask for a collector run over a scope. Applied if the scope is within what is approved for that source; otherwise `outside_scope`. Agents do not collect; this is how they look. |
 
 ### 2.4 Systems and ownership
@@ -461,7 +464,7 @@ Rules
 | Source owner's agent | their source, its runs and coverage | `request_run` | no | no | no |
 | Nomos's owners' agent | all | yes | schema mappings; global suspension | yes; a person commits | no |
 | Audit's agent | all, including `as_of` | no | no | no | no |
-| Discovery agent | job context | `request_run` | no | no | yes |
+| Discovery agent | job context | `request_run`, `report_external_connection` | no | no | yes |
 | Coverage agent | job context, sources, coverage, leads | `request_run`, `propose_source_change` | no | no | yes |
 | Interpretation agent | job context | `record_inferred_fact`, `propose_mapping`, `propose_system`, `propose_owner` | no | no | yes |
 | Identity agent | job context | `propose_identity_link` | no | no | yes |
@@ -487,8 +490,9 @@ looks wrong.
 times → `get_history` for the fact that matters.
 
 **A discovery agent's run.** `get_job` → `list_leads` in its context →
-`get_coverage` → `request_run` for the collectors that would resolve them →
-`complete_job`.
+`get_coverage` → `request_run` for the collectors that would resolve them,
+or `report_external_connection` for a connection outside the company that no
+recorded supplier accounts for → `complete_job`.
 
 **Binding a new sub-control.** The norm agent's job is raised by an
 expected control with no binding. `get_job` → `list_norms` for the class →
