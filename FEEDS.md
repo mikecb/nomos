@@ -546,6 +546,13 @@ whose trailer is missing or counts other than what it holds, and keeps each
 open anomaly as an Anomaly item in `observed/horae` (STACK 103). Closed
 anomalies are read as nothing, so their facts close.
 
+Nomos reads Aletheia's `risk` feed (Aletheia DESIGN 10.8) the same way:
+`nomos/collect/aletheia.py` reads the snapshot whole into
+`observed/aletheia`, scope `aletheia:risk`, one Exposure item per system and
+per obligation, keeping the bands and never money figures. A finding shows
+what is at stake on its system beside its severity, which it never changes
+(STACK 111).
+
 Nomos reads four feeds from Pallas, which Pallas specifies in its own
 [FEEDS.md](https://github.com/mikecb/pallas/blob/main/FEEDS.md) (draft v0.4,
 the common line, schema 2, under `/feeds/v1`). That file is what the reader is written against; this section

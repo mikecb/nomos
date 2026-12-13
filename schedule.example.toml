@@ -34,6 +34,13 @@
 # every = "15m"
 # run = ["collect", "horae", "home", "--url", "https://horae.example.internal"]
 
+# What Aletheia says is at stake on each system (STACK 111), as
+# NOMOS_ALETHEIA_CLIENT_ID, granted `risk` by Aletheia's `grant-feed`.
+# [[source]]
+# name = "aletheia"
+# every = "15m"
+# run = ["collect", "aletheia", "--url", "https://risk.example.internal"]
+
 [cycle]
 every = "1h"
 steps = [

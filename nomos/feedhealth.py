@@ -2,8 +2,8 @@
 
 Every complete read of a feed is a full run of its collector, which notes the
 time in `scope_seen` whether or not it brought anything new: Pallas's feeds
-each in a scope of `observed/pallas`, and each Horae instance's anomalies in
-a scope of `observed/horae`. A feed not read for longer than
+each in a scope of `observed/pallas`, each Horae instance's anomalies in
+a scope of `observed/horae`, and Aletheia's risk feed in `observed/aletheia`. A feed not read for longer than
 `NOMOS_FEED_STALE_HOURS` (26 by default, to cover a daily read) is stale: the
 publisher down, the grant removed, or the identity provider not reached. A
 Pallas feed never read, once any has been, is stale too.
@@ -19,11 +19,11 @@ from __future__ import annotations
 import os
 from datetime import datetime, timedelta
 
-from nomos.collect import horae, pallas
+from nomos.collect import aletheia, horae, pallas
 from nomos.store import Store
 
 STALE_AFTER = timedelta(hours=26)
-GRAPHS = (pallas.GRAPH, horae.GRAPH)
+GRAPHS = (pallas.GRAPH, horae.GRAPH, aletheia.GRAPH)
 
 
 def stale_after() -> timedelta:
@@ -69,6 +69,11 @@ def feeds(store: Store) -> list[dict]:
                  "source": g, "scope": scope}
                 | _health(at, now)
             )  # fmt: skip
+        if g == aletheia.GRAPH:
+            out.append(
+                {"publisher": "aletheia", "feed": aletheia.FEED, "source": g, "scope": scope}
+                | _health(at, now)
+            )
     return out
 
 
