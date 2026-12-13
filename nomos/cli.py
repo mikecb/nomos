@@ -120,6 +120,7 @@ def _main(argv: list[str] | None = None) -> int:
             "kubernetes",
             "unifi",
             "horae",
+            "aletheia",
             "sign-in",
             "usage",
         ],  # fmt: skip
@@ -213,7 +214,7 @@ def _main(argv: list[str] | None = None) -> int:
     c.add_argument(
         "--file",
         help="for a directory: a SCIM export; for pallas: one feed's snapshot; for horae: "
-        "its anomalies snapshot; for aws, "
+        "its anomalies snapshot; for aletheia: its risk snapshot; for aws, "
         "aws-last-accessed, gcp, gcp-recommender, kubernetes and unifi: responses recorded to a file; for usage: what `petrify show --json` "
         "wrote of the audit log",
     )
@@ -633,6 +634,24 @@ def _main(argv: list[str] | None = None) -> int:
         print(
             f"{reading.scope}: {reading.open} open anomalies of {reading.records} records; "
             f"{stats.opened} facts new, {stats.closed} closed"
+        )
+        for key in reading.skipped:
+            print(f"  skipped, not readable as a record: {key}")
+    elif args.cmd == "collect" and args.source == "aletheia":
+        from nomos.collect import aletheia
+
+        if args.target or bool(args.url) == bool(args.file):
+            print("aletheia reads its risk feed: --url BASE or --file PATH", file=sys.stderr)
+            return 2
+        fetch = aletheia.file_fetch(args.file) if args.file else aletheia.url_fetch(args.url)
+        try:
+            stats, reading = aletheia.collect(store, fetch)
+        except (aletheia.Incomplete, aletheia.Unreadable, ValueError, OSError) as e:
+            print(f"aletheia: {e}", file=sys.stderr)
+            return 1
+        print(
+            f"{reading.scope}: {reading.systems} systems and {reading.obligations} obligations "
+            f"of {reading.records} records; {stats.opened} facts new, {stats.closed} closed"
         )
         for key in reading.skipped:
             print(f"  skipped, not readable as a record: {key}")

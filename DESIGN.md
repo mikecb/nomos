@@ -697,6 +697,15 @@ In time Aletheia may inform that decision, by saying what an outside
 obligation or a first-tier system tends to add to what a deviation costs;
 the rule stays fixed and visible, and the owner still sets it.
 
+What Aletheia says is at stake is shown beside a finding, never folded into
+it. Nomos reads Aletheia's `risk` feed (Aletheia DESIGN 10.8): the band of
+each system's exposure, and the band it would be in if the controls meeting
+an obligation failed. A finding shows its system's band and, where its norm
+is bound to a sub-control expected of that system, the band if that failed;
+a person or agent may list findings in that order. Severity, routing and
+deadlines do not read it: they stay this fixed rule, so the same deviation
+is not counted twice, once by Nomos and once by Aletheia.
+
 Norms are versioned in the normative graphs with the same two clocks as
 facts. A change to a norm never rewrites history: findings under the old
 version closed because the norm changed, and are recorded as closed for that

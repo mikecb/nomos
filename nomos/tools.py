@@ -70,6 +70,7 @@ from nomos import (
     route,
     severity,
     sources,
+    stake,
     systems,
 )
 from nomos.authority import NotFound, Scope
@@ -195,6 +196,11 @@ def _finding_rows(store: Store, where: str, args: tuple) -> list[dict]:
 def _findings(store: Store, rows: list[dict]) -> list[dict]:
     standing = answers.standing(store, [r["id"] for r in rows])
     who = _summaries(store, {r["item"] for r in rows})
+    # What Aletheia says is at stake on each (STACK 111): shown beside the
+    # severity, never part of it. Absent until Aletheia's feed is read.
+    at = {r["id"]: r["at_stake"] for r in rows if "at_stake" in r} or stake.of_findings(
+        store, [r["id"] for r in rows]
+    )
     out = []
     for r in rows:
         s = standing[r["id"]]
@@ -213,8 +219,13 @@ def _findings(store: Store, rows: list[dict]) -> list[dict]:
                 why_opened=r["why"],
                 reasons=[d.get("reason", "") for d in r["deviations"] or []],
             )
+            | ({"at_stake": _stake(at[r["id"]])} if r["id"] in at else {})
         )
     return out
+
+
+def _stake(at: dict) -> dict:
+    return at | {"read_at": _t(at["read_at"])}
 
 
 def _system_ids(store: Store, items) -> dict[int, list[str]]:
@@ -935,11 +946,20 @@ def list_systems(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
     "list_findings",
     "Read",
     "Findings on the caller's items or under norms they own, most severe and oldest first. "
-    "Severity is effective severity: the norm's base, raised by the rule shown.",
+    "Severity is effective severity: the norm's base, raised by the rule shown. Once "
+    "Aletheia's risk feed is read, each carries at_stake: the band of its system's exposure "
+    "and the band if what it bears on failed, as Aletheia says; order=at_stake lists the most "
+    "at stake first.",
     state={"type": "string", "enum": ["open", "resolved", "all"]},
     severity={"type": "string", "enum": ["critical", "high", "medium", "low"]},
     norm={"type": "string"},
     owner={"type": "string", "description": "only those this person (per_) answers for"},
+    order={
+        "type": "string",
+        "enum": ["severity", "at_stake"],
+        "description": "severity (the default), or what Aletheia says is at stake on the "
+        "finding's system, most first, then severity; severity itself is unchanged",
+    },
     cursor={"type": "string"},
     limit={"type": "integer", "minimum": 1, "maximum": 200},
 )
@@ -969,6 +989,13 @@ def list_findings(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict
         ).fetchone()
         to = route.recipients(store, {r["item"] for r in rows}) if row else {}
         rows = [r for r in rows if to.get(r["item"]) and to[r["item"]].item == row[0]]
+    if args.get("order") == "at_stake":
+        at = stake.of_findings(store, [r["id"] for r in rows])
+        for r in rows:
+            if r["id"] in at:
+                r["at_stake"] = at[r["id"]]
+        # Stable: within one band, most severe and oldest first, as before.
+        rows.sort(key=lambda r: stake.rank(r.get("at_stake")), reverse=True)
     start = int(args["cursor"]) if args.get("cursor") else 0
     limit = int(args.get("limit") or PAGE)
     page = rows[start : start + limit]

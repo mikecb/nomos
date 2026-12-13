@@ -222,6 +222,10 @@ def test_from_what_is_waiting_to_the_finding_and_its_item(store, w2, dev):  # no
     assert "acct" in i and "bob" in i and "you answer for this" in i
     assert "part_of" in i and "org" in i and ">name<" in i and "current" in i
     assert f'href="/findings/{finding}"' in i
+    # Ordered by what Aletheia says is at stake, though nothing is read yet.
+    listed = client.get("/findings?order=at_stake")
+    assert listed.status_code == 200 and "most at stake first" in listed.text
+    assert f'href="/findings/{finding}"' in listed.text
 
 
 def test_what_a_person_may_not_see_is_not_found(store, world, dev):  # noqa: F811

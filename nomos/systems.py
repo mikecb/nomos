@@ -248,8 +248,9 @@ def _check(rule: dict) -> None:
 
 # What is observed about a system, not part of it: never a member, so never
 # published as `asset.added` (nomos#104: an anomaly read from Horae would go
-# back to Horae through the horae-nomos connector).
-NOT_ASSETS = ("Anomaly",)
+# back to Horae through the horae-nomos connector; what Aletheia says is at
+# stake on a system is Aletheia's, STACK 111).
+NOT_ASSETS = ("Anomaly", "Exposure")
 
 
 def _assets(store: Store, items: set[int]) -> set[int]:

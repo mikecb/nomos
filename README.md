@@ -437,7 +437,18 @@ export NOMOS_HORAE_CLIENT_ID=... NOMOS_HORAE_CLIENT_SECRET=...
 uv run nomos collect horae home --url https://horae.example.internal
 ```
 
-A feed from Pallas or Horae not read in full for 26 hours
+Aletheia, the risk engine, is read the same way (STACK 111), with the
+client Nomos reads Pallas with unless `NOMOS_ALETHEIA_CLIENT_ID` names
+another, once Aletheia's risk function has granted it the `risk` feed
+(`aletheia grant-feed`). Each finding then shows what is at stake on its
+system, as Aletheia's bands, and `list_findings` can order by it. A
+finding's severity is unchanged by it.
+
+```bash
+uv run nomos collect aletheia --url https://risk.example.internal
+```
+
+A feed from Pallas, Horae or Aletheia not read in full for 26 hours
 (`NOMOS_FEED_STALE_HOURS`) is shown stale, and so is whatever rests on it,
 such as control results resting on Pallas's expected controls (STACK 109):
 

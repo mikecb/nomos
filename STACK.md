@@ -6430,3 +6430,47 @@ findings feed, what a reading counts, a quiet publish adding nothing, the
 backlog and change counts a month on, retirement with the system; the
 coverage share from given results; and the conformance kit on the new feed.
 
+## 111. What is at stake, from Aletheia, 2026-12-13
+
+**Why.** Aletheia publishes a `risk` feed (its DESIGN 10.8) and has granted
+it to Nomos, bands only, so that findings can be ordered by what is at
+stake. Nothing read it. DESIGN 7.2 keeps severity a fixed rule that never
+reads Aletheia, so the feed is shown beside a finding and may order a list,
+and changes nothing else.
+
+**What is read.** `nomos collect aletheia --url BASE` (or `--file`) reads the
+snapshot from Aletheia's web view whole into `observed/aletheia`, scope
+`aletheia:risk`, signed in as `NOMOS_ALETHEIA_CLIENT_ID`, else the client
+that reads Pallas, else `NOMOS_ALETHEIA_TOKEN` (static tokens need
+`NOMOS_ALLOW_STATIC_TOKENS=1`). A snapshot without its trailer, whose count
+disagrees, that says `more`, or of another feed or version is refused and
+nothing is read. Each record is an `Exposure` item (`aletheia_exposure`):
+for a system, `kind`, `system`, `band`, `active_risks`, `breach_open` and each
+`scope`; for an obligation, `kind`, `system`, `sub_control`, `met` and
+`band_if_failed`. A key that is not a `sys_` identifier is skipped. Money
+figures are never kept. An Exposure is never an asset of a system
+(`systems.NOT_ASSETS`), and the baseline agent's survey of usual settings
+leaves it out. The feed is in `list_feeds` and goes stale as the others do
+(109). `schedule.example.toml` reads it every 15 minutes.
+
+**What is shown.** Once the feed has been read, every finding the tools
+shape (`list_findings`, `get_finding`, `list_my_actions` and the rest)
+carries `at_stake` (`stake.py`): its system (the lowest-numbered one its item
+is a member of, as the severity rule takes it), `known` (false where
+Aletheia said nothing of that system, which is not low), the system's
+`band` and `breach_open`, `sub_controls` (each expected sub-control of the
+system that the finding's norm is bound to for its item's class, with
+`met` and `band_if_failed`), the worst `band_if_failed` among them, and
+`read_at` and `stale`. `list_findings` takes `order=at_stake`: the band if
+failed, else the system's band, then an open breach, most first, and within
+that the usual order; the web view's Findings page offers it and shows the
+band. Before any read, nothing is added.
+
+**Not changed.** Effective severity, routing, deadlines, escalation and the
+`findings` feed do not read it.
+
+**Tested**: a snapshot read, figures dropped, an unreadable key skipped and
+an obligation closed when Aletheia stops saying it; five ways a snapshot is
+refused; the feed's health; the command from a file; a finding with nothing
+read, and then with its system's band, an unmet obligation's band and an
+open breach, its severity unchanged; ordering.

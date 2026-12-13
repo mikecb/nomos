@@ -478,7 +478,7 @@ def _usual(store: Store) -> list[dict]:
         "SELECT v.class, v.type, dp.name, dv.v, array_agg(v.id ORDER BY v.id) FROM item v "
         "JOIN fact_current f ON f.s = v.id AND f.g = v.g AND NOT f.o_is_item "
         "JOIN dict_predicate dp ON dp.id = f.p JOIN dict_value dv ON dv.id = f.o "
-        "WHERE v.g = %s AND v.class NOT IN ('Person', 'Team', 'Lead', 'ExpectedControl') "
+        "WHERE v.g = %s AND v.class NOT IN ('Person', 'Team', 'Lead', 'ExpectedControl', 'Exposure') "
         "AND dv.v IN ('true', 'false') GROUP BY 1, 2, 3, 4",
         (store.graph(reconcile.VIEW),),
     ).fetchall()

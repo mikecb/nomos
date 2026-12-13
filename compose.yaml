@@ -54,7 +54,12 @@ x-nomos: &nomos
     NOMOS_HORAE_CLIENT_ID: ${NOMOS_HORAE_CLIENT_ID:-}
     NOMOS_HORAE_CLIENT_SECRET: ${NOMOS_HORAE_CLIENT_SECRET:-}
     NOMOS_HORAE_TOKEN: ${NOMOS_HORAE_TOKEN:-}
-    # What is read from Pallas and Horae is shown stale when its feed has not
+    # And for reading Aletheia's risk feed (STACK 111); without it, the Pallas
+    # client above, else NOMOS_ALETHEIA_TOKEN.
+    NOMOS_ALETHEIA_CLIENT_ID: ${NOMOS_ALETHEIA_CLIENT_ID:-}
+    NOMOS_ALETHEIA_CLIENT_SECRET: ${NOMOS_ALETHEIA_CLIENT_SECRET:-}
+    NOMOS_ALETHEIA_TOKEN: ${NOMOS_ALETHEIA_TOKEN:-}
+    # What is read from Pallas, Horae and Aletheia is shown stale when its feed has not
     # been read in full for this many hours (STACK 109).
     NOMOS_FEED_STALE_HOURS: ${NOMOS_FEED_STALE_HOURS:-26}
     # Tokens for sources read by `collect`, where one is read.

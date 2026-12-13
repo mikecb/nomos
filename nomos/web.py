@@ -368,13 +368,15 @@ decline it, and have it prepared again.</p>{% endif %}
 <label>Severity<select name="severity"><option value="">any</option>{% for v in levels|reverse %}<option{{ " selected" if q.severity == v }}>{{ v }}</option>{% endfor %}</select></label>
 <label>Norm<input type="text" name="norm" value="{{ q.norm }}"></label>
 <label>Who answers (“me”, or a per_ identifier)<input type="text" name="owner" value="{{ q.owner }}"></label>
+<label>Order<select name="order">{% for v, label in (("", "most severe"), ("at_stake", "most at stake")) %}<option value="{{ v }}"{{ " selected" if q.order == v }}>{{ label }}</option>{% endfor %}</select></label>
 <button class="primary">List</button></form>
-<p class="muted">On items you own or under norms you own, most severe and oldest first.</p>
-<div class="wrap"><table><tr><th>Severity</th><th>Finding</th><th>Item</th><th>State</th><th class="nowrap">Since</th></tr>
+<p class="muted">On items you own or under norms you own, {% if q.order == "at_stake" %}most at stake first, as Aletheia says, then most severe{% else %}most severe and oldest first{% endif %}. At stake is Aletheia's band for the system, and if what the finding bears on failed; it never changes the severity.</p>
+<div class="wrap"><table><tr><th>Severity</th><th>Finding</th><th>Item</th><th>At stake</th><th>State</th><th class="nowrap">Since</th></tr>
 {% for f in r.findings %}<tr><td class="sev-{{ f.severity.effective }}">{{ f.severity.effective }}</td>
 <td><a href="/findings/{{ f.id }}">{{ f.observed.untrusted_title }}</a><br><span class="muted">{{ f.norm }}</span></td>
-<td>{{ item(f.item) }}</td><td>{{ f.state }}</td><td class="nowrap">{{ f.since|day }}</td></tr>{% else %}
-<tr><td colspan="5" class="muted">None.</td></tr>{% endfor %}</table></div>
+<td>{{ item(f.item) }}</td><td>{% if f.at_stake and f.at_stake.known %}{{ f.at_stake.band or "unbudgeted" }}{% if f.at_stake.band_if_failed %}, {{ f.at_stake.band_if_failed }} if failed{% endif %}{% if f.at_stake.breach_open %}, breach open{% endif %}{% if f.at_stake.stale %} <span class="muted">(stale)</span>{% endif %}{% elif f.at_stake %}<span class="muted">not known</span>{% endif %}</td>
+<td>{{ f.state }}</td><td class="nowrap">{{ f.since|day }}</td></tr>{% else %}
+<tr><td colspan="6" class="muted">None.</td></tr>{% endfor %}</table></div>
 {% if r.cursor %}<p><a href="/findings?{{ more }}">More</a></p>{% endif %}{% endblock %}""",
     "systems.html": """{% extends "base.html" %}{% from "macros.html" import item %}{% block main %}
 <h1>Systems</h1>
@@ -1084,10 +1086,11 @@ def create_app(
         return page(request, "reach.html", title="Reach", g=g)
 
     def findings_list(request: Request, p: auth.Principal):
-        fields = ("state", "severity", "norm", "owner", "cursor")
+        fields = ("state", "severity", "norm", "owner", "order", "cursor")
         q = {k: request.query_params.get(k, "").strip() for k in fields}
         q["state"] = q["state"] if q["state"] in ("open", "resolved", "all") else "open"
-        args = {k: q[k] for k in ("state", "severity", "norm", "cursor") if q[k]}
+        q["order"] = q["order"] if q["order"] == "at_stake" else ""
+        args = {k: q[k] for k in ("state", "severity", "norm", "order", "cursor") if q[k]}
         if q["owner"]:
             me = q["owner"] == "me"
             args["owner"] = tools.call(store, p, "whoami", {})["person"]["id"] if me else q["owner"]
