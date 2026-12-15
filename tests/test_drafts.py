@@ -148,3 +148,56 @@ def test_every_write_can_be_tried_first_and_a_dry_run_keeps_nothing(store, peopl
     assert use(
         store, bob_agent, "draft_human_action", dry_run="yes", **(args | {"idempotency_key": "b2"})
     )["error"] == ("invalid_input")
+
+
+def test_a_system_is_split_by_a_draft_its_owner_commits(store, people):  # noqa: F811
+    from nomos import systems
+    from tests.test_answers import G
+
+    other = {"under": {"graph": G, "key": "other"}}
+    id_ = decide.propose_system(store, people("bob"), "other", other, owner=rec(store, "acct"))
+    ident = decide.confirm_system(store, people("bob"), id_)
+    assert [r["members"] for r in systems.listing(store) if r["id"] == id_] == [2]
+
+    # An agent drafts it: a new name, and a rule that leaves w2 out and
+    # takes in the other repository.
+    agent = people("bob", actor="agent:tidy")
+    d = draft(store, agent, "amend_system", rationale="w2 is its own thing", system=ident,
+              name="other repo", rule={"class": "Repository"})  # fmt: skip
+    assert d["outcome"] == "drafted" and d["may_commit"]
+    says = d["observed"]["untrusted_says"]
+    assert "Rename" in says and "'other repo'" in says
+    assert "hold 2 items, 1 of those it holds now leaving it and 1 joining" in says
+    # Nothing has moved yet; cy, who neither owns it nor runs Nomos, may not commit it.
+    assert [r["members"] for r in systems.listing(store) if r["id"] == id_] == [2]
+    with pytest.raises(auth.Forbidden, match="not yours"):
+        drafts.commit(store, people("cy"), number(d))
+    with pytest.raises(auth.Forbidden, match="not an agent"):
+        drafts.commit(store, agent, number(d))
+
+    drafts.commit(store, people("bob"), number(d))
+    (row,) = [r for r in systems.listing(store) if r["id"] == id_]
+    assert (row["name"], row["rule"], row["members"], row["identifier"]) == (
+        "other repo", {"class": "Repository"}, 2, ident,
+    )  # fmt: skip
+    assert [x["action"] for x in decide.ledger(store, 2)] == ["commit_draft", "amend_system"]
+
+    # Drafted against a name that has since changed, it cannot be committed.
+    d2 = draft(store, agent, "amend_system", key="k2", system=ident, name="again")
+    decide.amend_system(store, people("dee"), id_, name="renamed")
+    with pytest.raises(drafts.Stale):
+        drafts.commit(store, people("bob"), number(d2))
+
+
+def test_what_an_amendment_may_say(store, people):  # noqa: F811
+    from tests.test_answers import G
+
+    other = {"under": {"graph": G, "key": "other"}}
+    id_ = decide.propose_system(store, people("bob"), "other", other, owner=rec(store, "acct"))
+    ident = decide.confirm_system(store, people("bob"), id_)
+    bob = people("bob")
+    assert draft(store, bob, "amend_system", system="sys_NOPE", name="x")["field"] == "system"
+    assert draft(store, bob, "amend_system", system=ident)["field"] == "args"
+    assert draft(store, bob, "amend_system", system=ident, name=" ")["field"] == "name"
+    for bad in ({"label": "x"}, {"class": "Nothing"}, "Workload"):
+        assert draft(store, bob, "amend_system", system=ident, rule=bad)["field"] == "rule", bad

@@ -1745,7 +1745,9 @@ def _draft(store: Store, s: Scope, ident: str) -> dict:
     "{action, on?}, lift_stop {stop}, grant_role {person}, revoke_role {person}, "
     "approve_source_scope {source, pattern}, set_source_owner {source, owner}, add_source "
     "{name, spec: {every, run, graph?, on_request?, timeout?}, as a [[source]] in the "
-    "schedule file, whose run is a `collect` command}, retire_source {name}. Nothing "
+    "schedule file, whose run is a `collect` command}, retire_source {name}, amend_system "
+    "{system: a sys_ identifier, name?, rule?: {under: {graph, key}}, {class, type?, where?} "
+    "or {any: [rules]}}, which the system's owner commits. Nothing "
     "takes effect until they do. Returns what committing would do, its what-if for norms, "
     "who may commit it, and the link to send them.",
     required=("kind", "args"),

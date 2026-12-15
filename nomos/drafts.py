@@ -30,6 +30,7 @@ from nomos import (
     rules,
     severity,
     sources,
+    systems,
     teams,
     whatif,
 )
@@ -283,6 +284,81 @@ def _check_retire_source(store: Store, args: dict) -> dict:
     return {"name": args["name"]}
 
 
+def _system(store: Store, key: str) -> tuple[int, str, dict, int | None]:
+    """A confirmed system by its sys_ identifier: its number, name, rule and owner."""
+    for r in systems.listing(store):
+        if r["identifier"] == key and r["state"] == "confirmed":
+            owner = store.conn.execute(
+                "SELECT owner FROM system WHERE id = %s", (r["id"],)
+            ).fetchone()[0]
+            return r["id"], r["name"], r["rule"], owner
+    raise ValueError(f"system: no confirmed system {key}")
+
+
+def _check_amend_system(store: Store, args: dict) -> dict:
+    """A new name, a new membership rule, or both, for a confirmed system.
+    The rule is in Nomos's own form: {under: {graph, key}}, {class, type?,
+    where?} or {any: [rules]}."""
+    _need(args, "system")
+    id_, _name, _rule, _owner = _system(store, args["system"])
+    name, rule = args.get("name"), args.get("rule")
+    if name is None and rule is None:
+        raise ValueError("args: a new name, a new rule, or both")
+    out: dict = {"system": args["system"]}
+    if name is not None:
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("name: a name, not empty")
+        out["name"] = name.strip()
+    if rule is not None:
+        if not isinstance(rule, dict):
+            raise ValueError("rule: {under: {graph, key}}, {class, type?, where?} or {any: [...]}")
+        try:
+            systems._check(rule)
+        except ValueError as e:
+            raise ValueError(f"rule: {e}") from e
+        same = store.conn.execute(
+            "SELECT id FROM system WHERE state <> 'retired' AND rule = %s AND id <> %s LIMIT 1",
+            (Jsonb(rule), id_),
+        ).fetchone()
+        if same:
+            raise ValueError(f"rule: already the rule of system {same[0]}")
+        if not systems._members(store, rule):
+            raise ValueError("rule: holds nothing Nomos has")
+        out["rule"] = rule
+    return out
+
+
+def _amend_says(store: Store, a: dict) -> str:
+    id_, name, _rule, _owner = _system(store, a["system"])
+    said = []
+    if "name" in a and a["name"] != name:
+        said.append(f"Rename {a['system']} from {name!r} to {a['name']!r}")
+    if "rule" in a:
+        now = {
+            r[0]
+            for r in store.conn.execute("SELECT view FROM system_member WHERE system = %s", (id_,))
+        }
+        item = reconcile.view_item(store, systems.GRAPH, f"system:{id_}")
+        then = systems._assets(store, systems._members(store, a["rule"])) - {item}
+        said.append(
+            f"Change {a['system']}'s membership rule to {_canon(a['rule'])}: it would hold "
+            f"{len(then)} items, {len(now - then)} of those it holds now leaving it and "
+            f"{len(then - now)} joining"
+        )
+    return "; ".join(said) or f"Leave {a['system']} as it is"
+
+
+def _may_amend(store: Store, args: dict) -> set[int]:
+    _id, _name, _rule, owner = _system(store, args["system"])
+    mine = {answers.person_of(store, owner)} if owner else set()
+    return (mine - {None}) | _owners(store)
+
+
+def _amend(store: Store, p: Principal, a: dict) -> None:
+    id_, *_ = _system(store, a["system"])
+    decide.amend_system(store, p, id_, name=a.get("name"), rule=a.get("rule"))
+
+
 def _spec_words(spec: dict) -> str:
     out = f"every {spec['every']}, `nomos {' '.join(spec['run'])}`"
     if spec.get("on_request"):
@@ -416,6 +492,16 @@ KINDS: dict[str, Kind] = {
             basis=lambda s, a: sources.definitions(s).get(a["name"]),
             says=lambda s, a: f"Stop reading the source {a['name']}; what it read stays",
             commit=lambda s, p, a: sources.retire_definition(s, p, a["name"]),
+        ),
+        Kind(
+            "amend_system",
+            _check_amend_system,
+            basis=lambda s, a: dict(
+                zip(("name", "rule"), _system(s, a["system"])[1:3], strict=True)
+            ),
+            says=_amend_says,
+            commit=_amend,
+            may=_may_amend,
         ),
         Kind(
             "revoke_role",
