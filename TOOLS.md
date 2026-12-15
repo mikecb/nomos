@@ -4,12 +4,12 @@ Status: draft v0.3 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md),
 [STACK.md](STACK.md) and [FEEDS.md](FEEDS.md)
 
 The tool interface is how every agent, a person's or the platform's, works
-with Nomos. It is served over the Model Context Protocol. There are 62
-tools, each named for a task someone actually has. All 62 are built
+with Nomos. It is served over the Model Context Protocol. There are 63
+tools, each named for a task someone actually has. All 63 are built
 (STACK 25, 27, 32, 52, 54, 64, 66, 68, 77, 80, 82, 83, 84, 85, 86, 87, 88, 89, 90, 94): `whoami`, `list_my_actions`, `search_items`, `get_item`,
 `explain_view`, `get_history`, `diff`, `find_path`, `evaluate`, `get_system`
 and `assert_not_same` (STACK 85), `propose_system` and `assert_attribute`
-(STACK 86), `get_document`, `get_instances` and `propose_mapping` (STACK 87),
+(STACK 86), `amend_system` (STACK 114), `get_document`, `get_instances` and `propose_mapping` (STACK 87),
 `set_notifications` (STACK 89),
 `list_norms`, `get_norm`, `propose_norm` and `propose_baseline` (STACK 83),
 `propose_retirement` (STACK 84), `get_neighbourhood`, `draft_human_action`, `get_approval`, `reach`, `what_if`, `list_eval_standing` (STACK 102),
@@ -148,8 +148,9 @@ effective severity, then age.
 |---|---|---|
 | `list_systems` | Read | Systems the caller can see, confirmed and candidate: candidates proposed to the caller, and those with no likely owner (`unclaimed`). |
 | `get_system` | Read | One system: owner, membership rule, composition, each catalog attribute with its basis, the evidence of who operates it, and its control results. Built (STACK 85): who operates it is the accounts and organisations its members sit in, as the catalog feed gives it; a candidate is named by its number. |
-| `propose_system` | Write | A candidate system: a membership rule, the evidence that the items belong together, and a likely owner. Always a proposal to that person. Built (STACK 86); with no likely owner the candidate is unclaimed, and whoever confirms it owns it. The interpretation agent holds it (STACK 91). |
+| `propose_system` | Write | A candidate system: a membership rule (`under` an item, by class, type and `where`, `any` or `all` of other rules, any of them with `except`, STACK 114), the evidence that the items belong together, and a likely owner. Always a proposal to that person. Built (STACK 86); with no likely owner the candidate is unclaimed, and whoever confirms it owns it. The interpretation agent holds it (STACK 91). |
 | `confirm_system` | Decide | The owner confirms a candidate, with any correction to its name or rule, and may assert its criticality tier against Pallas's wording of it. It then has a permanent identifier and enters the catalog. A candidate with no likely owner is confirmed by whoever takes it, who becomes its owner. |
+| `amend_system` | Decide | The owner, or Nomos's owners, change a confirmed system's name or membership rule. Its identifier stays, so the siblings' links hold; findings stay with their items; members that leave or join are published as `asset.removed` and `asset.added`. To split a system, propose the new one for what leaves, then narrow the old one. A person, not an agent. Built (STACK 114); also `nomos systems amend N --name --rule JSON`. |
 | `assert_attribute` | Decide | The owner states a catalog attribute of their system: data kinds, where it serves, customer-facing, criticality tier, contains AI. An assertion is a source and outranks inference. Built (STACK 86) for a confirmed system, by its owner or Nomos's owners, in the forms of FEEDS 3, `hosted_in` among them. |
 | `propose_owner` | Write | Propose an owner or custodian for an item or system that has none, or a change of one, with evidence. Goes to the proposed person, and to the present owner if there is one. |
 | `accept_ownership` | Decide | Accept, decline or hand on ownership or custody that has been proposed to the caller. |

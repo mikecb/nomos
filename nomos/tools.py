@@ -3299,11 +3299,21 @@ def _rule_from(store: Store, s: Scope, rule, depth: int = 0) -> dict:
     """A membership rule as the caller gives it, with `under` naming an item,
     as Nomos keeps it, with `under` naming that item's oldest source record."""
     if not isinstance(rule, dict) or depth > 4:
-        raise InvalidInput("rule", "an object: {under}, {class, type?, where?} or {any: [...]}")
-    if "any" in rule:
-        if set(rule) != {"any"} or not isinstance(rule["any"], list) or not rule["any"]:
-            raise InvalidInput("rule", "`any` is a list of rules, alone")
-        return {"any": [_rule_from(store, s, r, depth + 1) for r in rule["any"]]}
+        raise InvalidInput(
+            "rule", "an object: {under}, {class, type?, where?}, {any: [...]} or {all: [...]}"
+        )
+    if "except" in rule:
+        rest = {k: v for k, v in rule.items() if k != "except"}
+        if not rest:
+            raise InvalidInput("rule", "`except` leaves something out of another rule")
+        return _rule_from(store, s, rest, depth) | {
+            "except": _rule_from(store, s, rule["except"], depth + 1)
+        }
+    for each in ("any", "all"):
+        if each in rule:
+            if set(rule) != {each} or not isinstance(rule[each], list) or not rule[each]:
+                raise InvalidInput("rule", f"`{each}` is a list of rules, alone")
+            return {each: [_rule_from(store, s, r, depth + 1) for r in rule[each]]}
     if "under" in rule:
         if set(rule) != {"under"} or not isinstance(rule["under"], str):
             raise InvalidInput("rule", "`under` names one item, alone")
@@ -3315,7 +3325,7 @@ def _rule_from(store: Store, s: Scope, rule, depth: int = 0) -> dict:
         ).fetchone()
         return {"under": {"graph": g, "key": key}}
     if set(rule) - {"class", "type", "where"}:
-        raise InvalidInput("rule", "by class, type and where, `under` an item, or `any`")
+        raise InvalidInput("rule", "by class, type and where, `under` an item, `any` or `all`")
     if "where" in rule and not isinstance(rule["where"], dict):
         raise InvalidInput("rule", "`where` is {predicate: value}")
     if not all(isinstance(rule.get(k, ""), str) for k in ("class", "type")):
@@ -3327,7 +3337,8 @@ def _rule_from(store: Store, s: Scope, rule, depth: int = 0) -> dict:
     "propose_system",
     "Write",
     "A candidate system: a name, a membership rule ({under: an item}, everything part of "
-    "it; {class, type?, where?}; or {any: [rules]}), the evidence that its items belong "
+    "it; {class, type?, where?}; {any: [rules]}, the union; or {all: [rules]}, what each "
+    "holds; any of them with except: a rule, what to leave out), the evidence that its items belong "
     "together, and the person likely to own it. Always a proposal to that person, who "
     "confirms or corrects it; with no likely owner, whoever confirms it takes it. Places "
     "nothing until then.",
@@ -3428,6 +3439,56 @@ def assert_attribute(store: Store, p: auth.Principal, s: Scope, args: dict) -> d
     if "tier_version" in after:
         out["tier_version"] = after["tier_version"]
     return out
+
+
+@tool(
+    "amend_system",
+    "Decide",
+    "The system's owner changes its name or membership rule, in the forms propose_system "
+    "takes: to split a system, propose the new one for what leaves, then narrow this one's "
+    "rule (an item may be in both meanwhile, never in neither). Its sys_ identifier never "
+    "changes, so Pallas, Aletheia and Horae keep their links; findings stay with their "
+    "items; members that leave or join are published as asset.removed and asset.added. "
+    "A person, not an agent.",
+    required=("system",),
+    system={"type": "string", "description": "its sys_ identifier"},
+    name={"type": "string", "description": "a new name"},
+    rule={"type": "object", "description": "a new membership rule"},
+)
+def amend_system(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
+    row, _view = _system_row(store, s, args["system"])
+    if row["state"] != "confirmed":
+        raise InvalidInput("system", f"{row['state']}: only a confirmed system is amended")
+    name, rule = args.get("name"), None
+    if name is not None and not name.strip():
+        raise InvalidInput("name", "a name, not blank")
+    if args.get("rule") is not None:
+        rule = _rule_from(store, s, args["rule"])
+        try:
+            systems._check(rule)
+        except ValueError as e:
+            raise InvalidInput("rule", str(e)) from e
+        if not systems._members(store, rule):
+            raise InvalidInput("rule", "holds nothing Nomos has")
+    if name is None and rule is None:
+        raise InvalidInput("name", "a new name or rule, or both")
+    before = _members_of(store, row["id"])
+    decide.amend_system(store, p, row["id"], name=name, rule=rule)
+    after = _members_of(store, row["id"])
+    return {
+        "outcome": "applied",
+        "system": row["identifier"],
+        "name": name or row["name"],
+        "members": len(after),
+        "left": len(before - after),
+        "joined": len(after - before),
+    }
+
+
+def _members_of(store: Store, id_: int) -> set[int]:
+    return {
+        r[0] for r in store.conn.execute("SELECT view FROM system_member WHERE system = %s", (id_,))
+    }
 
 
 DOCUMENT_CAP = 65536  # characters of a document's body returned at once

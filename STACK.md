@@ -6551,3 +6551,42 @@ commits, the identifier stays, membership follows the rule and the ledger
 records the commit and the amendment; a draft overtaken by a rename is
 stale; an unknown system, no change, an empty name and a malformed or empty
 rule are refused.
+
+## 114. Amending a system, and rules that leave things out, 2026-12-15
+
+**Why.** A UniFi site's system (70) holds the network and every client
+the site has seen, because a client is `part_of` the site. Mike wanted
+the network and the devices on it as two systems. 113 lets an agent draft a
+change for the owner to commit at /approvals; an owner's own agent, and the
+command line, still had no way, and a rule could only add (`under`,
+class/type/where, `any`).
+
+**Rules.** Two forms join the three of `systems.py`: `{"all": [rules]}`,
+what every rule holds, and `except`, beside any form, which leaves out
+what another rule holds. The clients of one site are
+`{"all": [{"under": SITE}, {"type": "unifi_client"}]}`; the site without
+them is `{"under": SITE, "except": {"type": "unifi_client"}}`.
+`propose_system` takes both, with `under` naming an item as before.
+
+**Amending.** `amend_system` (Decide, a person: the owner or Nomos's
+owners) changes a confirmed system's name, rule or both, and answers how
+many members it holds now and how many left or joined. A rule that holds
+nothing is refused. `nomos systems amend N --name --rule JSON` does the
+same from the command line, with the rule as Nomos keeps it (`under`
+naming a graph and key); `systems confirm` takes `--rule` too.
+
+**What follows.** The identifier never changes, so Pallas's catalog,
+Aletheia's systems and Horae's `HORAE_NOMOS_SYSTEM` keep pointing at it.
+Findings belong to items and do not move. Placement runs at once:
+members that leave are published as `asset.removed` and those that join
+as `asset.added`, with `system.composition_changed`; readings (110) follow
+at the next publish. To split, propose and confirm the new system first,
+then narrow the old one: an item is briefly in both, never in neither.
+
+**Not yet.** What it means for an item to be
+in two systems at once is not settled; it is allowed, as before.
+
+**Tested**: a system split in two by proposing the new one and amending
+the old, with the removal published and the identifier kept; amend refused
+with nothing to change, a blank name, malformed rules, a rule that holds
+nothing, an agent, or someone who does not own it.

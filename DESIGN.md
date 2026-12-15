@@ -409,7 +409,8 @@ confirm**. An agent groups items into a candidate system from the evidence
 that they belong together (a shared account or project, labels, the
 repositories they are built from, who deploys them, what talks to what),
 names a likely owner, and drafts the membership rule. The owner confirms the
-system, its rule and its attributes, or corrects them. Until then the
+system, its rule and its attributes, or corrects them, and may later amend
+its name or rule, as when one system turns out to be two. Until then the
 candidate is visible as unconfirmed, is not in the catalog feed, and its
 items count as unplaced. A system's identifier never changes once confirmed,
 whatever happens to its name or membership, because two other platforms key

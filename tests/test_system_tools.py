@@ -142,3 +142,66 @@ def test_a_candidate_is_described_as_it_is_confirmed(store, world, issuer):  # n
     made = systems.suggest(store)
     got = attribute(store, issuer, "bob", str(made[0]), "contains_ai", "false")
     assert (got["error"], got["field"]) == ("invalid_input", "system")
+
+
+def amended(store, issuer, who, ident, k, _actor=None, **args):  # noqa: F811
+    """amend_system as `who`; `name` is the tool's, as in proposed()."""
+    from nomos import tools
+
+    p = principal(store, issuer, email=f"{who}@example.org", actor=_actor)
+    try:
+        return tools.call(store, p, "amend_system", args | {"system": ident} | keyed(k))
+    except tools.ToolError as e:
+        return e.payload()
+
+
+def test_a_system_is_split_by_its_owner(store, confirmed, issuer):  # noqa: F811
+    other = item_key(store, "other")
+    # What leaves is proposed first, as its own system: the workloads in `other`.
+    got = proposed(store, issuer, name="Other workloads", owner=item_key(store, "bob"),
+                   rule={"all": [{"under": other}, {"class": "Workload"}]},
+                   evidence="w2 runs from other")  # fmt: skip
+    assert got["would_hold"] == 1
+    new = use(store, issuer, "bob", "confirm_system", system=int(got["system"]),
+              **keyed("c2"))["system"]  # fmt: skip
+    # Meanwhile w2 is in both, never in neither.
+    assert use(store, issuer, "bob", "get_system", system=new)["members"] == 1
+    assert use(store, issuer, "bob", "get_system", system=confirmed)["members"] == 2
+    feeds.publish(store)
+    seen = len(feeds.changes(store, "inventory-changes"))
+
+    # Then the owner narrows the old one; its identifier stays.
+    got = amended(store, issuer, "bob", confirmed, "a", name="Other repository",
+                  rule={"under": other, "except": {"class": "Workload"}})  # fmt: skip
+    assert got == {"outcome": "applied", "system": confirmed, "name": "Other repository",
+                   "members": 1, "left": 1, "joined": 0}  # fmt: skip
+    got = use(store, issuer, "bob", "get_system", system=confirmed)
+    assert got["composition"] == [{"class": "Repository", "count": 1}]
+    assert got["observed"]["untrusted_name"] == "Other repository"
+    assert decide.ledger(store)[0]["action"] == "amend_system"
+    # w2 leaving is published as a removal from the old system, which changed.
+    feeds.publish(store)
+    lines = feeds.changes(store, "inventory-changes")[seen:]
+    assert sorted((x["record"]["type"], x["record"]["system"]) for x in lines
+                  if x.get("record")) == [("asset.removed", confirmed),
+                                          ("system.composition_changed", confirmed)]  # fmt: skip
+
+
+def test_only_the_owner_amends_and_only_in_form(store, confirmed, issuer):  # noqa: F811
+    other = item_key(store, "other")
+
+    def amend(who, k, **args):
+        return amended(store, issuer, who, confirmed, k, **args)
+
+    assert amend("bob", "1")["field"] == "name"  # nothing to change
+    assert amend("bob", "2", name=" ")["field"] == "name"
+    for bad in ({"except": {"class": "Workload"}}, {"all": []}, {"all": [{"under": other}], "x": 1},
+                {"under": other, "except": {"label": "x"}}):  # fmt: skip
+        got = amend("bob", f"r{bad}", rule=bad)
+        assert (got["error"], got["field"]) == ("invalid_input", "rule"), bad
+    got = amend("bob", "3", rule={"under": other, "except": {"under": other}})
+    assert "holds nothing" in got["message"]
+    # Not an agent acting for the owner, and not someone else.
+    assert amend("bob", "4", name="x", _actor="agent:x")["error"] == "not_permitted_for_tier"
+    assert amend("cy", "5", name="x")["error"] == "not_permitted_for_tier"
+    assert use(store, issuer, "bob", "get_system", system=confirmed)["members"] == 2
