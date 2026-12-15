@@ -6510,3 +6510,44 @@ says only that the system stopped naming it, or that it was withdrawn.
 anew; removed when the system stops naming the lead; refused from a system
 that does not name it, for an unknown lead, or with no reason; the
 discovery agent reports within its job and cannot withdraw.
+
+## 113. Changing a system's rule, from a draft, 2026-12-15
+
+**Why.** A system's name and membership rule could be changed only through
+`decide.amend_system`, which nothing called: no command, tool or page. On
+the TrueNAS deployment the UniFi site's system (70) held the network and
+every client on it, and its owner wanted the clients split off as a system
+of their own while the network kept its identifier, which Pallas, Aletheia
+and Horae key on.
+
+**What is built.** `amend_system` is a kind of `draft_human_action`: a
+`sys_` identifier, a new name, a new rule in Nomos's own form (`{under:
+{graph, key}}`, `{class, type?, where?}` or `{any: [...]}`), or both. The
+rule is checked as `propose_system` checks one: well formed, not another
+live system's rule, and holding something. The draft says what committing
+does, including how many items the system would hold, how many of those it
+holds now would leave it and how many would join. It is prepared against the
+system's name and rule, so a draft overtaken by another change cannot be
+committed. The system's owner, or Nomos's owners, commit it in the web view,
+signed in themselves (`amend_system` is person-only, as before); committing
+runs `decide.amend_system`, which keeps the identifier, recomputes
+membership and records the decision in the ledger.
+
+**Splitting a system** is then two acts by its owner: confirm a candidate
+for the part that leaves (`propose_system`, then `confirm_system`), and
+commit the narrower rule for the part that stays. Done in that order, the
+items moving are for a time members of both, which nothing forbids, rather
+than of neither, which would open `placed` findings.
+
+**Not yet.** A rule cannot say "under this item, except these kinds"; a
+narrower rule is a union of kinds, which also takes in the same kinds from
+anywhere else. Whether an item may belong to two systems is not settled
+(DESIGN 6.5 does not say).
+
+**Tested**: an agent drafts a new name and a rule that drops one item and
+takes in another; the draft says so and moves nothing; neither the agent nor
+someone who neither owns the system nor runs Nomos may commit it; the owner
+commits, the identifier stays, membership follows the rule and the ledger
+records the commit and the amendment; a draft overtaken by a rename is
+stale; an unknown system, no change, an empty name and a malformed or empty
+rule are refused.
