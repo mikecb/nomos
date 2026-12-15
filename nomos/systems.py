@@ -13,6 +13,13 @@ A rule is one of:
         every item of a kind, optionally with these values
     {"any": [rule, rule]}
         the union
+    {"all": [rule, rule]}
+        what every rule holds: {"all": [{"under": ...}, {"type": "unifi_client"}]}
+        is the clients of one site
+
+and any of these may carry `"except": rule`, which leaves out what that rule
+holds: {"under": ..., "except": {"type": "unifi_client"}} is a site without
+its clients.
 """
 
 from __future__ import annotations
@@ -236,8 +243,11 @@ def identifier(store: Store, id_: int) -> str | None:
 
 
 def _check(rule: dict) -> None:
-    if "any" in rule:
-        for r in rule["any"]:
+    if "except" in rule:
+        _check(rule["except"])
+        rule = {k: v for k, v in rule.items() if k != "except"}
+    if "any" in rule or "all" in rule:
+        for r in rule.get("any") or rule.get("all") or []:
             _check(r)
     elif "under" in rule:
         if set(rule["under"]) != {"graph", "key"}:
@@ -264,6 +274,12 @@ def _assets(store: Store, items: set[int]) -> set[int]:
 
 
 def _members(store: Store, rule: dict) -> set[int]:
+    if "except" in rule:
+        held = _members(store, {k: v for k, v in rule.items() if k != "except"})
+        return held - _members(store, rule["except"]) if held else held
+    if "all" in rule:
+        parts = [_members(store, r) for r in rule["all"]]
+        return set.intersection(*parts) if parts else set()
     if "any" in rule:
         return set().union(*(_members(store, r) for r in rule["any"]))
     if "under" in rule:

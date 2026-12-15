@@ -271,13 +271,22 @@ def _main(argv: list[str] | None = None) -> int:
     rc = sub.add_parser("reconcile", help="bring the view up to date with the sources")
     rc.add_argument("--full", action="store_true", help="from every record, not only changes")
     sub.add_parser("disagreements", help="where sources differ, and keys that are in doubt")
-    sy = sub.add_parser("systems", help="list, suggest, confirm or retire systems")
+    sy = sub.add_parser("systems", help="list, suggest, confirm, amend or retire systems")
     sy.add_argument(
-        "action", nargs="?", default="list", choices=["list", "suggest", "confirm", "retire"]
+        "action",
+        nargs="?",
+        default="list",
+        choices=["list", "suggest", "confirm", "amend", "retire"],
     )
     sy.add_argument("id", nargs="?", type=int)
     sy.add_argument("--owner", nargs=2, metavar=("GRAPH", "KEY"), help="the owner's source record")
     sy.add_argument("--name")
+    sy.add_argument(
+        "--rule",
+        metavar="JSON",
+        help='a membership rule as Nomos keeps it, e.g. \'{"under": {"graph": G, "key": K}, '
+        '"except": {"type": "unifi_client"}}\'',
+    )
     sub.add_parser("evaluate", help="evaluate adopted norms and settle findings")
     sub.add_parser("results", help="every norm's current result for every item")
     wi = sub.add_parser("what-if", help="what a norm, or a norm retired, would open and close")
@@ -955,16 +964,23 @@ def _main(argv: list[str] | None = None) -> int:
     elif args.cmd == "systems":
         if args.action == "suggest":
             print(f"{len(systems.suggest(store))} candidates proposed")
-        elif args.action in ("confirm", "retire"):
+        elif args.action in ("confirm", "amend", "retire"):
             if args.id is None:
-                print("confirm and retire need a system's number", file=sys.stderr)
+                print(f"{args.action} needs a system's number", file=sys.stderr)
                 return 2
+            rule = json.loads(args.rule) if args.rule else None
             if args.action == "retire":
                 decide.retire_system(store, signed_in(store), args.id)
+            elif args.action == "amend":
+                if args.name is None and rule is None:
+                    print("amend takes --name, --rule or both", file=sys.stderr)
+                    return 2
+                decide.amend_system(store, signed_in(store), args.id, name=args.name, rule=rule)
             else:
                 owner = answers.record(store, *args.owner) if args.owner else None
                 p = signed_in(store)
-                print(decide.confirm_system(store, p, args.id, owner=owner, name=args.name))
+                print(decide.confirm_system(store, p, args.id, owner=owner, name=args.name,
+                                            rule=rule))  # fmt: skip
         for s in systems.listing(store):
             print(
                 f"{s['id']:>3} {s['state']:10} {s['identifier'] or '-':10} {s['name']:20} "

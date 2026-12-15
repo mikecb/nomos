@@ -315,6 +315,10 @@ uv run nomos collect unifi home --url https://192.168.1.1 --pin FINGERPRINT   # 
 uv run nomos adopt norms/unifi
 uv run nomos systems suggest                     # a candidate for the site, named home
 uv run nomos systems confirm N --owner GRAPH KEY # or confirm it on the web, at /systems
+# The site holds the clients it has seen. To give them a system of their own,
+# propose one (propose_system, rule {"all": [{"under": SITE}, {"type": "unifi_client"}]}),
+# confirm it, then leave them out of the site's system:
+uv run nomos systems amend N --rule '{"under": {"graph": G, "key": K}, "except": {"type": "unifi_client"}}'
 uv run nomos evaluate
 ```
 
