@@ -38,6 +38,7 @@ dev = [
     "azure-identity>=1.17",
     "httpx2>=2.16",
     "anthropic>=2.12",
+    "mypy>=2.4.1",
 ]
 
 [build-system]
@@ -57,3 +58,66 @@ ignore = ["E501"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["nomos"]
+
+[tool.mypy]
+# CI runs `mypy`. Every module is checked except the ones listed below, which
+# had errors when type checking was turned on (463 in 46 modules). A new
+# module is checked from the start. To finish one of the old ones, take it
+# off the list and fix what mypy then reports.
+python_version = "3.12"
+files = ["nomos"]
+ignore_missing_imports = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+strict_equality = true
+
+[[tool.mypy.overrides]]
+module = [
+    "nomos.access",
+    "nomos.actuate",
+    "nomos.agents",
+    "nomos.answers",
+    "nomos.api",
+    "nomos.auth",
+    "nomos.authority",
+    "nomos.benchmarks",
+    "nomos.cli",
+    "nomos.collect.aws",
+    "nomos.collect.aws_sso",
+    "nomos.collect.directory",
+    "nomos.collect.github",
+    "nomos.collect.unifi",
+    "nomos.collect.usage",
+    "nomos.collect.workspace",
+    "nomos.controls",
+    "nomos.decide",
+    "nomos.declarations",
+    "nomos.drafts",
+    "nomos.evalbar",
+    "nomos.evals",
+    "nomos.exports",
+    "nomos.external",
+    "nomos.feeds",
+    "nomos.instances",
+    "nomos.jobs",
+    "nomos.loadtest.run",
+    "nomos.mcp",
+    "nomos.notify",
+    "nomos.projection",
+    "nomos.proposals",
+    "nomos.reconcile",
+    "nomos.replies",
+    "nomos.route",
+    "nomos.rules",
+    "nomos.schedule",
+    "nomos.severity",
+    "nomos.sources",
+    "nomos.stake",
+    "nomos.store.store",
+    "nomos.systems",
+    "nomos.teams",
+    "nomos.tools",
+    "nomos.web",
+    "nomos.whatif",
+]
+ignore_errors = true
