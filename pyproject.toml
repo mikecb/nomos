@@ -30,7 +30,7 @@ nomos = "nomos.cli:main"
 [dependency-groups]
 dev = [
     "pytest>=8",
-    "hypothesis>=6",
+    "hypothesis>=6.175.0",
     "ruff>=0.8",
     "jsonschema>=4.26.0",
     "boto3>=1.35",
