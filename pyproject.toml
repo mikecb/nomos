@@ -11,7 +11,7 @@ dependencies = [
     "pyjwt[crypto]>=2.9",
     "python-multipart>=0.0.9",
     "starlette>=0.40",
-    "uvicorn>=0.30",
+    "uvicorn>=0.57.0",
 ]
 
 [project.optional-dependencies]
