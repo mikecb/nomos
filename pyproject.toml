@@ -36,7 +36,7 @@ dev = [
     "boto3>=1.35",
     "google-auth[requests]>=2.30",
     "azure-identity>=1.17",
-    "httpx2>=2.16",
+    "httpx2>=2.18.1",
     "anthropic>=2.12",
     "mypy>=2.4.1",
 ]
