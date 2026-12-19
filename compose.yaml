@@ -10,7 +10,7 @@
 # run on its own, with those (`nomos actuate`, STACK 9 and 54).
 
 x-nomos: &nomos
-  image: ghcr.io/mikecb/nomos:latest
+  image: ${NOMOS_IMAGE:-ghcr.io/mikecb/nomos:latest}
   build: .
   environment: &env
     NOMOS_DATABASE_URL: postgresql://nomos:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db/nomos
