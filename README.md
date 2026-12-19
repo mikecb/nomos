@@ -573,8 +573,8 @@ Where a source may look (`approve_source_scope`) and who owns it
 ### Running with Docker
 
 `compose.yaml` runs PostgreSQL, the schema (`init-db`, on every start),
-the server on port 8480 and a scheduler, from `ghcr.io/mikecb/nomos`, which
-is built on every push to main. The image has OPA 1.23.0, the norms, `gh`
+the server on port 8480 and a scheduler, from `ghcr.io/mikecb/nomos` (see
+[Which image runs](#which-image-runs)). The image has OPA 1.23.0, the norms, `gh`
 (signed in by `GH_TOKEN`) and `kubectl` (with a kubeconfig mounted at
 `/home/nomos/.kube/config`), so every collector and GitHub-issue routing
 work inside it.
@@ -609,6 +609,41 @@ The history test replays simulated change and checks reads of the past:
 ```bash
 uv run python -m nomos.loadtest.history --scale 0.01 --days 60
 ```
+
+### Which image runs
+
+Every image is built from `main` by `.github/workflows/image.yml`, and carries
+signed build provenance and a signed bill of materials.
+
+| Tag | What it is |
+| --- | --- |
+| `edge` | The newest build of `main` |
+| `sha-<commit>` | The build of one commit |
+| `latest`, `0.2.0` | A release: the image already built for the tagged commit, not a rebuild |
+
+`compose.yaml` runs `latest` unless `NOMOS_IMAGE` is set in `.env`.
+`scripts/verified-pull.sh` sets it. It pulls a tag, checks that the image's
+provenance says it was built in this repository, by that workflow, from
+`main`, and only then pins the image's digest in `.env`:
+
+```sh
+scripts/verified-pull.sh --up        # the latest release
+scripts/verified-pull.sh edge --up   # follow main
+```
+
+It needs `docker` and [`gh`](https://cli.github.com). To check an image by
+hand:
+
+```sh
+gh attestation verify oci://ghcr.io/mikecb/nomos@sha256:<digest> \
+  --repo mikecb/nomos \
+  --signer-workflow mikecb/nomos/.github/workflows/image.yml \
+  --source-ref refs/heads/main
+```
+
+To release, raise `version` in `pyproject.toml` in a pull request, then tag
+the merged commit `v<version>` and push the tag. The tag must match the
+version and be on `main`, and the image for that commit must verify.
 
 ## Notice
 
