@@ -565,7 +565,7 @@ holds it now.
    "subject": {"item": "itm_4KQ2", "class": "Host", "type": "unifi_client",
                "label": "Basement hub", "mac": "aa:bb:cc:00:11:22",
                "systems": ["sys_07FR"]},
-   "object": {"item": "itm_09XD", "class": "NetworkDevice", "type": "unifi_switch",
+   "object": {"item": "itm_09XD", "class": "Host", "type": "unifi_device",
               "label": "USW Pro Max 24", "mac": "aa:bb:cc:00:99:01",
               "systems": ["sys_1PJ9"]},
    "sources": ["unifi"],
@@ -602,7 +602,8 @@ through; between two peers neither rests on the other, and `rests_on` is
 **What is left out.**
 
 - People. No line has a Person or a Team at either end, and *can access*,
-  *member of*, *owns*, *manages* and *has custody of* are not published
+  *member of*, *owns*, *manages* and *has custody of* are not published,
+  nor any line with an Identity, Account or Entitlement at either end
   (2.5).
 - Membership of a system. It is on each end as `systems`, and its changes
   are `asset.added` and `asset.removed` (section 6). A system is never an
