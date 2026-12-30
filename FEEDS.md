@@ -1,6 +1,6 @@
 # Nomos — Feeds
 
-Status: draft v0.9 · 2026-12-03 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.10 · 2026-12-30 · companion to [DESIGN.md](DESIGN.md) and
 [STACK.md](STACK.md)
 
 This file specifies what Nomos publishes, so that readers can be written
@@ -19,7 +19,8 @@ freely until the first reader is written.
 Built, in `nomos/feeds.py` ([STACK.md](STACK.md) sections 18 and 26):
 `catalog`, `control-results`, `findings`, the system and asset events
 of `inventory-changes`, and `readings`. Not built: its dependency, tenant, exposure and
-coverage events.
+coverage events. Built since ([STACK.md](STACK.md) section 115): `structure`
+(section 6b).
 `control-results` is computed from Pallas's expected controls as section 8
 assumes them, since Pallas has not yet specified that feed. Readers are service identities from the identity provider, granted
 feeds by client (STACK 21). Where what is built falls short of a
@@ -34,10 +35,13 @@ section below, STACK 18 says so.
 | `findings` | finding | Aletheia |
 | `inventory-changes` | event | Aletheia, Horae (through its Nomos connector) |
 | `readings` | indicator: one count, for the estate, a tier or a system | Aletheia |
+| `structure` (6b) | relationship between two items | Horae (through its Nomos connector) |
 
 Nomos calls nobody. A reader pulls, on its own schedule.
 
-These are the feeds the convention lists for Nomos, and no others.
+The first five are the feeds the convention lists for Nomos. `structure`
+is proposed to the convention (open question 7). It is served, and as with
+every feed nobody reads it until a Nomos owner grants it to a client.
 
 ## 2. Conventions
 
@@ -535,6 +539,130 @@ takes its age from when it last read the feed, not from `at`. When a
 system retires, or no active system has a tier any more, the readings for
 it are retired.
 
+## 6b. `structure`
+
+Status: built 2026-12-30 (STACK 115). Not yet in the convention's list of
+Nomos's feeds (open question 7), and no reader exists yet.
+
+What rests on what. Nomos holds the relationships between the things in the
+estate (DESIGN 5.4): what runs on what, what connects through what, what
+depends on what. A reader that watches behaviour needs them to tell one
+fault from many: twenty signals turning odd at once are one event when the
+things they are read from share a host, a switch or a supplier. Horae has
+asked for this (Horae design 4.10, step 4). On its first deployment the only
+structure it holds is what the home automation hub declares (device, room,
+integration), with no host, network path or supplier in it.
+
+One record per relationship between two items, as Nomos's reconciled view
+holds it now.
+
+```json
+{"feed": "structure", "v": 1, "cursor": "3391207", "op": "upsert",
+ "recorded_at": "2026-12-30T16:40:00Z", "effective_at": "2026-12-29T08:12:00Z",
+ "key": {"subject": "itm_4KQ2", "verb": "connects_to", "object": "itm_09XD"},
+ "record": {
+   "verb": "connects_to",
+   "rests_on": "object",
+   "subject": {"item": "itm_4KQ2", "class": "Host", "type": "unifi_client",
+               "label": "Basement hub", "mac": "aa:bb:cc:00:11:22",
+               "systems": ["sys_07FR"]},
+   "object": {"item": "itm_09XD", "class": "Host", "type": "unifi_device",
+              "label": "USW Pro Max 24", "mac": "aa:bb:cc:00:99:01",
+              "systems": ["sys_1PJ9"]},
+   "sources": ["unifi"],
+   "since": "2026-12-29T08:12:00Z",
+   "ended": null
+ }}
+```
+
+| Field | Meaning |
+|---|---|
+| `verb` | One of the general verbs of DESIGN 5.4, as below. The source's own predicate is not published |
+| `rests_on` | Which end the other needs in order to work: `object`, `subject`, or `null` where the verb says nothing of it. Nomos states it so that no reader guesses it from the verb's name |
+| `subject`, `object` | The item at each end: its identifier, class, type and label as `inventory-changes` gives them (section 6), its MAC address or null, and the active systems it is a member of (empty where none) |
+| `sources` | The sources behind the subject that state this verb, or a predicate mapped to it |
+| `since` | When Nomos first held it |
+| `ended` | Null while it holds; when it ended, on a retiring line |
+
+**Verbs.** The line carries a general verb, never a source's own
+predicate. A predicate reaches the feed only once it is mapped to one of
+these verbs (`nomos/mappings.py`), which a person in Nomos decides. As
+built, the UniFi collector says a client `connects_to` its network (a
+Network item) and is `attached_to` its switch or access point; the second
+is the one in the example above, and it is published once `attached_to`
+is mapped to `connects_to` (open question 6, settled), which a person does
+in each deployment. A `connects_to`
+is published once it has held for an hour and retired once it has been gone
+for an hour, so a phone moving between access points does not fill the feed.
+
+A closed set in version 1:
+
+| `verb` | `rests_on` | Example |
+|---|---|---|
+| `runs_on` | `object` | a workload on a cluster, a container on a host |
+| `part_of` | `object` | a disk of a host, a port of a switch |
+| `contains` | `subject` | the same, where the source states it from the other end |
+| `connects_to` | `object` | a client to its access point or switch port, a switch to its uplink |
+| `depends_on` | `object` | an application on a database, a system on an outside service |
+
+Where sources state one relationship from both ends (`part_of` and
+`contains`), Nomos publishes it once, as `part_of`. `connects_to` is
+published from the thing that is connected to the thing it connects
+through; between two peers neither rests on the other, and `rests_on` is
+`null`.
+
+**What is left out.**
+
+- People. No line has a Person, a Team, an Identity or an Entitlement at
+  either end, and *can access*, *member of*, *owns*, *manages* and *has
+  custody of* are not published (2.5). An Account is published: a cloud
+  account is what much of an estate is part of.
+- Membership of a system. It is on each end as `systems`, and its changes
+  are `asset.added` and `asset.removed` (section 6). A system is never an
+  end of a line.
+- *Built from* and *deployed as*. They say where a thing came from, not
+  what it needs while it runs.
+- Anything not reconciled: observations Nomos has not linked to an item,
+  findings, norms, Anomaly items read from Horae.
+- Relationships neither of whose ends is a member of an active system.
+  One end outside is enough to publish: the switch a member connects
+  through is what a reader is looking for.
+
+**Outside the company.** A `depends_on` whose object is a reported
+connection outside (section 6, dependency events) has `class: "Lead"` and
+the report's `connection` id on the object. Who the third party is stays
+Pallas's to say.
+
+**Changes.** A line when a relationship begins, when either end's
+published fields change, and a retiring line when it ends. When an identity
+link is undone (2.4) the item's relationships are retired and published
+again under the identifiers that result. A retired line stays in the
+snapshot for 90 days, as events do in `inventory-changes`, and then leaves
+it; the changes endpoint keeps it for ever. A `connects_to` whose system is
+retired, or which is no longer seen, is retired an hour later like any
+other that has gone.
+
+**Matching a reader's own things.** Nomos does not know a reader's
+identifiers and publishes none. The joins are the two `inventory-changes`
+already gives: the MAC address, and the system. A reader that watches
+signals it reads from a hub matches the hub's devices to items by `mac`,
+and hangs its own signals under them from what the hub told it. An item
+with no MAC and no system cannot be matched, and a reader should expect
+most signals to reach an item only through their device.
+
+**What it does not say.**
+
+- That a relationship is the only one. A source that could not see a
+  predicate leaves nothing here, and an absent line is not a known
+  absence. Nomos knows which absences are known (`nomos/graph.py`); this
+  version does not publish that (open question 4).
+- Why anything failed. It is what the estate is, never a cause.
+
+**What a reader may do with it.** Read it as structure and nothing more:
+group what it watches under the items it rests on, and weigh a cause on
+the path above an effect before one elsewhere. Nomos's rule holds for it as
+for every feed: it informs and the reader decides.
+
 ## 7. OSCAL
 
 Control results are also exported as one OSCAL 1.1.3 assessment-results
@@ -621,3 +749,25 @@ conforms as soon as it is met.
    primary email the first time. A person with different primary addresses
    in different directories needs the identity rules to have linked them
    first.
+3. **Whether `structure` is published at all** (6b). Settled, 2026-12-30:
+   yes, granted by client like any feed, and that grant is the control. It
+   is the first feed that carries the estate's shape, not a judgement about
+   it: the catalog says a system has 212 workloads, this says which runs on
+   which.
+4. **Known absences in `structure`.** Settled: left out of version 1. An
+   absent line says nothing either way. A reader that groups by what is
+   there can miss a group and is not led to a wrong one. If it is added, it
+   is added as new fields.
+5. **Churn in `connects_to`.** Settled: a `connects_to` is published once
+   it has held for an hour, and retired once it has been gone for an hour.
+   A thing that moved within the hour is shown where it was.
+6. **`attached_to`.** Settled: UniFi's `attached_to` (a client to its
+   switch or access point) is mapped to `connects_to`, so the link is
+   published. Norms and searches written against `connects_to` match it
+   from then on.
+7. **The convention.** Pallas's FEED-CONVENTION.md lists Nomos's feeds,
+   and does not yet list this one; proposed there in a pull request of its
+   own. Until it is listed, the feed is Nomos's alone to change.
+8. **Cost.** Publishing reads every item-to-item fact of the reconciled
+   view under the five verbs on each evaluation. It has not been measured
+   on a real estate, and the snapshot's size is not known.
