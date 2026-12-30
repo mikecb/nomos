@@ -583,7 +583,16 @@ holds it now.
 | `since` | When Nomos first held it |
 | `ended` | Null while it holds; when it ended, on a retiring line |
 
-**Verbs.** A closed set in version 1:
+**Verbs.** The line carries a general verb, never a source's own
+predicate. A predicate reaches the feed only once it is mapped to one of
+these verbs (`nomos/mappings.py`), which a person in Nomos decides. As
+built, the UniFi collector says a client `connects_to` its network (a
+Network item) and is `attached_to` its switch or access point; the second
+is the one in the example above, and it is published only if `attached_to`
+is mapped to `connects_to`. Until then a reader sees the client under its
+network and its site, and not under its switch.
+
+A closed set in version 1:
 
 | `verb` | `rests_on` | Example |
 |---|---|---|
@@ -750,3 +759,7 @@ conforms as soon as it is met.
    retired once it has been gone for an hour. Not settled.
 6. **The convention.** Pallas's FEED-CONVENTION.md lists Nomos's feeds. A
    sixth needs listing there before it is served.
+7. **Cost.** The lines are the item-to-item facts of the reconciled view
+   under five verbs, with each end's class, type, label, MAC address and
+   systems, all of which `feeds.py` already reads for asset events. It has
+   not been measured on a real estate, and the snapshot's size is not known.
