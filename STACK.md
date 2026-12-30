@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.39 · 2026-12-04 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.40 · 2026-12-30 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -6590,3 +6590,47 @@ in two systems at once is not settled; it is allowed, as before.
 the old, with the removal published and the identifier kept; amend refused
 with nothing to change, a blank name, malformed rules, a rule that holds
 nothing, an agent, or someone who does not own it.
+
+## 115. The structure feed, 2026-12-30
+
+`nomos/feeds.py` publishes a sixth feed, `structure` (FEEDS 6b): one line
+per relationship between two items of the reconciled view, for a reader
+that groups what it watches by what it rests on. Horae asked for it.
+
+**What is read.** Every item-to-item fact of the view under `runs_on`,
+`part_of`, `contains`, `connects_to` or `depends_on`, where at least one end
+is a member of a confirmed system and neither end is a Person, Team,
+Identity, Entitlement or System. A source's own predicate is in the view
+under a general verb only once it is mapped (section 87), so
+nothing unmapped is published. Stated from both ends as `part_of` and
+`contains`, a relationship is published once, as `part_of`.
+
+**The line.** The key is subject, verb and object, by the items' keys. The
+record carries the verb, `rests_on` (which end the other needs: the object,
+or the subject for `contains`, or null where two things each connect to the
+other), each end as an asset event gives it with the systems it is a member
+of, the sources behind the subject that state the verb, `since` and
+`ended`.
+
+**Publishing** is the comparison every feed is. A line is written when a
+relationship begins and when what is said of either end changes; `since` is
+kept while the rest holds. One that is gone is retired with `ended`.
+
+**Connections settle.** A `connects_to` is published once it has held for
+an hour and retired once it has been gone for an hour, so a client moving
+between access points is shown where it was, not as a line each move.
+`structure_gone` holds when each published connection was first found
+gone; one that comes back within the hour is never said to have ended.
+
+**The snapshot** keeps a retired line for ninety days, as events are kept,
+and the changes keep it for ever.
+
+**Not built.** Which absences are known (FEEDS 9, question 4). The feed is
+not in Pallas's convention yet (question 7). `attached_to`, UniFi's client
+to its switch or access point, reaches the feed only once a person maps it
+to `connects_to` in the deployment. The cost on a real estate has not been
+measured.
+
+**Tested:** what is published and what is left out, the hour both ways, a
+connection that drops and comes back, a retired system, a relationship
+stated from both ends, peers, and a mapped predicate.

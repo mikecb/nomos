@@ -19,8 +19,8 @@ freely until the first reader is written.
 Built, in `nomos/feeds.py` ([STACK.md](STACK.md) sections 18 and 26):
 `catalog`, `control-results`, `findings`, the system and asset events
 of `inventory-changes`, and `readings`. Not built: its dependency, tenant, exposure and
-coverage events. Proposed and not built: `structure` (section 6b), which no
-reader may rely on until the convention lists it.
+coverage events. Built since ([STACK.md](STACK.md) section 115): `structure`
+(section 6b).
 `control-results` is computed from Pallas's expected controls as section 8
 assumes them, since Pallas has not yet specified that feed. Readers are service identities from the identity provider, granted
 feeds by client (STACK 21). Where what is built falls short of a
@@ -35,12 +35,13 @@ section below, STACK 18 says so.
 | `findings` | finding | Aletheia |
 | `inventory-changes` | event | Aletheia, Horae (through its Nomos connector) |
 | `readings` | indicator: one count, for the estate, a tier or a system | Aletheia |
-| `structure` (proposed, 6b) | relationship between two items | Horae (through its Nomos connector) |
+| `structure` (6b) | relationship between two items | Horae (through its Nomos connector) |
 
 Nomos calls nobody. A reader pulls, on its own schedule.
 
-The first five are the feeds the convention lists for Nomos, and no others.
-`structure` is a proposal: it is served only once the convention lists it.
+The first five are the feeds the convention lists for Nomos. `structure`
+is proposed to the convention (open question 7). It is served, and as with
+every feed nobody reads it until a Nomos owner grants it to a client.
 
 ## 2. Conventions
 
@@ -538,10 +539,10 @@ takes its age from when it last read the feed, not from `at`. When a
 system retires, or no active system has a tier any more, the readings for
 it are retired.
 
-## 6b. `structure` (proposed)
+## 6b. `structure`
 
-Status: a proposal, 2026-12-30. Not built, and not in the convention's list
-of Nomos's feeds. Nothing here binds until both change.
+Status: built 2026-12-30 (STACK 115). Not yet in the convention's list of
+Nomos's feeds (open question 7), and no reader exists yet.
 
 What rests on what. Nomos holds the relationships between the things in the
 estate (DESIGN 5.4): what runs on what, what connects through what, what
@@ -579,7 +580,7 @@ holds it now.
 | `verb` | One of the general verbs of DESIGN 5.4, as below. The source's own predicate is not published |
 | `rests_on` | Which end the other needs in order to work: `object`, `subject`, or `null` where the verb says nothing of it. Nomos states it so that no reader guesses it from the verb's name |
 | `subject`, `object` | The item at each end: its identifier, class, type and label as `inventory-changes` gives them (section 6), its MAC address or null, and the active systems it is a member of (empty where none) |
-| `sources` | The sources that state the relationship |
+| `sources` | The sources behind the subject that state this verb, or a predicate mapped to it |
 | `since` | When Nomos first held it |
 | `ended` | Null while it holds; when it ended, on a retiring line |
 
@@ -588,8 +589,9 @@ predicate. A predicate reaches the feed only once it is mapped to one of
 these verbs (`nomos/mappings.py`), which a person in Nomos decides. As
 built, the UniFi collector says a client `connects_to` its network (a
 Network item) and is `attached_to` its switch or access point; the second
-is the one in the example above, and it is published because `attached_to`
-is to be mapped to `connects_to` (open question 6, settled). A `connects_to`
+is the one in the example above, and it is published once `attached_to`
+is mapped to `connects_to` (open question 6, settled), which a person does
+in each deployment. A `connects_to`
 is published once it has held for an hour and retired once it has been gone
 for an hour, so a phone moving between access points does not fill the feed.
 
@@ -611,10 +613,10 @@ through; between two peers neither rests on the other, and `rests_on` is
 
 **What is left out.**
 
-- People. No line has a Person or a Team at either end, and *can access*,
-  *member of*, *owns*, *manages* and *has custody of* are not published,
-  nor any line with an Identity, Account or Entitlement at either end
-  (2.5).
+- People. No line has a Person, a Team, an Identity or an Entitlement at
+  either end, and *can access*, *member of*, *owns*, *manages* and *has
+  custody of* are not published (2.5). An Account is published: a cloud
+  account is what much of an estate is part of.
 - Membership of a system. It is on each end as `systems`, and its changes
   are `asset.added` and `asset.removed` (section 6). A system is never an
   end of a line.
@@ -636,7 +638,9 @@ published fields change, and a retiring line when it ends. When an identity
 link is undone (2.4) the item's relationships are retired and published
 again under the identifiers that result. A retired line stays in the
 snapshot for 90 days, as events do in `inventory-changes`, and then leaves
-it; the changes endpoint keeps it for ever.
+it; the changes endpoint keeps it for ever. A `connects_to` whose system is
+retired, or which is no longer seen, is retired an hour later like any
+other that has gone.
 
 **Matching a reader's own things.** Nomos does not know a reader's
 identifiers and publishes none. The joins are the two `inventory-changes`
@@ -761,10 +765,9 @@ conforms as soon as it is met.
    switch or access point) is mapped to `connects_to`, so the link is
    published. Norms and searches written against `connects_to` match it
    from then on.
-7. **The convention.** Pallas's FEED-CONVENTION.md lists Nomos's feeds. A
-   sixth needs listing there before it is served; proposed there in a pull
-   request of its own.
-8. **Cost.** The lines are the item-to-item facts of the reconciled view
-   under five verbs, with each end's class, type, label, MAC address and
-   systems, all of which `feeds.py` already reads for asset events. It has
-   not been measured on a real estate, and the snapshot's size is not known.
+7. **The convention.** Pallas's FEED-CONVENTION.md lists Nomos's feeds,
+   and does not yet list this one; proposed there in a pull request of its
+   own. Until it is listed, the feed is Nomos's alone to change.
+8. **Cost.** Publishing reads every item-to-item fact of the reconciled
+   view under the five verbs on each evaluation. It has not been measured
+   on a real estate, and the snapshot's size is not known.
