@@ -588,9 +588,10 @@ predicate. A predicate reaches the feed only once it is mapped to one of
 these verbs (`nomos/mappings.py`), which a person in Nomos decides. As
 built, the UniFi collector says a client `connects_to` its network (a
 Network item) and is `attached_to` its switch or access point; the second
-is the one in the example above, and it is published only if `attached_to`
-is mapped to `connects_to`. Until then a reader sees the client under its
-network and its site, and not under its switch.
+is the one in the example above, and it is published because `attached_to`
+is to be mapped to `connects_to` (open question 6, settled). A `connects_to`
+is published once it has held for an hour and retired once it has been gone
+for an hour, so a phone moving between access points does not fill the feed.
 
 A closed set in version 1:
 
@@ -744,22 +745,26 @@ conforms as soon as it is met.
    primary email the first time. A person with different primary addresses
    in different directories needs the identity rules to have linked them
    first.
-3. **Whether `structure` is published at all** (6b). It is the first feed
-   that carries the estate's shape, not a judgement about it, and it widens
-   what a reader's token can learn: the catalog says a system has 212
-   workloads, this says which runs on which. It is granted by client like
-   any feed, and that grant is the control.
-4. **Known absences in `structure`.** Nomos can tell "nothing connects
-   here" from "nobody could see". A reader grouping by structure is misled
-   by the second. Whether each end should carry the verbs it was read for,
-   or the feed a coverage line per source, is not settled.
-5. **Churn in `connects_to`.** A wireless client changes access point many
-   times a day. Published as it happens, most of the feed would be that.
-   Proposed: a `connects_to` is published once it has held for an hour, and
-   retired once it has been gone for an hour. Not settled.
-6. **The convention.** Pallas's FEED-CONVENTION.md lists Nomos's feeds. A
-   sixth needs listing there before it is served.
-7. **Cost.** The lines are the item-to-item facts of the reconciled view
+3. **Whether `structure` is published at all** (6b). Settled, 2026-12-30:
+   yes, granted by client like any feed, and that grant is the control. It
+   is the first feed that carries the estate's shape, not a judgement about
+   it: the catalog says a system has 212 workloads, this says which runs on
+   which.
+4. **Known absences in `structure`.** Settled: left out of version 1. An
+   absent line says nothing either way. A reader that groups by what is
+   there can miss a group and is not led to a wrong one. If it is added, it
+   is added as new fields.
+5. **Churn in `connects_to`.** Settled: a `connects_to` is published once
+   it has held for an hour, and retired once it has been gone for an hour.
+   A thing that moved within the hour is shown where it was.
+6. **`attached_to`.** Settled: UniFi's `attached_to` (a client to its
+   switch or access point) is mapped to `connects_to`, so the link is
+   published. Norms and searches written against `connects_to` match it
+   from then on.
+7. **The convention.** Pallas's FEED-CONVENTION.md lists Nomos's feeds. A
+   sixth needs listing there before it is served; proposed there in a pull
+   request of its own.
+8. **Cost.** The lines are the item-to-item facts of the reconciled view
    under five verbs, with each end's class, type, label, MAC address and
    systems, all of which `feeds.py` already reads for asset events. It has
    not been measured on a real estate, and the snapshot's size is not known.
