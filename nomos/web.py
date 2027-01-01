@@ -159,7 +159,7 @@ It is for trying Nomos out, never for real use.</p>
     "home.html": """{% extends "base.html" %}{% from "macros.html" import item %}{% block main %}<h1>Waiting on you</h1>
 {% set approvals = a.approvals_to_commit|length + a.remediations_to_approve|length + a.to_decide|selectattr("asks", "equalto", "waiver")|list|length %}
 {% if approvals %}<p class="note"><a href="/approvals">{{ approvals }} approval{{ "s" if approvals > 1 }} to commit</a>: what only you, signed in yourself, can do.</p>{% endif %}
-{% if not (a.findings_to_answer or a.to_decide or a.systems_to_confirm or a.bindings_to_decide or approvals) %}
+{% if not (a.findings_to_answer or a.to_decide or a.systems_to_confirm or a.tiers_to_review or a.bindings_to_decide or approvals) %}
 <p class="muted">Nothing is waiting on you.</p>{% endif %}
 {% if a.findings_to_answer %}<h2>Findings to answer</h2>
 <p class="muted">On items you own. Acknowledge one, ask for a waiver or dispute its norm; until then it
@@ -179,6 +179,14 @@ escalates when it falls due.</p>
 <p class="muted">Nomos found these and thinks you own them. Confirming one names you its owner and sets its tier.</p>
 <div class="wrap"><table><tr><th>System</th><th>Name</th></tr>
 {% for s in a.systems_to_confirm %}<tr><td><a href="/systems/candidates/{{ s.system }}">Candidate {{ s.system }}</a></td><td>{{ s.observed.untrusted_name }}</td></tr>{% endfor %}
+</table></div>{% endif %}
+{% if a.tiers_to_review %}<h2>Tiers to look at again</h2>
+<p class="muted">Aletheia says the outages of these systems, since you last asserted the tier, have cost what a system of another tier does. The tier stays yours to assert: asserting it again, the same or another, answers this.</p>
+<div class="wrap"><table><tr><th>System</th><th>You asserted</th><th>The outages suggest</th><th>Outages</th></tr>
+{% for t in a.tiers_to_review %}{% set e = t.tier_evidence %}<tr><td><a href="/items/{{ t.system }}">{{ t.observed.untrusted_name }}</a><br><span class="muted">{{ t.system }}</span></td>
+<td>{{ e.asserted }}{% if a.criticality_tiers[e.asserted] %}<br><span class="muted">{{ a.criticality_tiers[e.asserted].untrusted_definition }}</span>{% endif %}</td>
+<td>{{ e.suggests }}{% if a.criticality_tiers[e.suggests] %}<br><span class="muted">{{ a.criticality_tiers[e.suggests].untrusted_definition }}</span>{% endif %}</td>
+<td>{{ e.outages if e.outages is not none }}{% if e.stale %} <span class="muted">(stale)</span>{% endif %}</td></tr>{% endfor %}
 </table></div>{% endif %}
 {% if a.bindings_to_decide %}<h2>Control bindings to decide</h2>
 <div class="wrap"><table><tr><th>Binding</th><th>Sub-control</th><th>Class</th><th>Version waiting</th></tr>

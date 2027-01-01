@@ -9,10 +9,13 @@ import pytest
 
 from nomos import cli, feedhealth, severity, stake, systems
 from nomos.collect import aletheia
+from tests.test_answers import w2  # noqa: F401
 from tests.test_auth import issuer  # noqa: F401
 from tests.test_controls import shop  # noqa: F401
 from tests.test_rules import opa  # noqa: F401
 from tests.test_severity import failing, use  # noqa: F401
+from tests.test_system_tools import attribute, confirmed  # noqa: F401
+from tests.test_tools import world  # noqa: F401
 
 
 def line(n, key, record, op="upsert"):
@@ -37,6 +40,15 @@ def system(n, sys_, band="medium", breach=False, **more):
 def obligation(n, sys_, sub="CC-1", band="high", met=True):
     record = {"kind": "obligation", "met": met, "controls": int(met), "band_if_failed": band}
     return line(n, {"system_id": sys_, "sub_control": sub}, record)
+
+
+def third_party(n, ent, band="high", **more):
+    record = {"kind": "third_party", "name": "Acme Payments Ltd", "active_risks": 5, "named": 1,
+              "through_systems": 3, "through_subsidiaries": 1, "subsidiaries": ["ent_acme_eu"],
+              "scopes": ["scp_payments", "scp_finance"], "band": band, "breach_open": False,
+              "figures": {"currency": "GBP", "expected_loss": 182000,
+                          "expected_shortfall_95": 1240000}} | more  # fmt: skip
+    return line(n, {"third_party": ent}, record)
 
 
 def snapshot(*lines, cursor="9", **more):
@@ -138,3 +150,103 @@ def test_findings_can_be_ordered_by_what_is_at_stake(store, failing, issuer):  #
     assert [x["at_stake"]["band"] for x in found] == ["low"]
     bad = use(store, issuer, "ana", "list_findings", order="price")
     assert bad["error"] == "invalid_input"
+
+
+def test_a_third_party_is_read_as_an_exposure_and_figures_never_kept(store):
+    lines = snapshot(
+        third_party(1, "ent_acme"),
+        third_party(
+            2,
+            "ent_acme_eu",
+            band=None,
+            active_risks=0,
+            named=0,
+            through_systems=0,
+            through_subsidiaries=0,
+            subsidiaries=[],
+            scopes=[],
+        ),  # fmt: skip
+        line(3, {"third_party": "acme"}, {"kind": "third_party"}),  # not Pallas's identifier
+        line(4, {"scope": "scp_a"}, {"kind": "something_new"}),  # a kind Nomos does not know
+        system(5, SYS),
+    )
+    stats, reading = aletheia.collect(store, lambda: lines)
+    assert (reading.third_parties, reading.systems, len(reading.skipped)) == (2, 1, 2)
+    assert not any(a.p in ("figures", "name") for a in reading.assertions)
+    assert not any("182000" in str(a.o) or "1240000" in str(a.o) for a in reading.assertions)
+    at = stake.of_third_parties(store)
+    assert at["ent_acme"].pop("read_at") and at["ent_acme"] == {
+        "band": "high", "active_risks": 5, "named": 1, "through_systems": 3,
+        "through_subsidiaries": 1, "breach_open": False, "subsidiaries": ["ent_acme_eu"],
+        "scopes": ["scp_finance", "scp_payments"], "stale": False,
+    }  # fmt: skip
+    # Nothing reaches the subsidiary: no band, and its zeros are zeros said.
+    eu = at["ent_acme_eu"]
+    assert (eu["band"], eu["active_risks"], eu["subsidiaries"]) == (None, 0, [])
+    # The system records are read as before, and a third party is not one.
+    by_system, _ = stake.read(store)
+    assert set(by_system) == {SYS}
+
+    # A field Aletheia leaves out is unknown, never zero.
+    bare = line(6, {"third_party": "ent_acme"}, {"kind": "third_party", "band": "low"})
+    aletheia.collect(store, lambda: snapshot(bare))
+    at = stake.of_third_parties(store)
+    assert set(at) == {"ent_acme"}  # the ended one is retired: its facts close
+    assert at["ent_acme"]["band"] == "low"
+    assert at["ent_acme"]["active_risks"] is None and at["ent_acme"]["breach_open"] is None
+
+    # A retired line says nothing.
+    gone = third_party(7, "ent_acme") | {"op": "retire"}
+    aletheia.collect(store, lambda: snapshot(gone))
+    assert stake.of_third_parties(store) == {}
+
+
+def test_nothing_is_said_of_third_parties_before_the_feed_is_read(store):
+    assert stake.of_third_parties(store) is None
+
+
+def evidence(since, asserted="tier_3", suggests="tier_1", outages=3):
+    return {"asserted": asserted, "suggests": suggests, "outages": outages, "since": since,
+            "cost": 90000}  # fmt: skip
+
+
+def test_tier_evidence_is_shown_where_the_owner_asserts_the_tier(store, confirmed, issuer):  # noqa: F811
+    got = attribute(store, issuer, "bob", confirmed, "criticality", "tier_3")
+    since = got["since"]
+    aletheia.collect(store, lambda: snapshot(system(1, confirmed)))
+    assert "tier_evidence" not in use(store, issuer, "bob", "get_system", system=confirmed)
+    assert use(store, issuer, "bob", "list_my_actions")["tiers_to_review"] == []
+
+    # Aletheia gives the time as it writes times; it is the same moment.
+    zulu = since.replace("+00:00", "Z")
+    stats, reading = aletheia.collect(
+        store, lambda: snapshot(system(2, confirmed, tier_evidence=evidence(zulu)))
+    )
+    assert not any("90000" in str(a.o) for a in reading.assertions)  # only what is known is kept
+    shown = use(store, issuer, "bob", "get_system", system=confirmed)
+    ev = shown["tier_evidence"]
+    assert (ev["asserted"], ev["suggests"], ev["outages"]) == ("tier_3", "tier_1", 3)
+    assert ev["since"] == zulu and ev["stale"] is False and ev["read_at"]
+    assert "criticality_tiers" in shown
+    actions = use(store, issuer, "bob", "list_my_actions")
+    (waiting,) = actions["tiers_to_review"]
+    assert waiting["system"] == confirmed and waiting["tier_evidence"] == ev
+    assert "criticality_tiers" in actions
+    # It is the owner's to look at: nobody else is asked, and it is no finding.
+    assert use(store, issuer, "cy", "list_my_actions")["tiers_to_review"] == []
+    assert not store.conn.execute("SELECT 1 FROM finding WHERE norm LIKE '%tier%'").fetchall()
+
+    # The owner asserts again, the same tier: that answers it at once, before
+    # Aletheia is read again.
+    attribute(store, issuer, "bob", confirmed, "criticality", "tier_3", k="again")
+    assert "tier_evidence" not in use(store, issuer, "bob", "get_system", system=confirmed)
+    assert use(store, issuer, "bob", "list_my_actions")["tiers_to_review"] == []
+
+
+@pytest.mark.parametrize(
+    "said",
+    [None, "tier_1", {"asserted": "tier_9", "suggests": "tier_1"}, {"suggests": "tier_1"}],
+)
+def test_tier_evidence_that_is_null_or_unreadable_is_nothing_said(store, said):
+    aletheia.collect(store, lambda: snapshot(system(1, SYS, tier_evidence=said)))
+    assert stake.tier_evidence(store, {SYS: {"value": "tier_3", "since": None}}) == {}

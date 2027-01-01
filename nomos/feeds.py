@@ -6,8 +6,10 @@ same key, and appends a line where they differ. Lines are never changed, and
 all feeds draw their cursors from one sequence.
 
 Built: `catalog`, `control-results`, `findings`, the system and asset
-events of `inventory-changes`, and `readings` (FEEDS 6a): counts about the
-estate that a risk register can read as indicators.
+events of `inventory-changes`, `readings` (FEEDS 6a): counts about the
+estate, and about each third party in Pallas's register, that a risk
+register can read as indicators, and `structure` (FEEDS
+6b): the relationships between items, with which end rests on the other.
 """
 
 from __future__ import annotations
@@ -19,11 +21,11 @@ from urllib.parse import parse_qs
 
 from psycopg.types.json import Jsonb
 
-from nomos import graph, severity, systems
+from nomos import graph, reconcile, severity, systems
 from nomos.store import Store
 
 V = 1
-FEEDS = ("catalog", "control-results", "findings", "inventory-changes", "readings")
+FEEDS = ("catalog", "control-results", "findings", "inventory-changes", "readings", "structure")
 EVENT_WINDOW = timedelta(days=90)
 _ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _CAUSE = {
@@ -53,6 +55,10 @@ def b32(n: int) -> str:
         n, r = divmod(n, 32)
         out = _ALPHABET[r] + out
     return out.rjust(4, "0")
+
+
+def _when(text: str) -> datetime:
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
 
 
 def _t(at: datetime | None) -> str | None:
@@ -325,6 +331,105 @@ def _key_text(key: dict) -> str:
     return "|".join(str(v) for v in key.values())
 
 
+# -- structure (FEEDS 6b) ----------------------------------------------------------
+
+# The verbs published, and which end the other needs in order to work.
+RESTS_ON = {
+    "runs_on": "object",
+    "part_of": "object",
+    "contains": "subject",
+    "connects_to": "object",
+    "depends_on": "object",
+}
+# No fact about a person leaves Nomos (FEEDS 2.5), and membership of a system
+# is said on each end, never as a line.
+NOT_AN_END = ("Person", "Team", "Identity", "Entitlement", "System")
+# A connection is published once it has held this long and retired once it has
+# been gone this long, so that a client moving between access points does not
+# fill the feed.
+SETTLE = {"connects_to": timedelta(hours=1)}
+_MIRROR = {"contains": "part_of"}
+
+
+def _structure(store: Store, now: datetime) -> dict[str, tuple[dict, dict, bool]]:
+    """{key text: (key, record, settled)}: every relationship of the view
+    under a published verb with at least one end in an active system.
+    `settled` is false while a relationship is too new to publish."""
+    conn = store.conn
+    view = store.graph(reconcile.VIEW)
+    rows = conn.execute(
+        "SELECT f.s, dp.name, f.o, f.valid_from FROM fact_current f "
+        "JOIN dict_predicate dp ON dp.id = f.p AND dp.name = ANY(%s) "
+        "JOIN item si ON si.id = f.s AND si.class <> ALL(%s) "
+        "JOIN item oi ON oi.id = f.o AND oi.class <> ALL(%s) "
+        "WHERE f.g = %s AND f.o_is_item AND f.s <> f.o AND ("
+        "  EXISTS (SELECT 1 FROM system_member m JOIN system y ON y.id = m.system "
+        "          WHERE m.view = f.s AND y.state = 'confirmed') OR "
+        "  EXISTS (SELECT 1 FROM system_member m JOIN system y ON y.id = m.system "
+        "          WHERE m.view = f.o AND y.state = 'confirmed')) "
+        "ORDER BY 1, 2, 3",
+        (list(RESTS_ON), list(NOT_AN_END), list(NOT_AN_END), view),
+    ).fetchall()
+    if not rows:
+        return {}
+    said = {(s, verb, o) for s, verb, o, _ in rows}
+    ends = sorted({x for s, _, o, _ in rows for x in (s, o)})
+    who = graph.describe(store, ends)
+    macs = store.attributes(ends, ["mac_address"])
+    member: dict[int, list[str]] = {}
+    for item, system in conn.execute(
+        "SELECT m.view, m.system FROM system_member m JOIN system y ON y.id = m.system "
+        "WHERE y.state = 'confirmed' AND m.view = ANY(%s) ORDER BY 1, 2",
+        (ends,),
+    ):
+        ident = systems.identifier(store, system)
+        if ident:
+            member.setdefault(item, []).append(ident)
+    # The sources behind the subject that state the verb, or a predicate
+    # mapped to it.
+    stating: dict[str, set[str]] = {}
+    for verb, name in conn.execute(
+        "SELECT DISTINCT coalesce(vm.verb, dp.name), dg.name FROM predicate_source ps "
+        "JOIN dict_predicate dp ON dp.id = ps.p JOIN dict_graph dg ON dg.id = ps.g "
+        "LEFT JOIN verb_mapping vm ON vm.predicate = dp.name "
+        "WHERE coalesce(vm.verb, dp.name) = ANY(%s)",
+        (list(RESTS_ON),),
+    ):
+        stating.setdefault(verb, set()).add(name)
+    behind = reconcile.records(store, sorted({s for s, _, _, _ in rows}))
+
+    def end(item: int) -> dict:
+        return (
+            {"item": who[item]["key"]}
+            | {k: who[item][k] for k in ("class", "type", "label")}
+            | {
+                "mac": _first(macs.get(item, {}).get("mac_address")),
+                "systems": sorted(member.get(item, [])),
+            }
+        )
+
+    out = {}
+    for s, verb, o, valid_from in rows:
+        # Stated from both ends, it is published once, from the part.
+        if verb in _MIRROR and (o, _MIRROR[verb], s) in said:
+            continue
+        key = {"subject": who[s]["key"], "verb": verb, "object": who[o]["key"]}
+        graphs = {g for _rid, g, *_ in behind.get(s, [])} & stating.get(verb, set())
+        record = {
+            "verb": verb,
+            # Two things that each connect to the other are peers.
+            "rests_on": None if (o, verb, s) in said else RESTS_ON[verb],
+            "subject": end(s),
+            "object": end(o),
+            "sources": sorted(g.partition("/")[2] or g for g in graphs),
+            "since": _t(valid_from),
+            "ended": None,
+        }
+        settled = now - valid_from >= SETTLE.get(verb, timedelta(0))
+        out[_key_text(key)] = (key, record, settled)
+    return out
+
+
 # -- readings (FEEDS 6a) -----------------------------------------------------------
 
 LIVE = ["open", "acknowledged", "remediating"]
@@ -423,6 +528,96 @@ def _readings(
                 "ref": None,
                 "where": where,
                 "counts": counts | {"system": None, "tier": None} | narrowed,
+            }
+            out[ident] = ({"indicator": ident}, record, False)
+    return out
+
+
+# Third-party posture (FEEDS 6a): what Nomos can count today about a third
+# party in Pallas's register, from what it already holds.
+_LEGAL_FORMS = frozenset(
+    "ab ag as bv co company corp corporation gmbh inc incorporated limited llc llp lp ltd "
+    "nv oy plc pte pty sa sarl sas spa srl".split()
+)
+
+
+def _named(text) -> str:
+    """A third party's name as it is compared with a reporter's hint: letters
+    and digits, lower case, without the legal form at its end, so that "Acme
+    Deploy" names "Acme Deploy Ltd."."""
+    if not isinstance(text, str):
+        return ""
+    words = "".join(c if c.isalnum() else " " for c in text.casefold()).split()
+    while len(words) > 1 and words[-1] in _LEGAL_FORMS:
+        words.pop()
+    return " ".join(words)
+
+
+def _third_party_readings(store: Store, now: datetime, catalog: dict) -> dict:
+    """{indicator: (key, record, ended)} for each third party in Pallas's
+    register that has not ended, under `nomos:<ent_ id>:<measure>`. Each is
+    counted alone: a parent's readings do not include its subsidiaries'.
+    Nothing is published before the register is read, and a measure Nomos
+    cannot take is not published: absent is unknown, never zero."""
+    from nomos import external, sources
+    from nomos.collect import pallas
+
+    if not sources.register_read(store):
+        return {}
+    items = store.select_items(pallas.GRAPH, pallas.PARTY)
+    facts = store.attributes([i[0] for i in items], ["third_party", "name", "ended"])
+
+    def one(f: dict, pred: str):
+        return json.loads(f[pred][0][0]) if f.get(pred) else None
+
+    parties = {
+        one(f, "third_party"): one(f, "name")
+        for f in facts.values()
+        if one(f, "third_party") and not one(f, "ended")
+    }
+    active = {s for s, (_, _, _, ended) in catalog.items() if not ended}
+    linked: dict[str, set[str]] = {p: set() for p in parties}
+    for system, recorded in sources.suppliers(store).items():
+        for x in recorded:
+            if x["third_party"] in linked and not x["ended"]:
+                linked[x["third_party"]].add(system)
+    # Who a reporter's hint names: the identifier itself, or the name. A hint
+    # that names two third parties names neither.
+    by_name: dict[str, set[str]] = {}
+    for party, name in parties.items():
+        for text in {party.casefold(), _named(name)} - {""}:
+            by_name.setdefault(text, set()).add(party)
+    unrecorded = dict.fromkeys(parties, 0)
+    for c in external.listing(store, open_only=True):
+        hint = (c["provider"] or "").strip()
+        named = by_name.get(hint.casefold()) or by_name.get(_named(hint)) or set()
+        if len(named) == 1:
+            (party,) = named
+            if c["system"] not in linked[party]:
+                unrecorded[party] += 1
+
+    out = {}
+    for party, name in sorted(parties.items()):
+        for measure, what, value, counts in (
+            ("thirdparty.systems", "Systems recorded as depending on it",
+             len(linked[party] & active),
+             {"feed": "third-parties", "ended": False}),
+            ("thirdparty.connections_unrecorded",
+             "Reported connections outside the company naming it, from systems not recorded "
+             "as depending on it",
+             unrecorded[party],
+             {"feed": "inventory-changes", "type": [external.ADDED], "open": True}),
+        ):  # fmt: skip
+            ident = f"nomos:{party}:{measure}"
+            record = {
+                "indicator": ident,
+                "name": f"{what}, {name or party}",
+                "value": value,
+                "unit": "count",
+                "at": _t(now),
+                "ref": None,
+                "where": party,
+                "counts": counts | {"system": None, "tier": None, "third_party": party},
             }
             out[ident] = ({"indicator": ident}, record, False)
     return out
@@ -537,11 +732,54 @@ def publish(store: Store) -> dict[str, int]:
         for e in external.events(store, said, lambda lead: _key_of(conn, lead)):
             event_line(e)
 
+        # Structure: a line when a relationship begins, when what is said of
+        # either end changes, and a retirement when it ends. `since` is kept
+        # while the rest holds. A connection waits out SETTLE both ways.
+        before = last("structure")
+        current = _structure(store, now)
+        for ident, (key, record, settled) in current.items():
+            was = before.get(ident)
+            if was and was[0] == "upsert":
+                if {k: v for k, v in was[1].items() if k != "since"} == {
+                    k: v for k, v in record.items() if k != "since"
+                }:
+                    continue
+                record = record | {"since": was[1]["since"]}
+            elif not settled:
+                continue
+            write("structure", key, record, _when(record["since"]), False)
+        gone = dict(conn.execute("SELECT key_text, since FROM structure_gone"))
+        for ident, (op, rec) in before.items():
+            if op != "upsert" or ident in current:
+                continue
+            wait = SETTLE.get(rec["verb"])
+            if wait and now - gone.get(ident, now) < wait:
+                conn.execute(
+                    "INSERT INTO structure_gone (key_text, since) VALUES (%s, %s) "
+                    "ON CONFLICT DO NOTHING",
+                    (ident, now),
+                )
+                continue
+            ended = gone.get(ident, now)
+            key = {"subject": rec["subject"]["item"], "verb": rec["verb"],
+                   "object": rec["object"]["item"]}  # fmt: skip
+            write("structure", key, rec | {"ended": _t(ended)}, ended, True)
+        # What came back, or has been retired, is no longer waited for.
+        conn.execute(
+            "DELETE FROM structure_gone g WHERE key_text = ANY(%s) OR NOT EXISTS ("
+            "  SELECT 1 FROM feed_log l WHERE l.feed = 'structure' AND l.key_text = g.key_text "
+            "  AND l.op = 'upsert' AND l.cursor = (SELECT max(cursor) FROM feed_log m "
+            "    WHERE m.feed = 'structure' AND m.key_text = g.key_text))",
+            (list(current),),
+        )
+
         # Readings: a line when a value (or what it counts) changes, not when
         # only the time does; a reader holds a reading until the feed says
-        # otherwise. A place that goes, a retired system, is retired.
+        # otherwise. A place that goes, a retired system or a third party
+        # that has ended or left Pallas's register, is retired.
         before = last("readings")
         current = _readings(conn, now, catalog, findings_now, _control_results_now)
+        current |= _third_party_readings(store, now, catalog)
         for ident, (key, record, _) in current.items():
             was = before.get(ident)
             if was and was[0] == "upsert":
@@ -627,6 +865,10 @@ def snapshot(store: Store, feed: str, as_of: datetime | None = None) -> list[dic
         # Events do not change; the snapshot is the last ninety days of them.
         end = as_of or store.clock()
         lines = [x for x in lines if x["recorded_at"] >= _t(end - EVENT_WINDOW)]
+    if feed == "structure":
+        # A relationship that ended stays for ninety days, and then leaves.
+        end = _t((as_of or store.clock()) - EVENT_WINDOW)
+        lines = [x for x in lines if x["op"] != "retire" or x["recorded_at"] >= end]
     trailer = {"feed": feed, "v": V, "trailer": True, "cursor": str(at), "count": len(lines)}
     return [*lines, trailer | {"more": False}]
 

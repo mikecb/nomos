@@ -112,7 +112,7 @@ effective severity, then age.
 |---|---|---|
 | `whoami` | Read | The caller's identity, what they own and have custody of, their roles, and their limits. The first call an agent should make. |
 | `set_notifications` | Decide | How the caller is told what is not a finding: a channel, and each message at once or a daily or weekly digest of what happened and what waits on them. No choice of nothing. The person themselves. Built (STACK 89); email is a channel from STACK 93. |
-| `list_my_actions` | Read | Everything waiting on the caller: findings to answer, proposals to decide, candidate systems to confirm, attributes to assert, bindings and waivers to approve, remediations to approve, with deadlines. |
+| `list_my_actions` | Read | Everything waiting on the caller: findings to answer, proposals to decide, candidate systems to confirm, attributes to assert, bindings and waivers to approve, remediations to approve, with deadlines. `tiers_to_review` lists the caller's systems whose outages, as Aletheia says, suggest another criticality tier than the one asserted, with Pallas's wording of each tier; asserting the tier again answers it (STACK 116). |
 
 ### 2.2 The inventory
 
@@ -136,9 +136,9 @@ effective severity, then age.
 | `list_sources` | Read | Each source: what it covers, its last complete run, its lag, and its owner. |
 | `get_coverage` | Read | For a system, selector or norm: which sources cover it, what is stale or uncovered, and why. |
 | `list_feeds` | Read | Each feed read from Pallas or Horae: the source and scope it lands in, when it was last read in full, and `stale` past `NOMOS_FEED_STALE_HOURS` (26 by default; STACK 109). A Pallas feed never read is stale. |
-| `list_leads` | Read | References to things not yet inventoried, with what named them, how long they have been open, and the systems they would connect to with the suppliers Pallas's register records for each (`null` where the register is not read; empty where none is recorded, which is unknown). |
+| `list_leads` | Read | References to things not yet inventoried, with what named them, how long they have been open, and the systems they would connect to with the suppliers Pallas's register records for each (`null` where the register is not read; empty where none is recorded, which is unknown). Once Aletheia's risk feed is read, a supplier Aletheia speaks of carries `at_stake`: the band and how many active risks reach that third party (STACK 116). |
 | `get_run` | Read | One collector run: scope, coverage, counts, whether it completed. |
-| `report_external_connection` | Write | Make a connection outside the company known: a lead, the system that names it, who the third party seems to be and what it seems to provide, where no supplier Pallas records accounts for it. Published as `dependency.external_added` (STACK 112). |
+| `report_external_connection` | Write | Make a connection outside the company known: a lead, the system that names it, who the third party seems to be and what it seems to provide, where no supplier Pallas records accounts for it. Published as `dependency.external_added` (STACK 112). Where `provider` names a third party in Pallas's register, it is counted in that third party's `thirdparty.connections_unrecorded` reading (FEEDS 6a). |
 | `withdraw_external_connection` | Write | A person (the reporter, the system's owner or Nomos's owners) says a reported connection is not one outside the company; published as `dependency.external_removed`. |
 | `request_run` | Write | Ask for a collector run over a scope. Applied if the scope is within what is approved for that source; otherwise `outside_scope`. Agents do not collect; this is how they look. |
 
@@ -147,7 +147,7 @@ effective severity, then age.
 | Tool | Tier | Purpose |
 |---|---|---|
 | `list_systems` | Read | Systems the caller can see, confirmed and candidate: candidates proposed to the caller, and those with no likely owner (`unclaimed`). |
-| `get_system` | Read | One system: owner, membership rule, composition, each catalog attribute with its basis, the evidence of who operates it, and its control results. Built (STACK 85): who operates it is the accounts and organisations its members sit in, as the catalog feed gives it; a candidate is named by its number. |
+| `get_system` | Read | One system: owner, membership rule, composition, each catalog attribute with its basis, the evidence of who operates it, and its control results. Built (STACK 85): who operates it is the accounts and organisations its members sit in, as the catalog feed gives it; a candidate is named by its number. `tier_evidence`, where Aletheia says the system's outages since its tier was last asserted suggest another tier (STACK 116). |
 | `propose_system` | Write | A candidate system: a membership rule (`under` an item, by class, type and `where`, `any` or `all` of other rules, any of them with `except`, STACK 114), the evidence that the items belong together, and a likely owner. Always a proposal to that person. Built (STACK 86); with no likely owner the candidate is unclaimed, and whoever confirms it owns it. The interpretation agent holds it (STACK 91). |
 | `confirm_system` | Decide | The owner confirms a candidate, with any correction to its name or rule, and may assert its criticality tier against Pallas's wording of it. It then has a permanent identifier and enters the catalog. A candidate with no likely owner is confirmed by whoever takes it, who becomes its owner. |
 | `amend_system` | Decide | The owner, or Nomos's owners, change a confirmed system's name or membership rule. Its identifier stays, so the siblings' links hold; findings stay with their items; members that leave or join are published as `asset.removed` and `asset.added`. To split a system, propose the new one for what leaves, then narrow the old one. A person, not an agent. Built (STACK 114); also `nomos systems amend N --name --rule JSON`. |
