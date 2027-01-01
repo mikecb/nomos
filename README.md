@@ -148,7 +148,7 @@ Building has started. What exists:
   for each system and sub-control. `nomos/severity.py`: a finding's
   severity raised for outside obligations and tier 1 systems.
 - `nomos/feeds.py`: the feeds of FEEDS.md (`catalog`, `control-results`,
-  `findings`, inventory changes, `readings`), as an append-only log read by snapshot and by
+  `findings`, inventory changes, `readings`, `structure`), as an append-only log read by snapshot and by
   cursor. `nomos/exports.py`: control results as OSCAL assessment results,
   and findings as OCSF Compliance Finding events.
 
@@ -446,7 +446,10 @@ client Nomos reads Pallas with unless `NOMOS_ALETHEIA_CLIENT_ID` names
 another, once Aletheia's risk function has granted it the `risk` feed
 (`aletheia grant-feed`). Each finding then shows what is at stake on its
 system, as Aletheia's bands, and `list_findings` can order by it. A
-finding's severity is unchanged by it.
+finding's severity is unchanged by it. A supplier in `list_leads` shows what
+is at stake at that third party, and a system's owner sees where Aletheia
+says its outages suggest another criticality tier than the one they asserted
+(STACK 116).
 
 ```bash
 uv run nomos collect aletheia --url https://risk.example.internal

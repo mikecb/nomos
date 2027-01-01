@@ -443,6 +443,14 @@ CREATE TRIGGER feed_log_no_update BEFORE UPDATE OR DELETE ON feed_log
 
 CREATE SEQUENCE IF NOT EXISTS feed_event_seq;
 
+-- Relationships the structure feed has published that are no longer held,
+-- and since when: a connection is retired only once it has been gone for a
+-- while (FEEDS 6b), so one that comes back is never said to have ended.
+CREATE TABLE IF NOT EXISTS structure_gone (
+    key_text text PRIMARY KEY,
+    since    timestamptz NOT NULL
+);
+
 -- Where each finding was sent, and what became of it (DESIGN 6.6).
 -- Append-only: the state of a finding's routing is its latest line.
 CREATE TABLE IF NOT EXISTS route_log (
