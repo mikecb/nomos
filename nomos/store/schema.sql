@@ -824,6 +824,9 @@ CREATE TABLE IF NOT EXISTS agent_job (
     failure     text
 );
 CREATE INDEX IF NOT EXISTS agent_job_queued ON agent_job (id) WHERE status = 'queued';
+-- What drove the job (STACK 118): the model, a digest of the words and tools
+-- it was given, the tokens it used and what they cost. Null where not held.
+ALTER TABLE agent_job ADD COLUMN IF NOT EXISTS run jsonb;
 
 -- The findings in a job's bounded context, and why each is there, in Nomos's
 -- own words: new, a waiver ending, a remediation waiting. A finding is given

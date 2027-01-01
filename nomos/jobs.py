@@ -614,13 +614,14 @@ def queue_all(store: Store) -> dict[str, list[int]]:
 def get(store: Store, job: int) -> dict | None:
     row = store.conn.execute(
         "SELECT id, role, question, status, created_at, started_at, deadline, finished_at, "
-        "backend, report, failure FROM agent_job WHERE id = %s",
+        "backend, report, failure, run FROM agent_job WHERE id = %s",
         (job,),
     ).fetchone()
     if row is None:
         return None
     keys = (
-        "id role question status created_at started_at deadline finished_at backend report failure"
+        "id role question status created_at started_at deadline finished_at backend report "
+        "failure run"
     ).split()
     return dict(zip(keys, row, strict=True))
 

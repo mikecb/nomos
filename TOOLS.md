@@ -221,7 +221,7 @@ view after signing in.
 
 | Tool | Tier | Purpose |
 |---|---|---|
-| `get_job` | Job | The agent's assignment: role, question, the items, findings and leads in its bounded context, and its deadline. |
+| `get_job` | Job | The agent's assignment: role, question, the items, findings and leads in its bounded context, its deadline, and `earlier_decisions`: what became of its role's five most recent decided proposals, with the decider's note as `untrusted_reason` (STACK 118). |
 | `complete_job` | Job | Closes the job with a summary, what was examined, what was found, and stated confidence. Required even when nothing was proposed. |
 | `post_briefing` | Job | An explanation to a person concerned with the job: the owner of a finding, the owner of a norm, a source's owner. Recorded in the outbox and delivered. |
 | `group_findings` | Job | The triage agent states that findings share a cause, and names it. Changes no finding's state. |

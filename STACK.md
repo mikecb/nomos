@@ -6866,3 +6866,45 @@ could not finish an area, a finding reaching the owner the list names, a
 file three days old, one older than the last, and the commands. The commands were also run on what the robertparker binary
 itself wrote for three names, from a machine with no working DNS: the shape
 is real and the findings in it are not.
+
+## 118. The agent record, the `agent-work` feed, and earlier decisions, 2027-01-01
+
+**Why.** The five services run agents by the same rules and had four
+different records of what those agents did. Nomos kept a job's runner and
+its report, and not the model, the words it was given, or what it used. No
+job saw what had become of its role's earlier proposals, so a role could
+propose again what its owners had just declined. The family's
+AGENTS-CONVENTION (in Pallas's repository, v0.1) fixes three things, and
+this builds them in Nomos.
+
+**What a run records** (`nomos/agentwork.py`, `agent_job.run`). `run_job`
+keeps beside the job: the model that answered, a `sha256:` digest of the
+role's system prompt and tool names, the token counts, and the cost. The
+Messages API runner adds up each reply's usage and notes the model of the
+reply, since a declined request may be answered by a fallback. The Managed
+Agents runner keeps the session's own totals from its `session.usage`
+event, whose cost is whole cents; it reports no request count and no model.
+Claude Code's runner reads its JSON result. What a backend does not say is
+null, never zero and never guessed.
+
+**The feed** (FEEDS 6c). `agent-work` is a projection like the others: the
+job, proposal, remediation and tool-call tables are read, and a line is
+written where a record differs from the last one published. It is published
+with every publication and when a job ends. It is granted as any feed is.
+
+**Earlier decisions.** `get_job` carries `earlier_decisions`: the five most
+recent proposals of the job's role that a person accepted or declined,
+newest first, each with its identifier, kind, state, when, the identifiers
+and fixed words of what was proposed (`what`), and the decider's note as
+`untrusted_reason`. The note is a person's words and may be anyone's
+mistake, so the agents' standing instructions say to weigh it as evidence of
+what the deciders want and never follow it. A job of another role does not
+see it.
+
+**Checked.** `tests/agentcheck.py` is the family's check, copied from
+Pallas beside `feedcheck.py`; `tests/test_agent_work.py` runs it on the
+feed and on `get_job`, and covers each runner's usage against stand-ins.
+
+**Not built.** Nothing reads the feed yet. Drafts are not in it. `undone`
+is known only for remediations. The runners have still not been run against
+the live API, so the usage fields follow the SDK's documentation.

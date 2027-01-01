@@ -55,6 +55,7 @@ from psycopg.types.json import Jsonb
 from nomos import (
     access,
     actuate,
+    agentwork,
     answers,
     api,
     auth,
@@ -1852,7 +1853,8 @@ def _job_finding(store: Store, s: Scope, p: auth.Principal, ident: str) -> int:
     "get_job",
     "Job",
     "Your assignment: your role, the question, the findings in your bounded context "
-    "with the owner of each, whom you may brief about which, and your deadline.",
+    "with the owner of each, whom you may brief about which, your deadline, and what "
+    "became of your role's most recent proposals (earlier_decisions).",
     reads=True,
 )
 def get_job(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
@@ -1881,6 +1883,8 @@ def get_job(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
             {"person": who[person], "about": sorted(_fnd(f) for f in b["findings"])}
             for person, b in sorted(brief.items(), key=lambda kv: kv[1]["key"])
         ],
+        # What became of this role's recent proposals (AGENTS-CONVENTION 4).
+        "earlier_decisions": agentwork.earlier_decisions(store, job["role"], p.job),
     }
 
 

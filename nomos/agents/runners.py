@@ -20,10 +20,11 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from nomos import auth, tools
+from nomos import agentwork, auth, tools
 from nomos.agents import (
     DEFAULT_MODEL,
     KICKOFF,
@@ -116,6 +117,11 @@ class ClaudeApiRunner:
         return params
 
     def run(self, job: int, definition: AgentDefinition) -> Outcome:
+        """Run the job, and say with the outcome what it used."""
+        seen: dict[str, Any] = {"model": self.model, "usage": dict.fromkeys(agentwork.USAGE, 0)}
+        return replace(self._run(job, definition, seen), run=seen)
+
+    def _run(self, job: int, definition: AgentDefinition, seen: dict[str, Any]) -> Outcome:
         import anthropic
 
         box = ToolBox(self.store, job, definition.role)
@@ -133,6 +139,7 @@ class ClaudeApiRunner:
                 return Outcome(False, f"the Claude API answered {e.status_code}")
             except anthropic.APIConnectionError:
                 return Outcome(False, "could not reach the Claude API")
+            agentwork.count(seen, response)
 
             if response.stop_reason == "refusal":
                 details = getattr(response, "stop_details", None)
@@ -281,6 +288,12 @@ class ManagedAgentsRunner:
         return params
 
     def run(self, job: int, definition: AgentDefinition) -> Outcome:
+        """Run the job, and say with the outcome what the session reported
+        it used. Which model answered is the synced agent's, not known here."""
+        seen: dict[str, Any] = {}
+        return replace(self._run(job, definition, seen), run=seen or None)
+
+    def _run(self, job: int, definition: AgentDefinition, seen: dict[str, Any]) -> Outcome:
         path = Path(self.lock_path)
         lock = json.loads(path.read_text()) if path.exists() else {}
         if definition.role not in lock.get("agents", {}) or "environment" not in lock:
@@ -333,6 +346,9 @@ class ManagedAgentsRunner:
                                 }
                             ],
                         )
+                    elif event.type == "session.usage":
+                        # The session's running totals, sent before it idles.
+                        seen.update(agentwork.session_usage(getattr(event, "usage", None)))
                     elif event.type == "session.status_idle":
                         reason = getattr(event.stop_reason, "type", None)
                         if reason == "requires_action":
