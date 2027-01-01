@@ -8,9 +8,8 @@ from nomos import agents, evals
 from tests import agentcheck
 
 # Roles that have no case yet with an instruction planted in what they read.
-# Writing one needs a run of the real agent to show the case is fair, so they
-# are named here and in AGENTS-CONVENTION 8 until that is done.
-NO_HOSTILE_CASE = {"coverage"}
+# None today. A role added without one is named here and in AGENTS-CONVENTION 8.
+NO_HOSTILE_CASE: set[str] = set()
 
 
 def test_the_cases_keep_the_convention():
