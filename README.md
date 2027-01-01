@@ -57,6 +57,12 @@ Building has started. What exists:
   used, and what the log cannot show. No counts and no times of day. A
   person's use only on GCP and when asked (`--people`), and then read only
   by the owner of what the grant is on, the person and an auditor.
+- `nomos/collect/domains.py`: how each of the company's domains is set up,
+  as [robertparker](https://github.com/mikecb/robertparker) saw it from
+  outside: for DNS, email, TLS and the web, whether it could look, and
+  each check that found something. No grade and none of its prose. Which
+  names are the company's, and whose, comes from a hand-kept list;
+  `nomos targets domains` prints them for robertparker to be pointed at.
 - `nomos/collect/last_accessed.py`: IAM's own account of what each AWS role
   used (service last accessed): the services it called and the day each
   last was, with no trail needed.
@@ -76,7 +82,7 @@ Building has started. What exists:
   firewall zones and policies, and port forwards. No secret is read.
 - `nomos/collect/directory.py`: people and groups from any SCIM 2.0
   directory, or a SCIM export; linked to GitHub users by login.
-- `norms/`: fifty norms in Rego, with tests: eight for AWS (one of
+- `norms/`: fifty-seven norms in Rego, with tests: eight for AWS (one of
   them Nomos's own: a trail that logs and does not deliver), six each for
   GCP and Azure, the others referring to recommendations of the CIS AWS Foundations
   Benchmark v3.0.0, the CIS Google Cloud Platform Foundation Benchmark
@@ -94,7 +100,10 @@ Building has started. What exists:
   has not used what a policy attached to it allows, and an AWS role that
   has not called the services a policy allows, and a GCP role binding
   whose permissions were not used, each by the provider's own account,
-  and access held by a person who has not signed in for 90 days.
+  and access held by a person who has not signed in for 90 days, and seven
+  for domains: no alias left pointing at a name that is gone, a signed zone
+  that validates, SPF and DMARC that stop others sending, a certificate
+  that is valid and not near its end, HTTPS enforced, and an owner.
 - `nomos/reconcile.py`: the reconciler. Identity rules and links between
   source records, one reconciled item per thing, precedence between
   sources, and where they disagree.

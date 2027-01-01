@@ -300,7 +300,10 @@ INSERT INTO identity_rule (name, class, rank, keys) VALUES
     ('gcp-organization-by-id', 'Account', 5, '{organization_id}'),
     -- An S3 bucket as AWS's reader sees it, and as a Terraform file in a
     -- repository declares it (STACK 90). Bucket names are global.
-    ('aws-bucket-by-name', 'Datastore', 5, '{s3_bucket}')
+    ('aws-bucket-by-name', 'Datastore', 5, '{s3_bucket}'),
+    -- A domain as the list of the company's names declares it, and as
+    -- robertparker saw it from outside (STACK 117). Names are global.
+    ('domain-by-fqdn', 'Domain', 5, '{fqdn}')
 ON CONFLICT (name) DO NOTHING;
 
 -- Each record's value under each rule it satisfies, so that "who else has
