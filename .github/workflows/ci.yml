@@ -26,7 +26,7 @@ jobs:
       - run: uv run ruff check .
       - run: uv run mypy
       - run: uv run ruff format --check .
-      - uses: open-policy-agent/setup-opa@34a30e8a924d1b03ce2cf7abe97250bbb1f332b5 # v2
+      - uses: open-policy-agent/setup-opa@b2b258e089860efaadaaf71bf6e3aecb4a3eeff1 # v2
         with:
           version: 1.23.0
       - run: opa fmt --fail --list norms
@@ -66,7 +66,7 @@ jobs:
         with:
           enable-cache: true
           python-version: ${{ matrix.python }}
-      - uses: open-policy-agent/setup-opa@34a30e8a924d1b03ce2cf7abe97250bbb1f332b5 # v2
+      - uses: open-policy-agent/setup-opa@b2b258e089860efaadaaf71bf6e3aecb4a3eeff1 # v2
         with:
           version: 1.23.0
       - run: uv sync --locked
