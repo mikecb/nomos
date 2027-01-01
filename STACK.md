@@ -1,6 +1,6 @@
 # Nomos — Stack
 
-Status: draft v0.39 · 2026-12-04 · companion to [DESIGN.md](DESIGN.md) and
+Status: draft v0.40 · 2026-12-30 · companion to [DESIGN.md](DESIGN.md) and
 [FEEDS.md](FEEDS.md)
 
 Building has started. The fact store, the graph projection and the load
@@ -6431,6 +6431,29 @@ findings feed, what a reading counts, a quiet publish adding nothing, the
 backlog and change counts a month on, retirement with the system; the
 coverage share from given results; and the conformance kit on the new feed.
 
+**Third-party posture, 2027-01-01 (issue #130).** Aletheia now prices risk
+at third parties and asked what Nomos can measure of each. `<where>` may be
+a third party's Pallas identifier, and two measures are published for each
+third party in the register that has not ended, once the register is read
+(`feeds._third_party_readings`): `thirdparty.systems`, the active systems
+recorded as depending on it, and `thirdparty.connections_unrecorded`, the
+open reported connections (112) whose hint names it from a system not
+recorded as depending on it. Only what Nomos already holds is counted: no
+collector was added. Each third party is counted alone, with no roll-up to
+a parent, and one that ends or leaves the register has its readings
+retired. The hint is matched to the identifier or the name without case,
+punctuation or a trailing legal form; one that names two third parties
+counts for neither. Not published: findings on what a third party operates
+for us (nothing held says which items those are), web and
+Content-Security-Policy grades, weak cryptography, intake age and outage
+hours (DESIGN ideas 14 to 16 and 18), none of which Nomos collects.
+Aletheia's reader takes the lines as they are: an indicator's identifier is
+opaque to it. **Tested**: nothing before the register is read; both
+measures for a subsidiary and its parent, each alone; a system Nomos does
+not hold and an ended third party left out; what each counts; the link
+recorded and the count falling; retirement; and how a hint names a third
+party.
+
 ## 111. What is at stake, from Aletheia, 2026-12-13
 
 **Why.** Aletheia publishes a `risk` feed (its DESIGN 10.8) and has granted
@@ -6590,3 +6613,114 @@ in two systems at once is not settled; it is allowed, as before.
 the old, with the removal published and the identifier kept; amend refused
 with nothing to change, a blank name, malformed rules, a rule that holds
 nothing, an agent, or someone who does not own it.
+
+## 115. The structure feed, 2026-12-30
+
+`nomos/feeds.py` publishes a sixth feed, `structure` (FEEDS 6b): one line
+per relationship between two items of the reconciled view, for a reader
+that groups what it watches by what it rests on. Horae asked for it.
+
+**What is read.** Every item-to-item fact of the view under `runs_on`,
+`part_of`, `contains`, `connects_to` or `depends_on`, where at least one end
+is a member of a confirmed system and neither end is a Person, Team,
+Identity, Entitlement or System. A source's own predicate is in the view
+under a general verb only once it is mapped (section 87), so
+nothing unmapped is published. Stated from both ends as `part_of` and
+`contains`, a relationship is published once, as `part_of`.
+
+**The line.** The key is subject, verb and object, by the items' keys. The
+record carries the verb, `rests_on` (which end the other needs: the object,
+or the subject for `contains`, or null where two things each connect to the
+other), each end as an asset event gives it with the systems it is a member
+of, the sources behind the subject that state the verb, `since` and
+`ended`.
+
+**Publishing** is the comparison every feed is. A line is written when a
+relationship begins and when what is said of either end changes; `since` is
+kept while the rest holds. One that is gone is retired with `ended`.
+
+**Connections settle.** A `connects_to` is published once it has held for
+an hour and retired once it has been gone for an hour, so a client moving
+between access points is shown where it was, not as a line each move.
+`structure_gone` holds when each published connection was first found
+gone; one that comes back within the hour is never said to have ended.
+
+**The snapshot** keeps a retired line for ninety days, as events are kept,
+and the changes keep it for ever.
+
+**Not built.** Which absences are known (FEEDS 9, question 4). The feed is
+not in Pallas's convention yet (question 7). `attached_to`, UniFi's client
+to its switch or access point, reaches the feed only once a person maps it
+to `connects_to` in the deployment. The cost on a real estate has not been
+measured.
+
+**Tested:** what is published and what is left out, the hour both ways, a
+connection that drops and comes back, a retired system, a relationship
+stated from both ends, peers, and a mapped predicate.
+
+## 116. Tier evidence and third parties, from Aletheia's risk feed, 2027-01-01
+
+**Why (issues #128, #129).** Aletheia's `risk` feed now says two more
+things. On a system's record, `tier_evidence`: that the system's confirmed
+outages since its owner last asserted its criticality tier have cost what a
+system of another tier does (Aletheia DESIGN 10.10). And a record per third
+party in Pallas's register: what is at stake there (Aletheia DESIGN 10.11).
+The tier is the owner's assertion, made in Nomos, and the register is read
+into Nomos (106), so both are shown here.
+
+**What is read.** `collect aletheia` (111) keeps `tier_evidence` on the
+system's Exposure item as one value: `asserted`, `suggests`, `outages` and
+`since`, and nothing else that might come with it. Null, or evidence that
+does not name two tiers, is nothing said. A `kind: "third_party"` record is
+one Exposure item, `aletheia:risk:third-party:<ent_id>`: `kind`,
+`third_party`, `band`, `active_risks`, `named`, `through_systems`,
+`through_subsidiaries`, each `subsidiary`, each `scope`, `breach_open`. It is
+matched to the ThirdParty item by Pallas's identifier. The name is Pallas's
+to give and is not kept; the figures are never kept. A key that is not an
+`ent_` identifier is skipped, and so is a kind Nomos does not know. A field
+Aletheia leaves out is not said, so it is unknown and never zero. An ended
+third party's record is retired by Aletheia, and the snapshot is read whole,
+so its facts close.
+
+**Where tier evidence is shown** (`stake.tier_evidence`). `get_system`
+carries `tier_evidence` beside the attributes, with Pallas's wording of each
+tier (`criticality_tiers`). `list_my_actions` lists the caller's own systems
+that have it as `tiers_to_review`, again with the wording, and the web
+view's Waiting on you page shows them as "Tiers to look at again": the tier
+asserted, the tier the outages suggest, and how many outages that rests on.
+It is shown only while it is about the assertion in force: it names the tier
+now asserted, and its `since` is the moment of that assertion. When the
+owner asserts again, the same tier or another, it is gone at once, before
+Aletheia is read again, and Aletheia clears it at its next publication
+because the catalog's `criticality.since` moved.
+
+**Not a finding.** The issue left open whether Nomos should also raise a
+finding or ask the owner. It is not a finding: no norm is deviated from, and
+nothing is due, escalated or sent. It is listed among what waits on the
+owner, which is where an owner already sees what is theirs to confirm or
+assert, and Aletheia tells the owner once by its own notification. Nomos
+never changes a tier.
+
+**Where a third party's exposure is shown** (`stake.of_third_parties`). The
+register is shown in one place, the suppliers of each system a lead would
+connect to (`list_leads`), so each supplier there carries `at_stake` once
+the feed is read and Aletheia speaks of it: the band, the counts, the
+subsidiaries and scopes, whether a breach is open, and `read_at` and
+`stale`. A supplier Aletheia said nothing of carries none, which is unknown
+and not low. A parent's counts include its subsidiaries', as Aletheia
+publishes them; Nomos adds nothing up.
+
+**Not changed, and not built.** Severity, routing, deadlines and every feed
+Nomos publishes read none of this. A finding and a reported connection
+(`dependency.external_added`) do not show a third party's exposure: Nomos
+holds no link from either to a third party (the governance function makes
+that link in Pallas, and `provider` on a connection is the reporter's hint),
+so there is nothing to join on yet.
+
+**Tested:** third-party records read with figures and names dropped, an
+unreadable key and an unknown kind skipped, a field left out read as
+unknown, a record no longer said and a retired line closed; nothing said
+before the feed is read; tier evidence shown in `get_system` and
+`list_my_actions` to the owner and to nobody else, gone when the owner
+asserts again, and null or unreadable evidence read as nothing; the supplier
+of a lead's system with what is at stake; the web page.

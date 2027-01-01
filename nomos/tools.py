@@ -228,6 +228,17 @@ def _stake(at: dict) -> dict:
     return at | {"read_at": _t(at["read_at"])}
 
 
+def _tier_evidence(ev: dict) -> dict:
+    """Aletheia's evidence against a system's asserted tier, as shown to
+    whoever asserts it (STACK 116). It is shown, and asks for nothing more
+    than another look: Nomos never changes a tier."""
+    return ev | {"read_at": _t(ev["read_at"])}
+
+
+def _party_stake(at: dict) -> dict:
+    return at | {"read_at": _t(at["read_at"])}
+
+
 def _system_ids(store: Store, items) -> dict[int, list[str]]:
     out: dict[int, list[str]] = {}
     for view, sid in store.conn.execute(
@@ -338,7 +349,11 @@ def _proposals_for(store: Store, me: int | None) -> list[dict]:
     "Read",
     "Everything waiting on the caller: findings to answer, waivers and disputes to "
     "decide, candidate systems to confirm, with deadlines; and what was remedied "
-    "automatically on their items in the last two weeks.",
+    "automatically on their items in the last two weeks. tiers_to_review lists systems the "
+    "caller owns whose outages since they last asserted its criticality tier have cost, as "
+    "Aletheia says, what a system of another tier does (tier_evidence: the tier asserted, the "
+    "tier the outages suggest, how many outages that rests on); asserting the tier again with "
+    "assert_attribute, the same or another, answers it.",
 )
 def list_my_actions(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
     me = s.person
@@ -366,6 +381,21 @@ def list_my_actions(store: Store, p: auth.Principal, s: Scope, args: dict) -> di
         {"system": c["id"], "state": "candidate"} | _observed(name=c["name"])
         for c in _candidates_for(store, me)
     ]
+    # Systems the caller owns whose outages, Aletheia says, point to another
+    # tier than the one they asserted (STACK 116). Shown for another look;
+    # not a finding, and nothing is due.
+    mine = {
+        row["identifier"]: row
+        for row, view in (_visible_systems(store, s) if me else [])
+        if row["state"] == "confirmed" and s.answers_for(view)
+    }
+    evidence = stake.tier_evidence(
+        store, {k: (row["attributes"] or {}).get("criticality") or {} for k, row in mine.items()}
+    )
+    tiers_to_review = [
+        {"system": k, "tier_evidence": _tier_evidence(ev)} | _observed(name=mine[k]["name"])
+        for k, ev in sorted(evidence.items())
+    ]
     bindings = [
         _binding_summary(b) | {"waiting": v["version"]}
         for b in controls.listing(store)
@@ -376,6 +406,7 @@ def list_my_actions(store: Store, p: auth.Principal, s: Scope, args: dict) -> di
         "findings_to_answer": answer,
         "to_decide": decide_,
         "systems_to_confirm": candidates,
+        "tiers_to_review": tiers_to_review,
         "bindings_to_decide": bindings,
         "proposals_to_decide": [_prp_out(store, s, prop) for prop in _proposals_for(store, me)],
         "remediations_to_approve": [
@@ -408,8 +439,9 @@ def list_my_actions(store: Store, p: auth.Principal, s: Scope, args: dict) -> di
             for d in (drafts.waiting_for(store, me) if me else [])
         ],
         "briefings": _briefings_to(store, me),
-        # What each tier means, for an owner choosing one as they confirm.
-        **({"criticality_tiers": _tiers(store)} if candidates else {}),
+        # What each tier means, for an owner choosing one as they confirm,
+        # or looking again at one they asserted.
+        **({"criticality_tiers": _tiers(store)} if candidates or tiers_to_review else {}),
     }
 
 
@@ -2352,7 +2384,7 @@ def get_coverage(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
     }  # fmt: skip
 
 
-def _with_suppliers(placed: dict) -> dict:
+def _with_suppliers(placed: dict, at_stake: dict[str, dict] | None = None) -> dict:
     recorded = placed["suppliers"]
     return {
         "system": placed["system"],
@@ -2363,6 +2395,13 @@ def _with_suppliers(placed: dict) -> dict:
             {"third_party": x["third_party"], "ended": x["ended"]}
             # Written into Pallas's register by people, not by Nomos.
             | _observed(name=x["name"], service=x["service"])
+            # What Aletheia says is at stake at the third party (STACK 116):
+            # absent where it said nothing of it, which is unknown, not low.
+            | (
+                {"at_stake": _party_stake(at_stake[x["third_party"]])}
+                if at_stake and x["third_party"] in at_stake
+                else {}
+            )
             for x in recorded
         ],
     }
@@ -2375,6 +2414,9 @@ def _with_suppliers(placed: dict) -> dict:
     "named it and how, since when, and the systems it would connect to with the suppliers "
     "Pallas's register records for each (null: register not read; empty: none recorded, "
     "which is unknown), and the connection outside the company reported from each, if any. "
+    "Once Aletheia's risk feed is read, a supplier Aletheia speaks of carries at_stake: the "
+    "band of what is at stake there, how many active risks reach it (named, through_systems, "
+    "through_subsidiaries) and whether a breach is open; absent is unknown, not low. "
     "A lead is resolved when a source describes it.",
 )
 def list_leads(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
@@ -2393,6 +2435,7 @@ def list_leads(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
 
     # The connection outside the company already reported from each system.
     reported = {(c["system"], c["lead"]): c["id"] for c in external.listing(store, True)}
+    at_stake = stake.of_third_parties(store)
     for lead, namers in found:
         who = _summaries(store, {n["item"] for n in namers})
         held: dict[str, dict] = {}
@@ -2408,7 +2451,8 @@ def list_leads(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
                 # register records for each: null where the register is not
                 # read, empty where it records none, which is unknown.
                 "systems": [
-                    _with_suppliers(x) | {"reported": reported.get((x["system"], lead["item"]))}
+                    _with_suppliers(x, at_stake)
+                    | {"reported": reported.get((x["system"], lead["item"]))}
                     for x in held.values()
                 ],
             }
@@ -2446,7 +2490,11 @@ def _connection(c: dict) -> dict:
     required=("lead", "system"),
     lead={"type": "string", "description": "the lead, as list_leads gives it"},
     system={"type": "string", "description": "the sys_ identifier that names it"},
-    provider={"type": "string", "description": "who the third party seems to be"},
+    provider={
+        "type": "string",
+        "description": "who the third party seems to be: its name, or "
+        "its ent_ identifier, as Pallas's register has it, if it is there",
+    },
     service={"type": "string", "description": "what it seems to provide the system"},
 )
 def report_external_connection(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
@@ -3190,7 +3238,11 @@ def evaluate(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
     "One system: its state, owner, membership rule, composition by class, each catalog "
     "attribute with its basis, the accounts and organisations its members sit in (who "
     "operates it), the evidence it was proposed on, and its result for each sub-control "
-    "Pallas expects of it. A candidate proposed to the caller is named by its number.",
+    "Pallas expects of it. A candidate proposed to the caller is named by its number. "
+    "tier_evidence, where present, is Aletheia saying that the system's outages since its "
+    "owner last asserted its criticality tier have cost what a system of another tier does "
+    "(asserted, suggests, and the outages it rests on), with Pallas's wording of each tier; "
+    "the owner asserting the tier again, the same or another, answers it.",
     required=("system",),
     system={"type": "string", "description": "a sys_ identifier, or a candidate's number"},
 )
@@ -3234,6 +3286,15 @@ def get_system(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
         a: {k: v for k, v in got.items() if k != "value"} | _observed(value=got.get("value"))
         for a, got in (entry.get("attributes") or {}).items()
     }
+    # Beside the tier its owner asserted: what Aletheia says the record of
+    # real outages since then suggests (STACK 116), with Pallas's wording of
+    # each tier to read it against.
+    ev = stake.tier_evidence(
+        store, {row["identifier"]: (entry.get("attributes") or {}).get("criticality") or {}}
+    ).get(row["identifier"])
+    if ev:
+        out["tier_evidence"] = _tier_evidence(ev)
+        out["criticality_tiers"] = _tiers(store)
     out["operated_from"] = [
         {"kind": e["kind"], "members": e["items"]} | _observed(id=e["id"])
         for e in entry.get("operator_evidence", [])
