@@ -123,6 +123,8 @@ def _main(argv: list[str] | None = None) -> int:
             "aletheia",
             "sign-in",
             "usage",
+            "domains",
+            "domain-list",
         ],  # fmt: skip
     )
     c.add_argument(
@@ -216,7 +218,9 @@ def _main(argv: list[str] | None = None) -> int:
         help="for a directory: a SCIM export; for pallas: one feed's snapshot; for horae: "
         "its anomalies snapshot; for aletheia: its risk snapshot; for aws, "
         "aws-last-accessed, gcp, gcp-recommender, kubernetes and unifi: responses recorded to a file; for usage: what `petrify show --json` "
-        "wrote of the audit log",
+        "wrote of the audit log; for domains: what `robertparker -records -checks "
+        "dns,email,tls,web` wrote; for domain-list: the company's names, one to a line, each "
+        "with its owner's address or nothing",
     )
     c.add_argument(
         "--people",
@@ -254,6 +258,10 @@ def _main(argv: list[str] | None = None) -> int:
     sr = sub.add_parser("severity-rule", help="show, or set, how far each reason raises severity")
     sr.add_argument("reason", nargs="?", choices=["outside_obligation", "tier_1_system"])
     sr.add_argument("steps", nargs="?", type=int)
+    tg = sub.add_parser("targets", help="what a companion tool is to be pointed at, one to a line")
+    tg.add_argument(
+        "kind", choices=["domains"], help="domains: the company's names, for robertparker"
+    )
     a = sub.add_parser("adopt", help="adopt the norms under a directory")
     a.add_argument("directory")
     r = sub.add_parser("retire", help="retire a norm by its package name")
@@ -842,6 +850,52 @@ def _main(argv: list[str] | None = None) -> int:
                     print(f"  refused: {call}")
             for scope in gone:
                 print(f"{scope}: no longer listed; closed")
+    elif args.cmd == "collect" and args.source in ("domains", "domain-list"):
+        from nomos.collect import domains
+
+        if args.target or not args.file:
+            print(
+                "domains reads what robertparker wrote, and domain-list the list of the "
+                "company's names: --file PATH",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            with open(args.file) as f:
+                text = f.read()
+            if args.source == "domain-list":
+                stats, declared = domains.declare(store, text)
+            else:
+                from datetime import UTC, datetime
+
+                written = datetime.fromtimestamp(os.stat(args.file).st_mtime, UTC)
+                stats, reading = domains.collect(store, domains.parse(text), written)
+        except (domains.Unreadable, OSError, UnicodeDecodeError) as e:
+            print(f"{args.source}: {e}", file=sys.stderr)
+            return 1
+        if args.source == "domain-list":
+            print(
+                f"{domains.DECLARED_SCOPE}: {len(declared.names)} names, {declared.owned} "
+                f"with an owner; {stats.opened} facts new, {stats.closed} closed"
+            )
+        else:
+            print(
+                f"{domains.GRAPH}: {reading.zones} domains, {reading.names} names under "
+                f"one; {stats.opened} facts new, {stats.closed} closed"
+            )
+            for area in domains.AREAS:
+                if reading.unknown[area] or reading.not_applicable[area]:
+                    print(
+                        f"  {area}: {reading.graded[area]} checked, {reading.unknown[area]} "
+                        f"could not be, {reading.not_applicable[area]} with nothing to check"
+                    )
+            if reading.without_records:
+                print(f"  {reading.without_records} without their records read whole")
+    elif args.cmd == "targets":
+        from nomos.collect import domains
+
+        for name in domains.targets(store):
+            print(name)
     elif args.cmd == "collect" and args.source == "usage" and args.target:
         from datetime import date
 

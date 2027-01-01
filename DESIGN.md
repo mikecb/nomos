@@ -736,11 +736,19 @@ and is not closed.
   standard it names. Where the substance is a value, the value: the DMARC
   policy, the HSTS max-age, the TLS version and key exchange offered, the
   certificate's key, issuer and last day.
-- **Not held:** grades, severities, and the message written for a person.
+- **Not held:** grades, and the message written for a person.
+
+robertparker's level for a finding (failure, warning, info) is not a
+severity here: a finding's severity is the norm's. Until robertparker
+writes the value beneath a check, though, the level is all that tells a
+check's outcomes apart (`spf-all` is `+all` at one level and no `all` at
+another), so it is held as the check's outcome, and a norm names each
+outcome it holds against a domain (STACK 116).
 
 A check that could not finish is unknown, and so is every check of an area
 robertparker did not grade for that reason. An area that does not apply (a
-zone with no web server) yields no facts, which is not a pass.
+zone with no web server) is recorded as not applying, which is not a pass:
+a norm leaves the name out.
 
 **Norms.** Nomos's own Rego, over Domain, each citing the standard
 robertparker names. To start:
@@ -785,6 +793,10 @@ of events, and belongs to Helios, not here (2).
 - **The value beneath a check**, where there is one, so that a norm's owner
   can set a threshold other than robertparker's.
 - **Its version**, and the time of the run, in the output.
+- **Which name a finding is about**, as data. Its check for an alias left
+  pointing at nothing says which alias only in the message.
+- **Whether the TLS probe ran.** Silence about what only the probe checks
+  means nothing without it.
 - **The owned list for `-lookup`** as it has for `-watch` and `-match`.
 
 It can be read before any of these: records, findings and the areas graded

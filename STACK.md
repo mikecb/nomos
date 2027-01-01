@@ -6634,3 +6634,145 @@ measured.
 **Tested:** what is published and what is left out, the hour both ways, a
 connection that drops and comes back, a retired system, a relationship
 stated from both ends, peers, and a mapped predicate.
+
+## 116. Domains, from robertparker, 2027-01-01
+
+The first companion tool read (DESIGN 6.9.1).
+[robertparker](https://github.com/mikecb/robertparker) looks at a domain
+from outside: its public DNS, and the requests a browser would make. It
+runs outside Nomos and hands back a file. `nomos/collect/domains.py` reads
+that file, and the list that says which names are the company's.
+
+**Whose a name is.** robertparker cannot say, and being seen by it makes no
+name ours. `collect domain-list --file LIST` reads a hand-kept list, a name
+to a line with its owner's address or nothing, into `declared/domains` in
+one scope read whole: a Domain item (`domain:<name>`) that says `ours` and
+who it is `owned_by`. It says nothing of how the name is set up, and its
+run says so (every predicate below is uncovered in it). The owner is a
+Person by address, joined to the directory's by `person-by-verified-email`.
+A name is written in ASCII (`xn--` for an internationalised one), and a
+leading `www.` is dropped, as robertparker drops it. `targets domains`
+prints the names of the view that are ours, one to a line, which is what
+the runner gives robertparker.
+
+**What is read.** `collect domains --file FILE`, where the file is what
+`robertparker -records -checks dns,email,tls,web` wrote: one JSON object to
+a line, one line to a name. Into `observed/robertparker`, each name a scope
+of its own (`domains:<name>`) read whole, so a later file replaces what was
+said of the names in it and leaves the rest to go stale. The key is the
+name as robertparker splits it, in ASCII; the type is `dns_zone` for a
+registrable domain and `dns_name` for a host name under one. The identity
+rule `domain-by-fqdn` joins it to the declared record.
+
+**What is held.**
+
+| Predicate | Holds |
+|---|---|
+| `fqdn`, `zone`, `registrable` | the name, the registrable domain it is in, and whether it is that domain |
+| `<area>_applies` | for each of `dns`, `email`, `tls`, `web`: whether robertparker found anything there to check |
+| `<area>_finding` | `[check, level]` for each check that found something, once, at its worst: `["spf-all", "warning"]` |
+| `name_server`, `mail_server`, `spf_include`, `caa_issuer`, `alias_of` | the names the domain's NS, MX, SPF, CAA and CNAME records point at |
+
+**What is dropped before anything is written:** the grades, the message of
+each finding, the standard it cites, addresses, and every other record. A
+message and a TXT record are text somebody outside chose (DESIGN 3). Of a
+TXT record only the names an SPF record includes are kept, of a CAA record
+only the authority it lets issue, and a name is kept only if it is a
+well-formed host name. A check's name must look like
+one; an area or a level this does not know refuses the file, as does a line
+that is not robertparker's. robertparker's output does not name the tool or
+carry a version, so the shape is all there is to go by.
+
+**Three values.** robertparker writes what it found and is silent about a
+check that passed, so silence means a pass only where it is known to have
+looked:
+
+- an area it graded is known: `<area>_applies` is true, and a check it says
+  nothing of was met;
+- an area with a check that could not finish is not known, whatever its
+  other checks found. Both predicates are uncovered for that name alone
+  (`uncovered_items`), so earlier findings neither close nor are confirmed,
+  and every norm over the area is unknown;
+- an area it ran and found nothing to check (no web server; a name that is
+  not a zone of its own) does not apply: `<area>_applies` is false and the
+  norms leave the name out;
+- an area it was not asked for, and the web where the TLS connection
+  failed, is not known;
+- records are known only where `-records` was asked and every type was
+  looked up.
+
+robertparker checks DNS and email for the registrable domain whatever name
+it is given, so they are read from the domain's own line. For a host name
+under one, email does not apply, and of DNS only `dns-dangling` is kept:
+that check follows the aliases of the names a domain commonly has and of
+the name it was given, so a name's own alias is found only on its own line.
+
+**The level is kept, and the design said severities would not be.** DESIGN
+6.9.1 had "not held: grades, severities". robertparker gives one identifier
+to several outcomes of a check (`spf-all` is `+all` at failure and no `all`
+at warning; `web-hsts` is no header at warning and no preload at info), and
+until it writes the value beneath a check, the level is the only thing that
+tells them apart. So it is held, as the check's outcome. It is never a
+finding's severity, which is the norm's, and a norm names each (check,
+level) it holds against a domain and ignores the rest. DESIGN 6.9.1 now
+says this.
+
+**Norms** (`norms/domains`, seven). Each selects `Domain` where `ours` is
+true and the area applies, so a name nobody declared is asked nothing, and
+a domain declared and never looked at is unknown. `dnssec_validates` and
+the two about mail are asked of registrable domains only.
+
+| Norm | Deviates on | Severity |
+|---|---|---|
+| `alias_target_exists` | `dns-dangling` at failure or warning | high |
+| `dnssec_validates` | `dnssec-chain` or `dnssec-signature` at failure | high |
+| `spf_restricts_senders` | `spf-record`, `spf-all`, `spf-syntax`, `spf-include`, `spf-lookups` | medium |
+| `dmarc_enforced` | `dmarc-record` at failure, `dmarc-policy` | medium |
+| `certificate_valid` | `tls-expiry` (expired, or in the last tenth of its life), `tls-hostname`, `tls-chain` | high |
+| `https_enforced` | `web-https`, `web-https-redirect`, `web-hsts` at warning | medium |
+| `owned` | no owner on the domain or on anything it is part of | medium |
+
+**Short of the design, and known to be:**
+
+- Domains come from the hand-kept list alone. The verified domains of
+  Workspace, Entra and Okta, cloud DNS zones, the registrar, and names on
+  certificates and load balancers are not read.
+- Records are names as values, not relationships. No lead is made for a
+  DNS host or a mail provider, and nothing joins a `dns_name` to its zone's
+  item, or a name to the workload that serves it.
+- No value beneath a check: the DMARC policy, the HSTS max-age and the
+  certificate's dates are not held, so a norm cannot set a threshold of its
+  own, and the day a certificate ends is in no finding.
+- No norm on TLS versions and ciphers. Those checks come from robertparker's
+  probe, and its output does not say whether the probe ran, so silence
+  about them means nothing.
+- A CAA record that lets nobody issue is not told from no CAA record.
+- A registrable domain with no server of its own is checked at `www.`
+  under it, and the output does not say which was reached.
+- `alias_target_exists` covers the names robertparker tries, which is not
+  every name in a zone. Which alias it found is in its message, which is
+  not read, so the finding is on the name it was given: an alias at a
+  common name (`www`, `mail`) is found on the domain and again on each name
+  under it that was looked at.
+- Nothing runs robertparker. `targets domains` is a command, not an
+  endpoint a runner's service identity can call, and no lookalikes are
+  read.
+- robertparker's output carries no time. A reading is dated by when its
+  file was last written, so one file read again does not look fresh, and a
+  file older than what was last read of a name in it is refused. A copied
+  file keeps that time only if the copy does. What was seen goes unknown
+  after two days, as everything observed does, so robertparker runs at
+  least that often.
+
+**Tested:** a recording in robertparker's shape with a domain in use, a
+name under it, a parked domain and one it could not finish: what is read
+and what is dropped, a check found twice, what is kept of a name under a
+domain, an area that does not apply
+against one that could not be seen or was not asked for, files that are not
+robertparker's, the list and what it refuses, the two records of a name
+becoming one item, each norm's result on each, a name nobody declared, a
+domain never looked at, a later reading that fixes one name and one that
+could not finish an area, a finding reaching the owner the list names, a
+file three days old, one older than the last, and the commands. The commands were also run on what the robertparker binary
+itself wrote for three names, from a machine with no working DNS: the shape
+is real and the findings in it are not.
