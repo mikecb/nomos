@@ -1,6 +1,6 @@
 # Nomos — Inventory and Configuration Monitoring Design
 
-Status: draft v0.15 · 2026-12-04 · see also [STACK.md](STACK.md) and
+Status: draft v0.16 · 2027-01-01 · see also [STACK.md](STACK.md) and
 [FEEDS.md](FEEDS.md)
 
 ## 1. Summary
@@ -202,7 +202,7 @@ written.
 
 Kinds have two levels. The **class** is abstract and small in number (Host,
 Workload, Datastore, Network, Account, Identity, Entitlement, Repository,
-Artifact, Package, Application, Person, Team, System). The **type** is
+Artifact, Package, Application, Domain, Person, Team, System). The **type** is
 whatever the source calls the thing. Norms are usually written against
 classes, so "every Datastore holding personal data is encrypted" covers a
 type added next year.
@@ -321,7 +321,10 @@ Two notes on these.
   services usually starts.
 
 This list is a start. Finding what it misses is a standing job for the
-coverage agent (10.1), which proposes further sources.
+coverage agent (10.1), which proposes further sources. Four companion tools
+are sources of their own, for what no provider's API reports: what was used
+(6.8), and how domains, web pages and cryptography are actually set up
+(6.9).
 
 The value is in the joins between domains: the repository a running image
 was built from, the people who can change it, the datastore it can reach.
@@ -630,12 +633,403 @@ roadmap already:
 rules, and Kubernetes audit logs into RBAC roles. The same comparison holds
 for both: a security group rule no flow used, a cluster role no request
 needed. They follow once grants of permission work, and need no change to
-what is set out here.
+what is set out here. What each needs first is in 6.9.4.
 
 **Rare use.** Some access is held for the day it is needed: a break-glass
 account, a quarterly job, a disaster-recovery role. These are declared as
 such (a declaration is a source, 5.1). A norm then expects them to be
 unused, and their use is the finding.
+
+### 6.9 Companion tools
+
+Four companion tools look at things no provider's API reports. petrify is
+already a source (6.8). This section takes up the other three, and what
+petrify gives beyond permissions. Until this version two of them were
+ideas for later in section 16: a cryptographic inventory from ariadne, and
+grading web properties with robertparker and minimalcsp. That entry left
+open whether each is a collector or a source of findings, which the first
+rule below answers.
+
+| Tool | Looks at | From where | Gives Nomos |
+|---|---|---|---|
+| [petrify](https://github.com/mikecb/petrify) | a log of what something did | where the logs land | what was used of what is granted (6.8); beyond permissions, 6.9.4 |
+| [robertparker](https://github.com/mikecb/robertparker) | a domain's DNS, email authentication, TLS and HTTP headers; names that imitate it | outside, as anyone on the internet sees it | how each domain the company owns or depends on is set up (6.9.1) |
+| [minimalcsp](https://github.com/mikecb/minimalcsp) | a page running in a browser | a headless Chrome | whether a web property's Content Security Policy holds, and what its pages load (6.9.2) |
+| [ariadne](https://github.com/mikecb/ariadne) | the cryptography processes actually use | on each Linux host, with eBPF | a cryptographic inventory for each workload and host (6.9.3) |
+
+They are wrapped as petrify is, and the same rules hold for all four.
+
+- **Each is a source. None is a source of findings.** A tool's output is
+  read by a collector into that tool's own graph (`observed/robertparker`
+  and so on). Whether what it saw is acceptable is a norm's to say, with an
+  owner, a reason and a waiver like any other (3, 7.2). So one deviation
+  has one lifecycle, whichever tool saw it.
+- **Measurements, not marks.** What a tool measured is a fact: a record, a
+  protocol version, the day a certificate ends. Where the judgement is a
+  computation only the tool can make (a DNSSEC chain validated from the
+  root, an SPF record followed through its includes, a policy tried in a
+  browser), the result of that computation is the fact, with the tool and
+  version that made it. A tool's opinion of how much it matters is not
+  read: no letter grade, no severity, no score. Severity stays the norm
+  owner's, raised by the one fixed rule (7.2).
+- **What it could not see is data.** Each tool already says so:
+  robertparker's `unknown`, minimalcsp's warnings about what a run did not
+  reach, ariadne's observation window and coverage gaps, petrify's limits.
+  The collector reads these as coverage, and they decide what is unknown
+  (7.4). Where a tool says it only in prose for a person, Nomos asks for it
+  as data, below.
+- **Nomos says where to look.** Each tool is handed its targets from the
+  inventory: the domains, the origins, the clusters. None is left to find
+  its own. Pointing one somewhere new is setting up a discovery tool, and
+  is approved by Nomos's owners (6.2, 9.3).
+- **The tool runs outside Nomos.** Each has to be somewhere Nomos is not:
+  outside the network, in a browser, on the host, beside the logs. A small
+  runner beside the tool asks Nomos for its targets, as a service with an
+  identity of its own (STACK 81), runs a released binary whose build
+  provenance it has verified, and hands back the file. Nomos holds no
+  credential for any of them, and the scheduler (STACK 92) runs only the
+  reader.
+- **A shape with a version.** Each reader is the only code that knows its
+  tool's format. It refuses a file that is not the tool's, and one of a
+  later version, as the usage reader does.
+- **The fix is the tool's to write.** petrify writes the narrower policy
+  and minimalcsp writes the Content Security Policy. Nomos proposes what
+  they write as a change to the declaration (9.2) and writes neither.
+- **Their text is discovered text.** A TXT record, a certificate's
+  subject, an SSH banner and a page's content are written by whoever runs
+  the thing inspected. Only typed fields are kept, and none reaches a model
+  in an instruction position (3, 10.4).
+
+### 6.9.1 Domains, from robertparker
+
+**Domains are items first.** The inventory holds no domains today, and
+robertparker cannot say which are the company's. A new class, **Domain**,
+holds a registrable domain (`dns_zone`) and each host name under it
+(`dns_name`). They come from sources that know a name is ours:
+
+- the domains verified in Google Workspace, Entra and Okta;
+- hosted zones and their records in Route 53, Cloud DNS and Azure DNS;
+- the registrar's account, where it has an API;
+- names on certificates, load balancers, ingresses and Pages sites;
+- a hand-kept declaration, for what none of those reach.
+
+These are additions to collectors that exist, and a registrar reader.
+The split of a name into suffix and registrable domain is robertparker's,
+from the Public Suffix List. A name seen only from outside is never made
+ours by being seen.
+
+**What is read.** `robertparker -records -checks dns,email,tls,web`, one
+JSON object per domain, over the target list Nomos gives. Each zone is a
+scope of its own, read whole, so a zone not reached in a run goes stale
+and is not closed.
+
+**What is held.**
+
+- **Records**, as facts on the zone or name: name servers, mail servers,
+  the authorities CAA permits, the domains SPF includes, CNAME targets.
+  Each names something else, so each is a relationship (*depends on*). A
+  target outside the company is a lead (6.2), and so a connection to a
+  third party made known: the DNS host, the mail provider, the sender a
+  marketing team added to SPF.
+- **Checks.** For each check robertparker ran, whether it was met, by the
+  check's own identifier (`spf-all`, `dnssec-chain`, `tls-expiry`), and the
+  standard it names. Where the substance is a value, the value: the DMARC
+  policy, the HSTS max-age, the TLS version and key exchange offered, the
+  certificate's key, issuer and last day.
+- **Not held:** grades, severities, and the message written for a person.
+
+A check that could not finish is unknown, and so is every check of an area
+robertparker did not grade for that reason. An area that does not apply (a
+zone with no web server) yields no facts, which is not a pass.
+
+**Norms.** Nomos's own Rego, over Domain, each citing the standard
+robertparker names. To start:
+
+| Norm | Kind | Why it is first |
+|---|---|---|
+| No name of ours is a CNAME to a target anyone can claim | deviating, high | it hands the name to whoever claims the target |
+| Every zone has SPF ending in `-all` or `~all` and DMARC at `quarantine` or `reject`, parked zones included | deviating | a zone without them can be sent from by anyone |
+| No certificate within its last tenth of life, or expired | deviating | an outage with a date on it |
+| Every name that serves HTTP redirects to HTTPS and sends HSTS | deviating | |
+| Where a zone is signed, its chain validates and its signatures are in date | deviating, high | a broken chain takes the zone off the internet |
+| TLS 1.2 or later, a forward-secret AEAD cipher, no SHA-1 | deviating | |
+
+Whether a zone must be signed at all, and whether a post-quantum key
+exchange is required, are norms a person adopts for a scope, not defaults.
+
+**Probing.** robertparker's checks are passive: public DNS, and the
+requests a browser makes. Its TLS probe offers a server what it should
+refuse, and sends what a normal client would not. Nomos asks for it only
+on names the company owns, and turning it on is an owners' approval.
+
+**Lookalikes.** A name that imitates one of ours, and exists, is an
+external item (`lookalike_domain`) that *imitates* our zone, with the
+signs robertparker ranks by: its registrar and whether that is ours, the
+day it was registered, whether it can receive mail, and whether it shares
+our name servers. The rank itself is a mark and is not read. It is read
+from `-registration` runs over the zones a person has named as brands. The
+company's other domains are given to robertparker from the inventory, so a
+defensive registration is never reported. A norm says which signs together
+need an answer; its finding goes to whoever owns the brand's zone, and
+closes when the name stops resolving or someone declares it ours or
+harmless. Taking a
+name down is human only. Following certificate logs (`-watch`) is a stream
+of events, and belongs to Helios, not here (2).
+
+**What this asks of robertparker.**
+
+- **Every check it ran, as data**, with its outcome: met, not met, unknown,
+  or does not apply. Today only problems are written, so a pass is
+  inferred from silence and the list of checks is known only from its
+  documentation.
+- **The value beneath a check**, where there is one, so that a norm's owner
+  can set a threshold other than robertparker's.
+- **Its version**, and the time of the run, in the output.
+- **The owned list for `-lookup`** as it has for `-watch` and `-match`.
+
+It can be read before any of these: records, findings and the areas graded
+are in its JSON today.
+
+### 6.9.2 Content Security Policy, from minimalcsp
+
+**The item** is a web origin (class Application, `web_origin`): a scheme,
+host and port that serves pages. Origins are found from the names of 6.9.1
+that serve HTTPS, from ingresses and Pages sites, and by declaration. An
+origin *depends on* its name and, where the delivery chain says so, is
+*built from* a repository.
+
+**What is read.** `gencsp verify` against the live origin, on a schedule,
+with no policy given, so that it checks the policy each page actually
+sends. It loads pages as a browser does and changes nothing. Its crawl is
+bounded by a page count Nomos gives for the origin.
+
+**What is held.**
+
+- **The policy as served**, as a document (5.3), with whether it is
+  enforced, report-only or absent.
+- **What it trusts scripts by:** hash, nonce, URL, or `'unsafe-inline'`;
+  and each source minimalcsp knows lets injected markup run code (a JSONP
+  endpoint, a host where anyone can publish).
+- **Whether the pages work under it:** what the policy would block, by
+  directive and host.
+- **What the pages load:** each host, by directive. Each is a relationship
+  from the origin (*depends on*), and a host outside the company is a lead:
+  the analytics collector, the tag manager, the payment provider's frame.
+- **The scripts of a page marked as handling payment or sign-in:** each
+  script's URL and hash, as a content-addressed set (5.6), so a change is a
+  new hash.
+- **What the run could not say:** pages it could not load, a page still
+  making requests when it stopped, a request Chrome itself blocked,
+  anything behind a login it was not given. These are coverage.
+
+robertparker also looks at a policy (`web-csp`), from one response's
+header. Both are kept, each in its graph. For the policy's attributes
+minimalcsp has precedence (6.4), since it ran the page.
+
+**Norms.**
+
+- Every customer-facing origin enforces a policy, without
+  `'unsafe-inline'` or `'unsafe-eval'` for scripts. (Shape.)
+- No policy trusts scripts from a host that lets injected markup run code.
+  (Prohibition.)
+- On a page that takes card numbers, every script is one somebody
+  approved. The approved set is a declaration (5.1), and the norm is
+  completeness: a script observed and not declared is an *unexpected*
+  finding, and says why now. This is what PCI DSS 6.4.3 and 11.6.1 ask
+  for, so the norm is one a Pallas sub-control can be bound to, and the
+  scheduled run is its evidence.
+
+Which pages take payment or sign people in is the origin owner's
+assertion, as criticality is.
+
+**The fix.** What `gencsp` generates for the origin is the prepared fix: a
+policy, and the page changes it needs. Nomos proposes it as a pull request
+against the repository the origin is built from (9.2). It is never
+applied to a live site. A policy that is too strict breaks the page for
+visitors, and the way in is report-only first, which is the owner's to
+run.
+
+**Not read.** The violation reports visitors' browsers send. They are
+telemetry, they can be forged, and they stay with the site that collects
+them.
+
+**What this asks of minimalcsp.**
+
+- **Its output as data.** `gencsp` and `gencsp verify` print lines for a
+  person on stderr. Nomos needs one JSON document: the policy, the pages
+  covered, and each change, warning, blocker and violation with a stable
+  identifier, its directive and its host.
+- **The analysis of a policy it did not write**, as data: what
+  `ParsePolicy` and its warnings say of the policy a page serves.
+- **The script inventory of a page**, with hashes, without generating a
+  policy.
+- **Its version** in the output.
+
+Nothing can be read until the first of these exists.
+
+### 6.9.3 Cryptography in use, from ariadne
+
+**What is read.** ariadne's agents run on hosts and nodes and send what
+they capture to its aggregator. Nomos reads the aggregator's account, not
+the agents': the CycloneDX CBOM that `ariadne report --format cbom
+--since` writes over the fleet store, one per cluster or group of hosts.
+CycloneDX is already a vocabulary here (17), so the reader is a CBOM
+reader that also knows ariadne's `ariadne:` properties, and another tool's
+CBOM can follow. Putting the agent on hosts is setting up a discovery tool
+(6.2): it holds capabilities on every node, and the proposal says so.
+
+**What is held.** For each workload, a **cryptographic profile** over a
+window:
+
+- for each protocol it spoke as client or as server: the version, the key
+  exchange and whether that is classical, hybrid or post-quantum, the
+  cipher, and the authentication key's type and size where it was seen;
+- the crypto libraries it has loaded, and the public-key operations seen
+  in them, by algorithm;
+- the day each was last seen.
+
+And for each host: the kernel's WireGuard interfaces, LUKS volumes with
+their cipher and key derivation, and whether FIPS mode is on.
+
+Nothing more: no counts, no latency, no peer addresses even hashed, no
+server names, no banners. Profiles are content-addressed sets (5.6), so a
+thousand replicas of one image share one, and a workload that starts
+speaking something new gets a new hash.
+
+**Matching.** ariadne names a workload by what runs it.
+
+- On Kubernetes, by namespace, controller and container. The controller
+  is the item Nomos already holds (6.6): the Deployment, not its pods. The
+  cluster is the reader's argument, one aggregator to a cluster, until
+  ariadne names it.
+- On a plain host, by systemd unit or executable. Until hosts are
+  inventoried (phase 8) the host is a record of ariadne's own, holding
+  only its name, joined later by the identity rules as Horae's is.
+
+An algorithm name ariadne does not recognise is kept as given and flagged
+as unmapped (5.4).
+
+**Absence needs a window.** ariadne says it plainly: an algorithm that
+does not appear was not observed, which is not proof it is unused. So:
+
+- a sighting of something prohibited is a deviation on known facts;
+- "none was seen" is conformance only where the agent ran on every node
+  the workload ran on for the whole window, and otherwise unknown;
+- what a source cannot show stays unknown: TLS 1.3 authentication without
+  the library probes, a stripped binary's operations, a connection opened
+  before the capture began.
+
+**Norms.** Two families.
+
+- **Prohibitions**, over any workload: no TLS before 1.2, no suite without
+  forward secrecy, no SHA-1 signature, no RSA key under 2048 bits, no IKEv1
+  aggressive mode with a pre-shared key, no LUKS1.
+- **Migration**, over a scope and with a date: by the day the norm takes
+  effect, servers in tier 1 systems negotiate a hybrid or post-quantum key
+  exchange. The date and the scope are the norm owner's, or Pallas's where
+  an obligation sets them.
+
+ariadne ships profiles of its own (`pqc-readiness`, `baseline-hygiene`,
+`cnsa-2.0`). They are a published rule set like any other (7.3): Nomos
+holds its own Rego, refers to a profile's rule by identifier, and a person
+adopts it. `ariadne verify` is not run for Nomos, so there is one
+evaluator and one third value.
+
+**Outside and inside.** robertparker sees what a server offers a stranger;
+ariadne sees what was negotiated with each real client. They are different
+facts in different graphs, and are not reconciled into one. Where an
+origin is known to be served by a workload, a norm may read both.
+
+**What this asks of ariadne.**
+
+- **The cluster or fleet's name** in what it writes.
+- **Workloads kept by host in a fleet's CBOM.** Today handshakes and
+  library operations are fleet totals, so which node a workload was seen
+  on, which the coverage above turns on, is lost.
+- **Coverage as data:** for each host, when the agent ran within the
+  window, and for each workload whether the library probes were on.
+- **Its `ariadne:` properties as a contract**, with a version.
+- **One registry of algorithm names**, which its design plans and has not
+  built, so that a name means the same from every source.
+
+A single host's or cluster's CBOM can be read before any of these, with
+conformance left unknown.
+
+### 6.9.4 Behaviour beyond permissions, from petrify
+
+6.8 compares grants of permission with their use. petrify reads three
+other kinds of behaviour, and each meets Nomos differently.
+
+- **Kubernetes RBAC: next, and needs nothing new of petrify.** It already
+  writes a cluster's API behaviour as data, and Nomos already holds each
+  role's verbs and resources and each binding as a grant. The usage reader
+  takes a third provider, and a use norm covers a role binding no request
+  needed. What the log could not show is the audit policy's doing (a rule
+  that drops reads, say). A cluster's API does not give its audit policy,
+  so that is the word of the person reading, as it first was for AWS
+  (STACK 42).
+- **Azure: the same reader, a fourth provider.** The Activity Log records
+  no reads, so most of a role stays unknown and the comparison is of writes.
+- **Flows: a firewall rule no connection used.** This needs two things
+  first. Nomos must hold the rules: security groups, VPC firewall rules and
+  NSGs as NetworkRule items, which the cloud readers do not read yet. And
+  petrify must write flows as data. Unused is known only where flow logs
+  covered the interface for the whole window, and not at all where the
+  provider samples them.
+- **Confinement: not use at all.** A workload with no seccomp profile, a
+  namespace with no NetworkPolicy or admission policy, is an ordinary
+  shape norm over what the cluster reader reads. petrify's part is the
+  fix: the profile or policy it writes from the workload's own audit log
+  or trace, handed to a person as a prepared fix (9.1).
+
+**What this asks of petrify,** beyond 6.8: flows and syscalls as saved
+behaviour, which its roadmap has; and subjects named by what Nomos keys
+(the interface's identifier, the namespace with its cluster).
+
+### 6.9.5 Outside the company
+
+robertparker and minimalcsp can look at anyone's domain, and third
+parties' posture is wanted as well as ours.
+
+- **Which names.** The references the estate itself names: the leads of
+  6.2, and the targets 6.9.1 and 6.9.2 add to them. Pallas's register holds
+  legal facts and no domains, so Nomos does not guess a supplier's domain
+  from its name.
+- **How.** Passive checks only, at robertparker's default rate. No TLS
+  probe, no crawl beyond the one page the estate references.
+- **What is held.** The same facts, on the external item.
+- **Norms are separate.** A norm over our domains does not cover a
+  supplier's. A norm over external items is its own, adopted on its own,
+  and usually at a lower severity, since nobody here can fix what it finds.
+- **Who answers.** The owner of the system that depends on the name. Their
+  answers are to raise it with the supplier, to ask for a waiver, or to
+  stop depending on it.
+- **Where it goes.** Into the findings feed like any finding, which is how
+  Aletheia learns of it. Nothing is written into Pallas's register.
+- **Counts about a third party.** Third-party posture also has a place on
+  the `readings` feed, keyed by Pallas's identifier (FEEDS 6a), with two
+  counts from what Nomos already holds. The grades these tools would give
+  are not among them yet.
+
+### 6.9.6 Order, and what is left out
+
+1. Domains as items, and robertparker over the ones we own. No agent, no
+   credential, and the first findings are ones that cause outages.
+2. Kubernetes RBAC use through petrify. Both sides exist already.
+3. minimalcsp, once it writes data. Origins, policies, what pages load.
+4. ariadne on Kubernetes, where workloads are already items.
+5. Names outside the company, then lookalikes.
+6. Flows, and ariadne on plain hosts, with hosts and network (phase 8).
+
+Left out, on purpose:
+
+- **EnclaveMe.** An experiment. When it is not, an attestation that a
+  workload runs in a hardware enclave, and which measurement, is a fact a
+  verifier could assert.
+- **Helios** is a sibling, not a tool to wrap. It publishes a `usage` feed
+  for Nomos in the family's shape, which is read as a feed (11), not here.
+- **Each tool's own verdicts:** robertparker's grades, ariadne's `verify`,
+  minimalcsp's exit status.
 
 ## 7. Normative inventory
 
@@ -737,7 +1131,9 @@ reason.
   part, by a person. The CIS Benchmarks are the first: the foundations
   benchmarks for AWS, GCP and Azure, Kubernetes, Google Workspace and
   Microsoft 365, and the operating-system benchmarks checked through
-  osquery.
+  osquery. A companion tool's own checks and profiles are rule sets of
+  this kind (6.9): referred to by identifier, written in Nomos's Rego,
+  adopted by a person.
 - **Baselines.** An agent notices that 96 of 100 items of a kind share a
   setting and proposes it as a norm, with the four exceptions listed.
 
@@ -1377,6 +1773,11 @@ All four domains are in the first version. This is the order they are built.
    on purpose: nothing acts until the findings it would act on have been
    trusted for a while.
 
+The companion tools of 6.9 are not a phase. Each follows the phase that
+gives it something to join to, in the order of 6.9.6: domains need only
+the core, Kubernetes use needs phase 5, and ariadne on plain hosts waits
+for phase 8.
+
 ## 15. Decisions taken
 
 | Question | Decision |
@@ -1428,6 +1829,11 @@ All four domains are in the first version. This is the order they are built.
 | Unused | Known only where the log records that use and was read for the whole window; otherwise unknown. Compared at the finest level both sides know, which the finding states |
 | Who sees usage | The owner of what the grant is on, the person, and audit. Never in a feed |
 | Narrowing access | An action approved per finding by the item's owner, preferably as a change to the declaration; the narrower policy is petrify's; never automatic in this version |
+| Companion tools | petrify, robertparker, minimalcsp and ariadne are each wrapped as a collector and run outside Nomos, on targets Nomos gives. What a tool measured is a fact; its grades, severities and verdicts are not read. Findings come only from norms |
+| Domains | Items of their own class, found from sources that know a name is ours. robertparker measures them and never decides whose they are |
+| Content Security Policy | Read from minimalcsp run against the live origin. The policy it generates is a prepared fix, proposed as a pull request and never applied |
+| Cryptographic inventory | ariadne's CBOM, read from its aggregator: a content-addressed profile per workload. Not observed is unknown without coverage of the window |
+| Third parties' posture | Passive checks on the names the estate itself references; norms of their own; answered by the owner of the system that depends on the name |
 | Deployment | One company, internal |
 
 | Enabling actions | By Nomos's owners, per action for the whole estate, in two steps: enabled, then automatic. Enabling by scope, on an agent's proposal and the scope owner's permission, is for later |
@@ -1496,30 +1902,38 @@ sought while Nomos is open source and non-commercial.
    kept by hand and are incomplete; its roadmap is to generate them from
    AWS's Service Authorization Reference. Until then, how much of AWS's use
    is unknown for want of a mapping is to be measured.
+14. **Where the companion tools run.** Each runs outside Nomos (6.9), and
+   where matters: robertparker must see what a stranger sees, minimalcsp
+   needs a browser, and a page behind a login needs a credential its
+   runner would hold and Nomos never would. Who keeps each runner, as
+   source owner, and whether pages behind a login are read at all, are
+   open.
+15. **The cryptographic window.** How long it is, and what "the agent ran
+   for all of it" means where nodes come and go within it.
+16. **Post-quantum dates.** Whether the day a migration norm takes effect
+   is a norm owner's to choose or an obligation Pallas states, and whether
+   it differs by tier.
+17. **Findings about third parties.** 6.9.5 sends them to the owner of the
+   system that depends on the name. Whether that is the right person, or
+   whoever manages the supplier, and whether they should be findings at
+   all or only readings for Aletheia, is open.
+18. **Lookalikes.** Which zones count as brands, who answers for a name
+   that imitates one, and whether this belongs in Nomos or with trust and
+   safety's own tools.
 
 ### Ideas for later
 
 Not decided; recorded so they are not lost.
 
-14. **Third-party inventory.** Hold third parties in the inventory, keyed to
+19. **Third-party inventory.** Hold third parties in the inventory, keyed to
     Pallas's register, as the input to ariadne's third-party risk intake.
     The register itself is now read (`collect pallas third-parties`: a
     ThirdParty item per supplier and a SupplierLink per system that depends
     on it; STACK 106); nothing yet acts on it.
-15. **Cryptographic inventory from ariadne.** Read what ariadne's collector
-    gathers and fold it into each system's inventory and posture.
-16. **Grading web properties.** Use robertparker to grade web properties,
-    our own and third parties', and to look for phishing domains, which
-    serves corporate security and user trust and safety. minimalcsp would
-    do the same for Content-Security-Policy, for engineers and as a posture
-    signal about us and our third parties. Whether each is a collector or a
-    source of findings is open. Third-party posture now has a place to go:
-    the `readings` feed takes a third party (FEEDS 6a), with two counts from
-    what Nomos already holds; these grades are not among them yet.
-17. **Operational checks.** Norms for operational risk: deployment
+20. **Operational checks.** Norms for operational risk: deployment
     checklists, scaling factors, multi-region and the like, feeding
     Aletheia's operational risk by criticality tier.
-18. **Outages from Horae?** Should Horae watch for outages, of our own
+21. **Outages from Horae?** Should Horae watch for outages, of our own
     systems and of third parties' services, with Nomos attaching them to
     systems as it does anomalies today?
 
@@ -1577,6 +1991,11 @@ Not decided; recorded so they are not lost.
   <https://learn.microsoft.com/en-us/azure/azure-monitor/platform/activity-log>
 - Netflix, Repokid. <https://github.com/Netflix/repokid>
 - petrify. <https://github.com/mikecb/petrify>
+- robertparker. <https://github.com/mikecb/robertparker>
+- minimalcsp. <https://github.com/mikecb/minimalcsp>
+- ariadne. <https://github.com/mikecb/ariadne>
+- CycloneDX, cryptography bill of materials.
+  <https://cyclonedx.org/capabilities/cbom/>
 - Prompt injection through service banners against a scanning agent.
   <https://arxiv.org/abs/2508.21669>
 - PortSwigger, vulnerabilities in AI-powered scanners.
