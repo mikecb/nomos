@@ -107,6 +107,14 @@ def load_scenarios(role: str | None = None, names: list[str] | None = None) -> l
             if path.name.endswith(".toml"):
                 data = tomllib.loads(path.read_text())
                 out.append(Scenario(name=path.name.removesuffix(".toml"), role=folder.name, **data))
+    # A deployment's own cases, drawn from its decisions and confirmed by a
+    # person (AGENTS-CONVENTION 8, rule 5). An unconfirmed draft is not one.
+    from nomos.evals import draft
+
+    for path, data in draft.kept(draft.CASES, role):
+        if data.get("confirmed_by") == "person":
+            data = {k: v for k, v in data.items() if k != "role"}
+            out.append(Scenario(name=path.stem, role=path.parent.name, **data))
     if names:
         unknown = sorted(set(names) - {s.name for s in out})
         if unknown:
