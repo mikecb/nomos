@@ -743,7 +743,7 @@ severity here: a finding's severity is the norm's. Until robertparker
 writes the value beneath a check, though, the level is all that tells a
 check's outcomes apart (`spf-all` is `+all` at one level and no `all` at
 another), so it is held as the check's outcome, and a norm names each
-outcome it holds against a domain (STACK 116).
+outcome it holds against a domain (STACK 117).
 
 A check that could not finish is unknown, and so is every check of an area
 robertparker did not grade for that reason. An area that does not apply (a
@@ -1937,7 +1937,8 @@ Not decided; recorded so they are not lost.
     Pallas's register, as the input to ariadne's third-party risk intake.
     The register itself is now read (`collect pallas third-parties`: a
     ThirdParty item per supplier and a SupplierLink per system that depends
-    on it; STACK 106); nothing yet acts on it.
+    on it; STACK 106), and what Aletheia says is at stake at each third party
+    is read and shown beside it (STACK 116). The intake itself is not built.
 20. **Operational checks.** Norms for operational risk: deployment
     checklists, scaling factors, multi-region and the like, feeding
     Aletheia's operational risk by criticality tier.

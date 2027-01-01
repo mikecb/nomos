@@ -302,7 +302,7 @@ INSERT INTO identity_rule (name, class, rank, keys) VALUES
     -- repository declares it (STACK 90). Bucket names are global.
     ('aws-bucket-by-name', 'Datastore', 5, '{s3_bucket}'),
     -- A domain as the list of the company's names declares it, and as
-    -- robertparker saw it from outside (STACK 116). Names are global.
+    -- robertparker saw it from outside (STACK 117). Names are global.
     ('domain-by-fqdn', 'Domain', 5, '{fqdn}')
 ON CONFLICT (name) DO NOTHING;
 

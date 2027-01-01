@@ -668,7 +668,9 @@ def _main(argv: list[str] | None = None) -> int:
             return 1
         print(
             f"{reading.scope}: {reading.systems} systems and {reading.obligations} obligations "
-            f"of {reading.records} records; {stats.opened} facts new, {stats.closed} closed"
+            f"of {reading.records} records"
+            + (f", {reading.third_parties} third parties" if reading.third_parties else "")
+            + f"; {stats.opened} facts new, {stats.closed} closed"
         )
         for key in reading.skipped:
             print(f"  skipped, not readable as a record: {key}")

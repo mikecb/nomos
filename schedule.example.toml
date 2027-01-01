@@ -41,7 +41,7 @@
 # every = "15m"
 # run = ["collect", "aletheia", "--url", "https://risk.example.internal"]
 
-# The company's domains (STACK 116). The list is kept by hand; robertparker
+# The company's domains (STACK 117). The list is kept by hand; robertparker
 # runs elsewhere, on what `nomos targets domains` prints, and leaves its
 # output where this reads it:
 #   nomos targets domains | robertparker -records -checks dns,email,tls,web > robertparker.ndjson
