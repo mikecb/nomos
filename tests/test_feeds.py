@@ -403,3 +403,193 @@ def test_coverage_is_the_share_nomos_cannot_see(store, monkeypatch):
     got = readings_now(store)
     assert got[f"nomos:{key}:coverage.unknown_share"]["record"]["value"] == 0.5
     assert got["nomos:all:coverage.unknown_share"]["record"]["value"] == 0.5
+
+
+# -- structure (FEEDS 6b) ----------------------------------------------------------
+
+
+def network(*more):
+    """A site whose system holds a hub; the hub connects through a switch
+    that is in no system, and a person is on the estate too."""
+    return (
+        thing("repo", "Repository")
+        + thing(
+            "hub",
+            "Host",
+            part_of=("repo",),
+            connects_to=("switch",),
+            mac_address="aa:bb:cc:00:11:22",
+        )  # fmt: skip
+        + thing("switch", "Host", mac_address="aa:bb:cc:00:99:01")
+        + thing("sensor", "Host", part_of=("hub",), runs_on=("hub",))
+        + thing("far", "Host", connects_to=("switch",))  # neither end in a system
+        + thing("ana", "Person", part_of=("repo",))
+        + [a for m in more for a in m]
+    )
+
+
+def structure(store):
+    return {
+        (x["key"]["subject"], x["key"]["verb"], x["key"]["object"]): x
+        for x in latest(feeds.snapshot(store, "structure")).values()
+    }
+
+
+def labels(lines):
+    return {
+        (x["record"]["subject"]["label"], x["record"]["verb"], x["record"]["object"]["label"])
+        for x in lines
+    }
+
+
+def hours(store, n):
+    store.clock.now += feeds.timedelta(hours=n)
+
+
+def test_structure_says_what_rests_on_what(store):
+    store.collect(G, ["s1"], network())
+    id_ = systems.propose(store, "site", REPO, by="ana", owner=store.item_id(G, "ana"))
+    key = systems.confirm(store, id_, by="ana")
+    feeds.publish(store)
+    said = structure(store)
+    # A connection is not published until it has held for an hour.
+    assert labels(said.values()) == {
+        ("hub", "part_of", "repo"), ("sensor", "part_of", "hub"), ("sensor", "runs_on", "hub"),
+    }  # fmt: skip
+    hours(store, 1)
+    feeds.publish(store)
+    said = structure(store)
+    # The switch is in no system and is published all the same: one end is
+    # enough. The person is not, nor a relationship wholly outside a system.
+    assert labels(said.values()) == {
+        ("hub", "part_of", "repo"), ("sensor", "part_of", "hub"), ("sensor", "runs_on", "hub"),
+        ("hub", "connects_to", "switch"),
+    }  # fmt: skip
+    (line,) = [x for x in said.values() if x["record"]["verb"] == "connects_to"]
+    record = line["record"]
+    assert line["op"] == "upsert" and record["rests_on"] == "object" and record["ended"] is None
+    assert record["subject"] == {
+        "item": line["key"]["subject"], "class": "Host", "type": "t", "label": "hub",
+        "mac": "aa:bb:cc:00:11:22", "systems": [key],
+    }  # fmt: skip
+    assert record["object"]["mac"] == "aa:bb:cc:00:99:01" and record["object"]["systems"] == []
+    assert record["sources"] == ["test"] and record["since"] == line["effective_at"]
+    # Every field is on every line (FEEDS 2.3, rule 6).
+    fields = {"verb", "rests_on", "subject", "object", "sources", "since", "ended"}
+    assert all(set(x["record"]) == fields for x in said.values())
+    assert sum(feeds.publish(store).values()) == 0
+
+
+def test_structure_follows_what_changes(store):
+    store.collect(G, ["s1"], network())
+    id_ = systems.propose(store, "site", REPO, by="ana", owner=store.item_id(G, "ana"))
+    systems.confirm(store, id_, by="ana")
+    hours(store, 1)
+    feeds.publish(store)
+    first = structure(store)
+    since = {k: x["record"]["since"] for k, x in first.items()}
+
+    # The hub moves to another switch, and the sensor stops running on it.
+    moved = [
+        a for a in network(thing("switch2", "Host"))
+        if (a.s_key, a.p) not in {("hub", "connects_to"), ("sensor", "runs_on")}
+    ] + thing("hub", "Host", connects_to=("switch2",))  # fmt: skip
+    store.collect(G, ["s1"], moved)
+    systems.place(store)
+    feeds.publish(store)
+    now = structure(store)
+    # What is not a connection ends at once. The connection is neither ended
+    # nor replaced yet: within the hour the hub is shown where it was.
+    gone = [x for x in now.values() if x["op"] == "retire"]
+    assert labels(gone) == {("sensor", "runs_on", "hub")} and gone[0]["record"]["ended"]
+    assert labels(x for x in now.values() if x["op"] == "upsert") == {
+        ("hub", "part_of", "repo"), ("sensor", "part_of", "hub"), ("hub", "connects_to", "switch"),
+    }  # fmt: skip
+
+    hours(store, 1)
+    feeds.publish(store)
+    now = structure(store)
+    assert labels(x for x in now.values() if x["op"] == "retire") == {
+        ("sensor", "runs_on", "hub"), ("hub", "connects_to", "switch"),
+    }  # fmt: skip
+    assert ("hub", "connects_to", "switch2") in labels(
+        x for x in now.values() if x["op"] == "upsert"
+    )
+    # What did not change kept its line and its `since`.
+    same = [k for k in first if now[k]["op"] == "upsert"]
+    assert same and all(now[k]["cursor"] == first[k]["cursor"] for k in same)
+    assert all(now[k]["record"]["since"] == since[k] for k in same)
+    assert sum(feeds.publish(store).values()) == 0
+    assert store.conn.execute("SELECT count(*) FROM structure_gone").fetchone()[0] == 0
+
+    # A connection that drops and comes back within the hour never ends.
+    store.collect(G, ["s1"], [a for a in moved if (a.s_key, a.p) != ("hub", "connects_to")])
+    systems.place(store)
+    feeds.publish(store)
+    store.collect(G, ["s1"], moved)
+    systems.place(store)
+    hours(store, 2)
+    feeds.publish(store)
+    to_switch2 = next(k for k, x in now.items() if x["record"]["object"]["label"] == "switch2")
+    back = structure(store)[to_switch2]
+    assert back["op"] == "upsert" and back["cursor"] == now[to_switch2]["cursor"]
+
+    # A retired system's relationships end, and after ninety days leave the snapshot.
+    systems.retire(store, id_, by="ana")
+    feeds.publish(store)
+    hours(store, 1)
+    feeds.publish(store)
+    assert all(x["op"] == "retire" for x in structure(store).values())
+    store.clock.now += feeds.EVENT_WINDOW
+    assert structure(store) == {}
+    assert len(feeds.changes(store, "structure")) >= len(now)
+
+
+def test_structure_reads_each_relationship_once_and_knows_peers(store):
+    both = (
+        thing("repo", "Repository", contains=("disk",))
+        + thing("disk", "Host", part_of=("repo",))
+        + thing("a", "Host", part_of=("repo",), connects_to=("b",))
+        + thing("b", "Host", part_of=("repo",), connects_to=("a",))
+        + thing("ana", "Person")
+    )
+    store.collect(G, ["s1"], both)
+    id_ = systems.propose(store, "site", REPO, by="ana", owner=store.item_id(G, "ana"))
+    systems.confirm(store, id_, by="ana")
+    hours(store, 1)
+    feeds.publish(store)
+    said = structure(store)
+    # Stated from both ends, part of is published once.
+    assert ("repo", "contains", "disk") not in labels(said.values())
+    assert ("disk", "part_of", "repo") in labels(said.values())
+    peers = [x["record"] for x in said.values() if x["record"]["verb"] == "connects_to"]
+    assert len(peers) == 2 and all(p["rests_on"] is None for p in peers)
+
+
+def test_a_mapped_predicate_is_published_under_its_verb(store):
+    """UniFi says a client is `attached_to` its switch. Mapped to
+    `connects_to` (FEEDS 9, question 6), that is what the feed says."""
+    from nomos import mappings, reconcile
+
+    store.collect(
+        G,
+        ["s1"],
+        thing("repo", "Repository")
+        + thing("hub", "Host", part_of=("repo",), attached_to=("switch",))
+        + thing("switch", "Host")
+        + thing("ana", "Person"),
+    )
+    id_ = systems.propose(store, "site", REPO, by="ana", owner=store.item_id(G, "ana"))
+    systems.confirm(store, id_, by="ana")
+    hours(store, 1)
+    feeds.publish(store)
+    assert labels(structure(store).values()) == {("hub", "part_of", "repo")}
+
+    mappings.apply(store, "predicate", "attached_to", "connects_to", "ana")
+    reconcile.reconcile(store)
+    hours(store, 1)
+    feeds.publish(store)
+    said = structure(store)
+    assert ("hub", "connects_to", "switch") in labels(said.values())
+    (line,) = [x for x in said.values() if x["record"]["verb"] == "connects_to"]
+    assert line["record"]["sources"] == ["test"]
