@@ -17,7 +17,7 @@ dependencies = [
 [project.optional-dependencies]
 aws = ["boto3>=1.35"]
 gcp = [
-    "google-auth[requests]>=2.30",
+    "google-auth[requests]>=2.63.7",
 ]
 azure = [
     "azure-identity>=1.17",
@@ -34,7 +34,7 @@ dev = [
     "ruff>=0.8",
     "jsonschema>=4.26.0",
     "boto3>=1.35",
-    "google-auth[requests]>=2.30",
+    "google-auth[requests]>=2.63.7",
     "azure-identity>=1.17",
     "httpx2>=2.16",
     "anthropic>=2.12",
