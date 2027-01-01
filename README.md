@@ -446,7 +446,10 @@ client Nomos reads Pallas with unless `NOMOS_ALETHEIA_CLIENT_ID` names
 another, once Aletheia's risk function has granted it the `risk` feed
 (`aletheia grant-feed`). Each finding then shows what is at stake on its
 system, as Aletheia's bands, and `list_findings` can order by it. A
-finding's severity is unchanged by it.
+finding's severity is unchanged by it. A supplier in `list_leads` shows what
+is at stake at that third party, and a system's owner sees where Aletheia
+says its outages suggest another criticality tier than the one they asserted
+(STACK 116).
 
 ```bash
 uv run nomos collect aletheia --url https://risk.example.internal

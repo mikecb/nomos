@@ -741,6 +741,26 @@ per obligation, keeping the bands and never money figures. A finding shows
 what is at stake on its system beside its severity, which it never changes
 (STACK 111).
 
+Two more things are read from the same feed (STACK 116):
+
+- `tier_evidence` on the per-system record (Aletheia DESIGN 10.10): null, or
+  the tier the owner asserted, the tier the system's confirmed outages
+  suggest, how many outages that rests on, and the assertion it counts from
+  (`since`, which is the catalog's `criticality.since`). It is kept on the
+  system's Exposure item and shown to the owner where they assert the tier.
+  The catalog publishes `criticality.since` at every assertion, one that
+  keeps the same tier included, which is what clears it.
+- the `kind: "third_party"` record (Aletheia DESIGN 10.11), keyed by
+  `third_party`, Pallas's own `ent_` identifier: one Exposure item per third
+  party, matched to the ThirdParty item of Pallas's register by that
+  identifier, with `band`, `active_risks`, `named`, `through_systems`,
+  `through_subsidiaries`, each `subsidiary`, each `scope` and `breach_open`.
+  Its `name` is Pallas's to give and is not kept, nor are its figures. It is
+  shown beside the supplier wherever the register is shown.
+
+A kind Nomos does not know is skipped, and a field left out is unknown,
+never zero.
+
 Nomos reads four feeds from Pallas, which Pallas specifies in its own
 [FEEDS.md](https://github.com/mikecb/pallas/blob/main/FEEDS.md) (draft v0.4,
 the common line, schema 2, under `/feeds/v1`). That file is what the reader is written against; this section

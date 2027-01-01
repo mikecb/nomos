@@ -6657,3 +6657,70 @@ measured.
 **Tested:** what is published and what is left out, the hour both ways, a
 connection that drops and comes back, a retired system, a relationship
 stated from both ends, peers, and a mapped predicate.
+
+## 116. Tier evidence and third parties, from Aletheia's risk feed, 2027-01-01
+
+**Why (issues #128, #129).** Aletheia's `risk` feed now says two more
+things. On a system's record, `tier_evidence`: that the system's confirmed
+outages since its owner last asserted its criticality tier have cost what a
+system of another tier does (Aletheia DESIGN 10.10). And a record per third
+party in Pallas's register: what is at stake there (Aletheia DESIGN 10.11).
+The tier is the owner's assertion, made in Nomos, and the register is read
+into Nomos (106), so both are shown here.
+
+**What is read.** `collect aletheia` (111) keeps `tier_evidence` on the
+system's Exposure item as one value: `asserted`, `suggests`, `outages` and
+`since`, and nothing else that might come with it. Null, or evidence that
+does not name two tiers, is nothing said. A `kind: "third_party"` record is
+one Exposure item, `aletheia:risk:third-party:<ent_id>`: `kind`,
+`third_party`, `band`, `active_risks`, `named`, `through_systems`,
+`through_subsidiaries`, each `subsidiary`, each `scope`, `breach_open`. It is
+matched to the ThirdParty item by Pallas's identifier. The name is Pallas's
+to give and is not kept; the figures are never kept. A key that is not an
+`ent_` identifier is skipped, and so is a kind Nomos does not know. A field
+Aletheia leaves out is not said, so it is unknown and never zero. An ended
+third party's record is retired by Aletheia, and the snapshot is read whole,
+so its facts close.
+
+**Where tier evidence is shown** (`stake.tier_evidence`). `get_system`
+carries `tier_evidence` beside the attributes, with Pallas's wording of each
+tier (`criticality_tiers`). `list_my_actions` lists the caller's own systems
+that have it as `tiers_to_review`, again with the wording, and the web
+view's Waiting on you page shows them as "Tiers to look at again": the tier
+asserted, the tier the outages suggest, and how many outages that rests on.
+It is shown only while it is about the assertion in force: it names the tier
+now asserted, and its `since` is the moment of that assertion. When the
+owner asserts again, the same tier or another, it is gone at once, before
+Aletheia is read again, and Aletheia clears it at its next publication
+because the catalog's `criticality.since` moved.
+
+**Not a finding.** The issue left open whether Nomos should also raise a
+finding or ask the owner. It is not a finding: no norm is deviated from, and
+nothing is due, escalated or sent. It is listed among what waits on the
+owner, which is where an owner already sees what is theirs to confirm or
+assert, and Aletheia tells the owner once by its own notification. Nomos
+never changes a tier.
+
+**Where a third party's exposure is shown** (`stake.of_third_parties`). The
+register is shown in one place, the suppliers of each system a lead would
+connect to (`list_leads`), so each supplier there carries `at_stake` once
+the feed is read and Aletheia speaks of it: the band, the counts, the
+subsidiaries and scopes, whether a breach is open, and `read_at` and
+`stale`. A supplier Aletheia said nothing of carries none, which is unknown
+and not low. A parent's counts include its subsidiaries', as Aletheia
+publishes them; Nomos adds nothing up.
+
+**Not changed, and not built.** Severity, routing, deadlines and every feed
+Nomos publishes read none of this. A finding and a reported connection
+(`dependency.external_added`) do not show a third party's exposure: Nomos
+holds no link from either to a third party (the governance function makes
+that link in Pallas, and `provider` on a connection is the reporter's hint),
+so there is nothing to join on yet.
+
+**Tested:** third-party records read with figures and names dropped, an
+unreadable key and an unknown kind skipped, a field left out read as
+unknown, a record no longer said and a retired line closed; nothing said
+before the feed is read; tier evidence shown in `get_system` and
+`list_my_actions` to the owner and to nobody else, gone when the owner
+asserts again, and null or unreadable evidence read as nothing; the supplier
+of a lead's system with what is at stake; the web page.

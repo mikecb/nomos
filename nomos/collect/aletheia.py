@@ -1,16 +1,26 @@
 """The Aletheia reader: the `risk` feed Aletheia publishes (Aletheia DESIGN
 10.8), read so that a finding can show what is at stake on its system.
 
-Aletheia publishes two kinds of record, in the family's line
+Aletheia publishes three kinds of record, in the family's line
 (FEED-CONVENTION v0.3):
 
 - per Nomos system (key `system_id`): how many active risks name it, the
   scopes they belong to, its 12-month exposure as a band (low, medium, high,
-  severe; null where no scope naming it has a budget), and whether a breach
-  is open on those scopes;
+  severe; null where no scope naming it has a budget), whether a breach is
+  open on those scopes, and `tier_evidence` where the system's confirmed
+  outages point to another tier than the one its owner asserts (Aletheia
+  DESIGN 10.10);
 - per obligation (key `system_id`, `sub_control`): whether any control on
   Aletheia's register meets it, and the band the system's exposure would be
-  in if the controls meeting it failed.
+  in if the controls meeting it failed;
+- per third party in Pallas's register (key `third_party`, Pallas's own
+  `ent_` identifier; Aletheia DESIGN 10.11): how many active risks reach it,
+  by naming it, through a system that depends on it or through a subsidiary,
+  and the scopes, band and open breach as for a system. A parent's counts
+  include its subsidiaries', each risk once.
+
+A kind Nomos does not know is skipped, and so is a field: absent is unknown,
+never zero.
 
 The adapter is a collector and Aletheia is a source. The snapshot is read
 whole into `observed/aletheia`, scope `aletheia:risk`, so what Aletheia stops
@@ -42,7 +52,9 @@ SCHEMA = 1
 SCOPE = "aletheia:risk"
 CLASS, TYPE = "Exposure", "aletheia_exposure"
 BANDS = ("low", "medium", "high", "severe")
+TIERS = ("tier_1", "tier_2", "tier_3")
 _SYSTEM = re.compile(r"^sys_[0-9A-Za-z]{1,64}$")
+_PARTY = re.compile(r"^ent_[0-9A-Za-z_-]{1,64}$")
 
 # Returns the risk snapshot as its lines, trailer last.
 Fetch = Callable[[], list[dict]]
@@ -50,6 +62,10 @@ Fetch = Callable[[], list[dict]]
 
 def key_of(system: str, sub_control: str | None = None) -> str:
     return f"aletheia:risk:{system}" + (f":{sub_control}" if sub_control else "")
+
+
+def party_key_of(third_party: str) -> str:
+    return f"aletheia:risk:third-party:{third_party}"
 
 
 def token_from_env() -> str | Callable[[], str] | None:
@@ -119,11 +135,34 @@ class Reading:
     records: int = 0
     systems: int = 0
     obligations: int = 0
+    third_parties: int = 0
     skipped: list[str] = field(default_factory=list)
 
 
 def _band(value) -> str | None:
     return value if value in BANDS else None
+
+
+def _count(value) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _tier_evidence(value) -> dict | None:
+    """Aletheia's word that a system's outages point to another tier than
+    its owner asserts: the two tiers, how many outages it rests on, and the
+    assertion it counts from. Anything else is read as nothing said."""
+    if not isinstance(value, dict):
+        return None
+    asserted, suggests = value.get("asserted"), value.get("suggests")
+    if asserted not in TIERS or suggests not in TIERS:
+        return None
+    since = value.get("since")
+    return {
+        "asserted": asserted,
+        "suggests": suggests,
+        "outages": _count(value.get("outages")),
+        "since": since if isinstance(since, str) and since else None,
+    }
 
 
 def read(fetch: Fetch) -> Reading:
@@ -157,6 +196,30 @@ def read(fetch: Fetch) -> Reading:
         key, r = line.get("key") or {}, line.get("record") or {}
         system, sub = key.get("system_id"), key.get("sub_control")
         kind = r.get("kind")
+        if kind == "third_party":
+            party = key.get("third_party")
+            if not (isinstance(party, str) and _PARTY.match(party)):
+                out.skipped.append(json.dumps(key)[:200])
+                continue
+            # Matched to Pallas's ThirdParty item by Pallas's own identifier.
+            # The name is Pallas's to give, and the figures are never kept.
+            k = party_key_of(party)
+            say(k, "kind", kind)
+            say(k, "third_party", party)
+            say(k, "band", _band(r.get("band")))
+            for pred in ("active_risks", "named", "through_systems", "through_subsidiaries"):
+                say(k, pred, _count(r.get(pred)))
+            if "breach_open" in r:
+                say(k, "breach_open", bool(r["breach_open"]))
+            for pred, field_, ok in (
+                ("scope", "scopes", lambda v: bool(v)),
+                ("subsidiary", "subsidiaries", _PARTY.match),
+            ):
+                for value in r.get(field_) or []:
+                    if isinstance(value, str) and ok(value):
+                        say(k, pred, value)
+            out.third_parties += 1
+            continue
         if not (isinstance(system, str) and _SYSTEM.match(system)) or kind not in (
             "system",
             "obligation",
@@ -173,6 +236,7 @@ def read(fetch: Fetch) -> Reading:
             say(k, "band", _band(r.get("band")))
             say(k, "active_risks", r.get("active_risks"))
             say(k, "breach_open", bool(r.get("breach_open")))
+            say(k, "tier_evidence", _tier_evidence(r.get("tier_evidence")))
             for scope in r.get("scopes") or []:
                 if isinstance(scope, str):
                     say(k, "scope", scope)
