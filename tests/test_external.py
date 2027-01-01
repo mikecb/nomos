@@ -114,3 +114,112 @@ def test_the_discovery_agent_reports_what_its_job_names(store, placed, monkeypat
     assert "withdraw_external_connection" not in {t.name for t in tools.offered(agent)}
     with pytest.raises(tools.ToolError):
         call(store, "bob", "withdraw_external_connection", connection=r["connection"])
+
+
+def register(store, *parties):
+    """Pallas's register of third parties, read whole (issue #130)."""
+    from nomos.collect import pallas
+
+    lines = [
+        {"feed": "third-parties", "v": 2, "cursor": str(n), "op": "upsert",
+         "recorded_at": "2026-12-01T09:00:00Z", "effective_at": "2026-12-01T09:00:00Z",
+         "key": {"third_party": p["third_party"]},
+         "record": {"name": None, "parent": None, "jurisdictions": None, "data_kinds": None,
+                    "services": None, "contract": {"reference": None, "start": None, "end": None},
+                    "other_facts": {}, "systems": [], "ended": False} | p}
+        for n, p in enumerate(parties, 1)
+    ]  # fmt: skip
+    trailer = {"feed": "third-parties", "v": 2, "trailer": True, "cursor": str(len(lines)),
+               "count": len(lines), "more": False}  # fmt: skip
+    pallas.collect(store, lambda feed: lines + [trailer], "third-parties")
+
+
+def posture(store):
+    feeds.publish(store)
+    return {
+        x["key"]["indicator"]: x
+        for x in feeds.snapshot(store, "readings")
+        if not x.get("trailer") and x["key"]["indicator"].split(":")[1].startswith("ent_")
+    }
+
+
+def test_third_party_posture_is_published_as_readings(store, placed):
+    sys_, lead = placed
+    # Before the register is read nothing is known of any third party.
+    report(store, "ops", sys_, lead)
+    assert posture(store) == {}
+
+    acme = {"third_party": "ent_acme", "name": "Acme Deploy Ltd.", "parent": "ent_group"}
+    group = {"third_party": "ent_group", "name": "Acme Group plc",
+             "systems": [{"system_id": sys_, "service": "hosting"},
+                         {"system_id": "sys_NOTOURS", "service": "hosting"}]}  # fmt: skip
+    gone = {"third_party": "ent_gone", "name": "Gone Ltd", "ended": True,
+            "systems": [{"system_id": sys_, "service": "mail"}]}  # fmt: skip
+    register(store, acme, group, gone)
+    got = posture(store)
+    # Each third party alone, by Pallas's identifier; an ended one not at all.
+    assert set(got) == {
+        f"nomos:{p}:thirdparty.{m}"
+        for p in ("ent_acme", "ent_group")
+        for m in ("systems", "connections_unrecorded")
+    }
+    value = {k.removeprefix("nomos:"): x["record"]["value"] for k, x in got.items()}
+    assert value == {
+        # No system is recorded as depending on Acme, and the reporter's hint
+        # ("Acme Deploy") names it: one connection nobody has recorded.
+        "ent_acme:thirdparty.systems": 0,
+        "ent_acme:thirdparty.connections_unrecorded": 1,
+        # The parent's count is its own: the active system, not one Nomos does
+        # not hold, and nothing of its subsidiary's.
+        "ent_group:thirdparty.systems": 1,
+        "ent_group:thirdparty.connections_unrecorded": 0,
+    }
+    r = got["nomos:ent_acme:thirdparty.connections_unrecorded"]["record"]
+    assert (r["where"], r["unit"], r["ref"]) == ("ent_acme", "count", None)
+    assert r["name"].endswith(", Acme Deploy Ltd.")
+    assert r["counts"] == {
+        "feed": "inventory-changes", "type": ["dependency.external_added"], "open": True,
+        "system": None, "tier": None, "third_party": "ent_acme",
+    }  # fmt: skip
+    assert got["nomos:ent_group:thirdparty.systems"]["record"]["counts"] == {
+        "feed": "third-parties", "ended": False, "system": None, "tier": None,
+        "third_party": "ent_group",
+    }  # fmt: skip
+    # The estate's own readings are as they were: no third party is a place in them.
+    assert feeds.publish(store)["readings"] == 0
+
+    # The governance function records the link: the connection is accounted for.
+    register(store, acme | {"systems": [{"system_id": sys_, "service": "deployments"}]}, group)
+    got = posture(store)
+    assert got["nomos:ent_acme:thirdparty.systems"]["record"]["value"] == 1
+    assert got["nomos:ent_acme:thirdparty.connections_unrecorded"]["record"]["value"] == 0
+
+    # A third party that ends has its readings retired, and so has one that
+    # leaves the register.
+    register(store, acme | {"ended": True})
+    got = posture(store)
+    assert {x["op"] for x in got.values()} == {"retire"} and len(got) == 4
+
+
+def test_a_hint_names_a_third_party_by_its_name_or_identifier(store, placed):
+    sys_, lead = placed
+    assert feeds._named("ACME  Deploy, Ltd.") == feeds._named("Acme Deploy") == "acme deploy"
+    assert feeds._named("Co") == "co" and feeds._named(None) == ""
+    register(
+        store,
+        {"third_party": "ent_a", "name": "Acme Deploy Inc"},
+        {"third_party": "ent_b", "name": "Acme Deploy GmbH"},
+        {"third_party": "ent_c", "name": "Other"},
+    )
+    # A hint that names two third parties names neither: nothing is counted
+    # for a third party on a guess.
+    report(store, "ops", sys_, lead)
+    got = posture(store)
+    assert {x["record"]["value"] for x in got.values()} == {0}
+    call(store, "ops", "withdraw_external_connection",
+         connection=external.listing(store, True)[0]["id"])  # fmt: skip
+    call(store, "ops", "report_external_connection", lead=lead, system=sys_, provider="ent_c",
+         idempotency_key="by-id")  # fmt: skip
+    got = posture(store)
+    assert got["nomos:ent_c:thirdparty.connections_unrecorded"]["record"]["value"] == 1
+    assert got["nomos:ent_a:thirdparty.connections_unrecorded"]["record"]["value"] == 0

@@ -6431,6 +6431,29 @@ findings feed, what a reading counts, a quiet publish adding nothing, the
 backlog and change counts a month on, retirement with the system; the
 coverage share from given results; and the conformance kit on the new feed.
 
+**Third-party posture, 2027-01-01 (issue #130).** Aletheia now prices risk
+at third parties and asked what Nomos can measure of each. `<where>` may be
+a third party's Pallas identifier, and two measures are published for each
+third party in the register that has not ended, once the register is read
+(`feeds._third_party_readings`): `thirdparty.systems`, the active systems
+recorded as depending on it, and `thirdparty.connections_unrecorded`, the
+open reported connections (112) whose hint names it from a system not
+recorded as depending on it. Only what Nomos already holds is counted: no
+collector was added. Each third party is counted alone, with no roll-up to
+a parent, and one that ends or leaves the register has its readings
+retired. The hint is matched to the identifier or the name without case,
+punctuation or a trailing legal form; one that names two third parties
+counts for neither. Not published: findings on what a third party operates
+for us (nothing held says which items those are), web and
+Content-Security-Policy grades, weak cryptography, intake age and outage
+hours (DESIGN ideas 14 to 16 and 18), none of which Nomos collects.
+Aletheia's reader takes the lines as they are: an indicator's identifier is
+opaque to it. **Tested**: nothing before the register is read; both
+measures for a subsidiary and its parent, each alone; a system Nomos does
+not hold and an ended third party left out; what each counts; the link
+recorded and the count falling; retirement; and how a hint names a third
+party.
+
 ## 111. What is at stake, from Aletheia, 2026-12-13
 
 **Why.** Aletheia publishes a `risk` feed (its DESIGN 10.8) and has granted

@@ -1006,6 +1006,10 @@ parties' posture is wanted as well as ours.
   stop depending on it.
 - **Where it goes.** Into the findings feed like any finding, which is how
   Aletheia learns of it. Nothing is written into Pallas's register.
+- **Counts about a third party.** Third-party posture also has a place on
+  the `readings` feed, keyed by Pallas's identifier (FEEDS 6a), with two
+  counts from what Nomos already holds. The grades these tools would give
+  are not among them yet.
 
 ### 6.9.6 Order, and what is left out
 

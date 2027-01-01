@@ -2490,7 +2490,11 @@ def _connection(c: dict) -> dict:
     required=("lead", "system"),
     lead={"type": "string", "description": "the lead, as list_leads gives it"},
     system={"type": "string", "description": "the sys_ identifier that names it"},
-    provider={"type": "string", "description": "who the third party seems to be"},
+    provider={
+        "type": "string",
+        "description": "who the third party seems to be: its name, or "
+        "its ent_ identifier, as Pallas's register has it, if it is there",
+    },
     service={"type": "string", "description": "what it seems to provide the system"},
 )
 def report_external_connection(store: Store, p: auth.Principal, s: Scope, args: dict) -> dict:
