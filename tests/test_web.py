@@ -418,6 +418,21 @@ def test_the_owner_confirms_a_candidate_system(store, world, dev):  # noqa: F811
     assert system.status_code == 200 and "the shop" in system.text
     (confirmed,) = [x for x in systems.listing(store) if x["state"] == "confirmed"]
     assert confirmed["attributes"]["criticality"]["value"] == "tier_2"
+    # Where Aletheia says the outages since then suggest another tier, the
+    # owner sees it among what waits on them (issue #128).
+    from nomos.collect import aletheia
+    from tests.test_aletheia import snapshot
+    from tests.test_aletheia import system as exposure
+
+    assert "Tiers to look at again" not in client.get("/").text
+    said = {"asserted": "tier_2", "suggests": "tier_1", "outages": 4,
+            "since": confirmed["attributes"]["criticality"]["since"]}  # fmt: skip
+    aletheia.collect(
+        store, lambda: snapshot(exposure(1, confirmed["identifier"], tier_evidence=said))
+    )
+    home = client.get("/").text
+    assert "Tiers to look at again" in home and "the shop" in home
+    assert "<td>tier_1" in home and "<td>4</td>" in home
     # Now it is no candidate, and cy never could confirm it.
     assert client.get(path).status_code == 404
     cy = dev_client(store, dev)

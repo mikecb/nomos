@@ -1925,7 +1925,8 @@ Not decided; recorded so they are not lost.
     Pallas's register, as the input to ariadne's third-party risk intake.
     The register itself is now read (`collect pallas third-parties`: a
     ThirdParty item per supplier and a SupplierLink per system that depends
-    on it; STACK 106); nothing yet acts on it.
+    on it; STACK 106), and what Aletheia says is at stake at each third party
+    is read and shown beside it (STACK 116). The intake itself is not built.
 20. **Operational checks.** Norms for operational risk: deployment
     checklists, scaling factors, multi-region and the like, feeding
     Aletheia's operational risk by criticality tier.

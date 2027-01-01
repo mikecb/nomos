@@ -236,3 +236,18 @@ def test_a_lead_names_its_systems_and_the_suppliers_pallas_records(store, tmp_pa
             "observed": {"untrusted_name": "Acme Deploy Ltd", "untrusted_service": "deployments"},
         }
     ]
+
+    # Once Aletheia's risk feed is read, what is at stake at the supplier is
+    # shown beside it (issue #129): bands and counts, never the money.
+    from nomos.collect import aletheia
+    from tests.test_aletheia import snapshot, third_party
+
+    aletheia.collect(store, lambda: snapshot())
+    assert "at_stake" not in lead()[0]  # Aletheia said nothing of it: unknown
+    aletheia.collect(store, lambda: snapshot(third_party(1, "ent_acme")))
+    at = lead()[0]["at_stake"]
+    assert at.pop("read_at") and at == {
+        "band": "high", "active_risks": 5, "named": 1, "through_systems": 3,
+        "through_subsidiaries": 1, "breach_open": False, "subsidiaries": ["ent_acme_eu"],
+        "scopes": ["scp_finance", "scp_payments"], "stale": False,
+    }  # fmt: skip
