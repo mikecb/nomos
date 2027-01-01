@@ -20,7 +20,7 @@ Built, in `nomos/feeds.py` ([STACK.md](STACK.md) sections 18 and 26):
 `catalog`, `control-results`, `findings`, the system and asset events
 of `inventory-changes`, and `readings`. Not built: its dependency, tenant, exposure and
 coverage events. Built since ([STACK.md](STACK.md) section 115): `structure`
-(section 6b).
+(section 6b); and (section 118) `agent-work` (section 6c).
 `control-results` is computed from Pallas's expected controls as section 8
 assumes them, since Pallas has not yet specified that feed. Readers are service identities from the identity provider, granted
 feeds by client (STACK 21). Where what is built falls short of a
@@ -36,6 +36,7 @@ section below, STACK 18 says so.
 | `inventory-changes` | event | Aletheia, Horae (through its Nomos connector) |
 | `readings` | indicator: one count, for the estate, a tier, a system or a third party | Aletheia |
 | `structure` (6b) | relationship between two items | Horae (through its Nomos connector) |
+| `agent-work` (6c) | job, and change a job made or proposed | none yet: each service's operator role, when built |
 
 Nomos calls nobody. A reader pulls, on its own schedule.
 
@@ -700,6 +701,66 @@ most signals to reach an item only through their device.
 group what it watches under the items it rests on, and weigh a cause on
 the path above an effect before one elsewhere. Nomos's rule holds for it as
 for every feed: it informs and the reader decides.
+
+## 6c. `agent-work`
+
+What Nomos's platform agents did, and what became of it, in the shape the
+family's
+[AGENTS-CONVENTION.md](https://github.com/mikecb/pallas/blob/main/AGENTS-CONVENTION.md)
+(section 3) gives every service. One record per job, and one per change a
+job made or proposed. The key is `{"kind", "id"}`.
+
+```json
+{"feed": "agent-work", "v": 1, "cursor": "3391410", "op": "upsert",
+ "recorded_at": "2027-01-01T10:02:11Z", "effective_at": "2027-01-01T10:02:10Z",
+ "key": {"kind": "job", "id": "job_00A3"},
+ "record": {"kind": "job", "id": "job_00A3", "role": "identity",
+   "state": "completed", "backend": "claude-api", "model": "claude-opus-5-5",
+   "prompt": "sha256:5f0c…", "queued_at": "2027-01-01T10:00:00Z",
+   "started_at": "2027-01-01T10:00:04Z", "ended_at": "2027-01-01T10:02:10Z",
+   "usage": {"requests": 7, "input_tokens": 18230, "output_tokens": 2110,
+     "cache_read_input_tokens": 90412, "cache_creation_input_tokens": 15102},
+   "cost_usd": null}}
+{"feed": "agent-work", "v": 1, "cursor": "3391455", "op": "upsert",
+ "recorded_at": "2027-01-01T11:40:00Z", "effective_at": "2027-01-01T11:39:12Z",
+ "key": {"kind": "change", "id": "prp_0042"},
+ "record": {"kind": "change", "id": "prp_0042", "role": "identity",
+   "job": "job_00A3", "change": "identity_link", "tier": "proposal",
+   "state": "rejected", "opened_at": "2027-01-01T10:01:30Z",
+   "decided_at": "2027-01-01T11:39:12Z", "decided_by": "person", "undone": null}}
+```
+
+**A job.** `state` is Nomos's own: `queued`, `running`, `completed`,
+`failed`. `backend` is the runner. `model` is the model that answered,
+`prompt` a digest of the role's words and tool names as the run was given
+them, `usage` the tokens, and `cost_usd` the list price where the backend
+says it. Each is null where Nomos does not hold it, and a count the backend
+did not report is null inside `usage`: Managed Agents does not count
+requests or name the model, and the Messages API gives no cost.
+
+**A change.** Three things a job does are changes.
+
+| What | `id` | `change` | `tier` | `state` |
+|---|---|---|---|---|
+| A proposal (identity link, inferred fact, owner, source scope, norm, baseline, retirement, mapping) | `prp_` | the proposal's kind | `auto` where Nomos applied it at once, else `proposal` | `applied`; or `open`, `accepted`, `rejected` (Nomos's `declined`) |
+| A remediation it asked for | `rem_` and its number | `remediation` | `auto` where the automatic tier approved it, else `proposal` | `applied`; or `open`, `accepted`, `rejected` (refused), `expired` (the finding was resolved first) |
+| Anything else it wrote that took effect: a group of findings, a briefing, a request for a run | `call_` | the tool's name | `auto` | `applied` |
+
+`decided_by` is `person` where a person decided and `service` where Nomos's
+own rule did. `undone` is said only for a remediation: false once applied or
+verified, true once undone or reverted, null before. Nomos cannot say it of
+anything else, so it is null there. Drafts (what only a person may commit)
+are not in the feed yet.
+
+**No free text, and no one named.** The record holds identifiers, fixed
+words, times, counts and digests. A job's question and report, a proposal's
+evidence and rationale, the decider's note, and who decided are not in it.
+The family's check (`tests/agentcheck.py`) fails a record that carries a
+sentence.
+
+**When it is written.** With every publication, and when a job ends. A line
+is added when a record differs from the last line for its key; nothing is
+retired.
 
 ## 7. OSCAL
 

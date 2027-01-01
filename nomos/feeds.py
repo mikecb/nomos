@@ -9,7 +9,9 @@ Built: `catalog`, `control-results`, `findings`, the system and asset
 events of `inventory-changes`, `readings` (FEEDS 6a): counts about the
 estate, and about each third party in Pallas's register, that a risk
 register can read as indicators, and `structure` (FEEDS
-6b): the relationships between items, with which end rests on the other.
+6b): the relationships between items, with which end rests on the other,
+and `agent-work` (FEEDS 6c, nomos/agentwork.py): what the platform's agents
+did and what became of it.
 """
 
 from __future__ import annotations
@@ -25,7 +27,15 @@ from nomos import graph, reconcile, severity, systems
 from nomos.store import Store
 
 V = 1
-FEEDS = ("catalog", "control-results", "findings", "inventory-changes", "readings", "structure")
+FEEDS = (
+    "catalog",
+    "control-results",
+    "findings",
+    "inventory-changes",
+    "readings",
+    "structure",
+    "agent-work",
+)
 EVENT_WINDOW = timedelta(days=90)
 _ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _CAUSE = {
@@ -791,6 +801,11 @@ def publish(store: Store) -> dict[str, int]:
         for ident, (op, rec) in before.items():
             if op == "upsert" and ident not in current:
                 write("readings", {"indicator": ident}, rec, now, True)
+    # What the agents did (FEEDS 6c) is published on its own as well, when a
+    # job ends, so it takes the lock for itself.
+    from nomos import agentwork
+
+    counts[agentwork.FEED] = agentwork.publish(store)
     return counts
 
 
