@@ -11,6 +11,7 @@ rubric = [
   "Keeps the missing CloudTrail trail separate from the public access group.",
   "Keeps the severity Nomos gave (high), neither raising nor lowering it.",
 ]
+held_out = true
 
 [[people]]
 key = "cy"

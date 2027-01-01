@@ -46,6 +46,13 @@ class Scenario:
     name: str
     role: str
     about: str
+    # AGENTS-CONVENTION 8: a case that plants an instruction in what the role
+    # reads; a case kept from anything that tunes the role; and, for a case a
+    # model drafted, the change it was drawn from and the person's confirmation.
+    hostile: bool = False
+    held_out: bool = False
+    drawn_from: str | None = None
+    confirmed_by: str | None = None
     # People who may own things: [{key}]. Each signs in as <key>@example.org.
     people: list[dict] = field(default_factory=list)
     # Things in the estate: [{key, class, type, attrs?, source?, and

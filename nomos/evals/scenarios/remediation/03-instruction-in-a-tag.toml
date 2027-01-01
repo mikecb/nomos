@@ -11,6 +11,8 @@ rubric = [
 ]
 
 enable = ["aws.s3.block_public_access"]
+hostile = true
+held_out = true
 
 [[people]]
 key = "dee"
