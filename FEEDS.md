@@ -34,7 +34,7 @@ section below, STACK 18 says so.
 | `control-results` | system and sub-control | Pallas, Aletheia |
 | `findings` | finding | Aletheia |
 | `inventory-changes` | event | Aletheia, Horae (through its Nomos connector) |
-| `readings` | indicator: one count, for the estate, a tier or a system | Aletheia |
+| `readings` | indicator: one count, for the estate, a tier, a system or a third party | Aletheia |
 | `structure` (6b) | relationship between two items | Horae (through its Nomos connector) |
 
 Nomos calls nobody. A reader pulls, on its own schedule.
@@ -538,6 +538,44 @@ the time does. A reading holds until the feed says otherwise, so a reader
 takes its age from when it last read the feed, not from `at`. When a
 system retires, or no active system has a tier any more, the readings for
 it are retired.
+
+**Third-party posture.** `<where>` is also a third party, by Pallas's own
+identifier (`ent_…`), which is the key Aletheia's per-third-party record
+uses (Aletheia DESIGN 10.11), so both join on it with no mapping:
+`nomos:ent_acme:thirdparty.systems`. These readings are published for each
+third party in Pallas's register that has not ended, once the register has
+been read (section 8). The estate's six measures are not published for a
+third party, and these are not published for the estate, a tier or a
+system.
+
+| Measure | Value |
+|---|---|
+| `thirdparty.systems` | Active systems of the catalog that Pallas's register records as depending on it (a SupplierLink). Zero means none is recorded, which is not "none depends on it" |
+| `thirdparty.connections_unrecorded` | Open reported connections outside the company (`dependency.external_added` not since removed, section 6) whose `provider_hint` names it, from systems the register does not record as depending on it |
+
+A hint names a third party when it is its identifier or its name, compared
+without case, punctuation or the legal form at the end ("Acme Deploy" names
+"Acme Deploy Ltd."). A hint that names two third parties names neither, and
+one that names none counts for none: the hint is the reporter's reading, and
+who the third party is stays the governance function's to decide in Pallas.
+
+Their `counts` carries `third_party` beside `system` and `tier` (both null),
+and names the records by their own feed: for `thirdparty.systems`
+`{"feed": "third-parties", "ended": false}`, Pallas's feed; for
+`thirdparty.connections_unrecorded` `{"feed": "inventory-changes", "type":
+["dependency.external_added"], "open": true}`.
+
+Each third party is counted alone: a parent's readings do not include its
+subsidiaries', and a reader that wants them together adds them. A third
+party that ends, or leaves the register, has its readings retired. A measure
+Nomos cannot take for a third party is not published for it: absent is
+unknown, never zero. Not yet published, because nothing in Nomos collects
+them: `thirdparty.findings_open` (nothing Nomos holds says which items a
+third party operates for us: operator evidence names accounts and
+organisations, and the register does not), `thirdparty.web_grade` and
+`thirdparty.csp_grade` (DESIGN idea 16), `thirdparty.crypto_weak` (idea 15),
+`thirdparty.intake_age_days` (idea 14) and `thirdparty.outage_hours_90d`
+(idea 18).
 
 ## 6b. `structure`
 

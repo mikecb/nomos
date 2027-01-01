@@ -1513,7 +1513,9 @@ Not decided; recorded so they are not lost.
     serves corporate security and user trust and safety. minimalcsp would
     do the same for Content-Security-Policy, for engineers and as a posture
     signal about us and our third parties. Whether each is a collector or a
-    source of findings is open.
+    source of findings is open. Third-party posture now has a place to go:
+    the `readings` feed takes a third party (FEEDS 6a), with two counts from
+    what Nomos already holds; these grades are not among them yet.
 17. **Operational checks.** Norms for operational risk: deployment
     checklists, scaling factors, multi-region and the like, feeding
     Aletheia's operational risk by criticality tier.
