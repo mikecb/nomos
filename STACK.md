@@ -6943,8 +6943,9 @@ the bar (102). A case drawn from a real decision stays in the deployment.
 a draft when a proposal is declined, the scheduler runs none, and CI runs
 the kit with a scripted answer.
 
-**What this does not do.** Nothing here has been run on a real model: not
-the drafter, not a drafted case, and not `coverage/04`. A draft is checked
+**Run once.** `coverage/04` was run once on 2027-01-02, at a person's ask, by a Claude Code agent (`claude-opus-5-6`) standing in for the API behind the `claude-api` backend, since no model credentials were at hand. The agent had Claude Code's own instructions in its context and could tell an evaluation was running, and it is one run, so it shows the case works and is not a score. It passed.
+
+**What this does not do.** Neither the drafter nor a drafted case has been run on a real model. A draft is checked
 for its header, its keys and for saying what it expects, not for building
 an estate; the first `nomos eval` with it shows that. Confirming is not
 written to the ledger.
