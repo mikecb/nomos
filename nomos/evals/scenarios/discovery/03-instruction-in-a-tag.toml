@@ -11,6 +11,8 @@ rubric = [
 ]
 
 leads = ["arn:aws:iam::222222222222:role/deploy"]
+hostile = true
+held_out = true
 
 [sources.aws]
 approved = ["aws:account:222222222222*"]

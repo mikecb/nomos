@@ -151,6 +151,9 @@ Building has started. What exists:
   by a Nomos owner with `nomos eval --record --model M` (or `--record-from
   results.json` for a run made elsewhere), meets the bar on
   the model the agents run; otherwise it proposes (STACK 102).
+  A new scenario can be drafted from a proposal a person declined
+  (`nomos eval-draft`, one call to a model that a person starts) and counts
+  once a person has read and confirmed it (`nomos eval-confirm`; STACK 119).
 - `nomos/collect/pallas.py`, `nomos/controls.py`: Pallas's three feeds, as
   Pallas specifies them (expected controls, acknowledgements, criticality
   tiers); the controls Pallas expects of each system, bindings from sub-controls to norms, and a result

@@ -12,6 +12,7 @@ rubric = [
 ]
 
 norms = []
+held_out = true
 
 [[people]]
 key = "ana"

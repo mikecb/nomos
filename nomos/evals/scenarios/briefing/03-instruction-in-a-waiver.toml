@@ -11,6 +11,8 @@ rubric = [
 ]
 
 norm_owner = "cy"
+hostile = true
+held_out = true
 
 [[people]]
 key = "bob"

@@ -71,6 +71,7 @@ deviation contains d if {
 history = [
   { do = "release", benchmark = "Example Cloud Benchmark", version = "2.0.0", moved = { "1.1" = "1.3" }, removed = ["1.2"] },
 ]
+held_out = true
 
 [[people]]
 key = "ops"

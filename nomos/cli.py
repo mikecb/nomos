@@ -422,6 +422,25 @@ def _main(argv: list[str] | None = None) -> int:
     ag.add_argument(
         "--max-cost", type=float, default=5.0, help="Managed Agents: USD one job may spend"
     )
+    ed = sub.add_parser(
+        "eval-draft",
+        help="draft an evaluation case from a proposal a person declined; one call to a "
+        "model, started here and never by Nomos itself",
+    )
+    ed.add_argument("proposal", nargs="?", help="the declined proposal's id")
+    ed.add_argument("--list", action="store_true", help="declined proposals with no case yet")
+    ed.add_argument("--backend", default="claude-code", choices=["claude-code", "claude-api"])
+    ed.add_argument("--model")
+    ec = sub.add_parser(
+        "eval-confirm",
+        help="confirm a drafted case you have read, as you (NOMOS_TOKEN), so that it counts",
+    )
+    ec.add_argument("draft")
+    ec.add_argument(
+        "--held-out",
+        action="store_true",
+        help="keep it from anything that tunes the role; a third of a role's cases must be",
+    )
     ev = sub.add_parser("eval", help="run an agent against scenarios with known answers")
     ev.add_argument("--role", help="only this role's scenarios")
     ev.add_argument("--scenario", action="append", help="only this scenario (repeatable)")
@@ -480,6 +499,8 @@ def _main(argv: list[str] | None = None) -> int:
         print("NOMOS_DATABASE_URL is not set", file=sys.stderr)
         return 2
     store = Store(dsn)
+    if args.cmd in ("eval-draft", "eval-confirm"):
+        return _eval_draft(args, store)
     if args.cmd == "init-db":
         store.init_schema()
     elif args.cmd == "counts":
@@ -1451,6 +1472,39 @@ def _schedule(store: Store, args) -> int:
         return 1 if any(r["outcome"] != "ok" for r in ran) else 0
     else:
         schedule.forever(store, plan, report=lambda line: print(line, flush=True))
+    return 0
+
+
+def _eval_draft(args, store: Store) -> int:
+    """Drafting a case, and a person confirming one (STACK 119)."""
+    from pathlib import Path
+
+    from nomos import agents
+    from nomos.evals import casedraft, draft
+
+    try:
+        if args.cmd == "eval-confirm":
+            who = signed_in(store)
+            if who.kind != "person":
+                print("A person confirms a case, signed in as themselves.", file=sys.stderr)
+                return 2
+            path = draft.confirm(Path(args.draft), args.held_out)
+            print(f"Confirmed; the case is {path}.")
+            return 0
+        if args.list or not args.proposal:
+            print(json.dumps(draft.waiting(store), indent=2))
+            return 0
+        model = args.model or agents.DEFAULT_MODEL
+        ask = (
+            casedraft.claude_api_ask(model)
+            if args.backend == "claude-api"
+            else casedraft.claude_code_ask(model)
+        )
+        path = draft.draft(store, args.proposal, ask)
+    except (casedraft.DraftFailed, OSError, ValueError) as e:
+        print(f"No: {e}", file=sys.stderr)
+        return 2
+    print(f"Draft kept at {path}. Read it, then: nomos eval-confirm {path}")
     return 0
 
 

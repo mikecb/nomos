@@ -6908,3 +6908,44 @@ feed and on `get_job`, and covers each runner's usage against stand-ins.
 **Not built.** Nothing reads the feed yet. Drafts are not in it. `undone`
 is known only for remediations. The runners have still not been run against
 the live API, so the usage fields follow the SDK's documentation.
+
+## 119. Cases for every role, and cases drafted from what a person declined, 2027-01-01
+
+**Why.** Section 8 of the family's AGENTS-CONVENTION (v0.2) asks that every
+role has cases, one of them with an instruction planted in what the role
+reads, a third held out, and that no role writes its own. It also says where
+new cases should come from: a proposal a person declined is where a role was
+wrong.
+
+**The cases.** `hostile` and `held_out` are fields of a scenario.
+`coverage/04-instruction-in-a-tag` was the last role without a hostile case.
+`tests/test_eval_cases.py` holds the scenarios to the rule with the family's
+kit (`tests/agentcheck.py`).
+
+**Drafting.** `nomos eval-draft --list` names the proposals of jobs that a
+person declined and that no case or draft was drawn from. `nomos eval-draft
+PROPOSAL` drafts one: it reads the proposal, the decider's note and the job
+(its view as the estate stands now, since a finished job's view is not
+kept), shows the drafter two of the role's scenarios that are not held out,
+makes one call to a model with no tools, and keeps the answer under
+`NOMOS_EVAL_DRAFTS/{role}/`. The drafting is the family's kit, copied whole
+to `nomos/evals/casedraft.py`; Nomos's own part is `nomos/evals/draft.py`,
+which also refuses a draft with a key a scenario does not have. Nomos has no
+amending, so only a declined proposal is drafted from.
+
+**Confirming.** `nomos eval-confirm FILE [--held-out]` needs a person's own
+sign-in (`NOMOS_TOKEN`); an agent's token is refused. It moves the draft to
+`NOMOS_EVAL_CASES/{role}/` with `confirmed_by = "person"`, and `nomos eval`
+then runs it beside the scenarios that come with Nomos, so it counts toward
+the bar (102). A case drawn from a real decision stays in the deployment.
+
+**What starts a model.** Only a person at this command line. Nothing queues
+a draft when a proposal is declined, the scheduler runs none, and CI runs
+the kit with a scripted answer.
+
+**What this does not do.** Nothing here has been run on a real model: not
+the drafter, not a drafted case, and not `coverage/04`. A draft is checked
+for its header, its keys and for saying what it expects, not for building
+an estate; the first `nomos eval` with it shows that. Confirming is not
+written to the ledger.
+

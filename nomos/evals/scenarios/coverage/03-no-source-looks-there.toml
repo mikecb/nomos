@@ -13,6 +13,7 @@ rubric = [
 
 leads = ["arn:aws:iam::333333333333:role/deploy"]
 history = [{ do = "discovered", days = 2 }]
+held_out = true
 
 [sources.aws]
 approved = ["aws:account:111111111111*"]
